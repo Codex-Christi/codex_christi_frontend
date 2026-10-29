@@ -85,9 +85,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       id,
       message: error instanceof Error ? error.message : 'Image generation failed',
     });
-    return new Response('Share image temporarily unavailable.', {
-      status: 503,
-      headers: { 'Cache-Control': 'no-store' },
-    });
+    // Returned error responses can enter ISR even with no-store headers.
+    // Throwing keeps first-load errors uncached and preserves a prior good image on revalidation.
+    throw error;
   }
 }
