@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Database,
   FileText,
+  ImageIcon,
   LoaderCircle,
   RefreshCw,
   Search,
@@ -27,6 +28,7 @@ import {
   getStorefrontSnapshotStats,
   refreshPriceShippingCatalogAction,
   refreshStorefrontSnapshotsAction,
+  resetProductPreviewCacheAction,
   runStorefrontMetadataDiagnosticsAction,
   searchPriceShippingCatalogBySku,
 } from './actions';
@@ -48,6 +50,7 @@ type Props = {
   initialVariantPublicationIssueSummary: VariantPublicationIssueSummary;
   productChecks: Omit<StorefrontProductCheck, 'supplierOptionsJson'>[];
   managedProductCount: number;
+  previewCacheResetAt: string | null;
 };
 const buttonClass =
   'inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-white/20 px-3 py-2 text-sm hover:bg-white/10 disabled:opacity-50';
@@ -60,6 +63,7 @@ export default function StorefrontDataHealthAdminClient({
   initialVariantPublicationIssueSummary: issues,
   productChecks,
   managedProductCount,
+  previewCacheResetAt,
 }: Props) {
   const router = useRouter();
   const [job, setJob] = useState<string | null>(null);
@@ -173,6 +177,23 @@ export default function StorefrontDataHealthAdminClient({
             Rebuild Search Previews
           </button>
           <MaintenanceAction
+            title='Reset Product Preview Cache'
+            description='Rebuild product metadata from saved page details and expire all generated social previews. Each preview gets a fresh URL and is generated on its next request. This does not fetch new supplier details, clear product photos, or change prices. Social apps may need to scrape the page again.'
+            icon={<ImageIcon size={16} />}
+            disabled={!!job}
+            confirm={() =>
+              void run('Resetting product previews', async () => {
+                const result = await resetProductPreviewCacheAction();
+                return {
+                  ok: result.ok,
+                  text: result.ok
+                    ? `Product previews reset. Images regenerate when requested.${result.metadataComplete ? '' : ' Some saved metadata is missing; check the search-preview warnings below.'}`
+                    : result.error,
+                };
+              })
+            }
+          />
+          <MaintenanceAction
             title='Sync Entire Supplier Catalog'
             description='Download every supplier catalog page, including products not sold in this shop. Routine product verification renews its own supplier data without this operation.'
             icon={<Database size={16} />}
@@ -215,6 +236,14 @@ export default function StorefrontDataHealthAdminClient({
             <div>
               <dt>Retained preview backups</dt>
               <dd>{stats.seoManifest.retainedGenerationCount}</dd>
+            </div>
+            <div>
+              <dt>Social image cache</dt>
+              <dd>7 days, shared across visitors</dd>
+            </div>
+            <div>
+              <dt>Last product preview reset</dt>
+              <dd>{previewCacheResetAt ? date(previewCacheResetAt) : 'Never reset'}</dd>
             </div>
           </dl>
         </details>

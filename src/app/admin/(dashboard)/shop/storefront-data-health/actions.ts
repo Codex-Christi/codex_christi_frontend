@@ -1,7 +1,11 @@
 // src/app/admin/shop/storefront-data-health/actions.ts
 'use server';
 
-import { revalidatePath } from 'next/cache';
+import { revalidatePath, updateTag } from 'next/cache';
+import {
+  PRODUCT_SHARE_IMAGE_SOURCE_TAG,
+  resetProductShareImageCache,
+} from '@/lib/shop/seoManifest/productShareImageCache';
 import { getUnpublishedProductMetadata } from '@/lib/shop/seoManifest/productVisibility';
 import { writeAdminAuditLog } from '@/lib/admin/admin-auth-ledger';
 import { getAdminActionErrorMessage, requireAdminAction } from '@/lib/admin/require-admin';
@@ -858,11 +862,34 @@ function revalidateStorefrontSnapshotPaths({
     paths.add(`${productPath}/opengraph-image`);
   }
 
-  for (const path of paths) {
-    revalidatePath(path);
-  }
+  return revalidatePaths([...paths]);
+}
 
-  return [...paths];
+export async function resetProductPreviewCacheAction() {
+  try {
+    const admin = await requireAdminAction('shop.catalog.refresh');
+    await writeAdminAuditLog({
+      actor: admin,
+      action: 'shop.catalog.reset_product_preview_cache',
+      outcome: 'started',
+    });
+    // Rebuild from saved data, not a supplier traversal. Images render only when requested.
+    const manifest = await generateShopSeoManifest();
+    const state = await resetProductShareImageCache();
+    updateTag(PRODUCT_SHARE_IMAGE_SOURCE_TAG);
+    revalidatePath('/shop/product', 'layout');
+    revalidatePaths(manifest.affectedRoutes);
+    revalidatePath('/admin/shop/storefront-data-health');
+    return { ok: true as const, metadataComplete: manifest.ok, resetAt: state.resetAt };
+  } catch (error) {
+    console.error('[product.previewCache.reset.failed]', {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return {
+      ok: false as const,
+      error: getAdminActionErrorMessage(error, 'Product preview cache could not be reset.'),
+    };
+  }
 }
 
 export async function generateShopSeoManifestAction() {
@@ -900,7 +927,8 @@ function revalidatePaths(paths: string[]) {
   const uniquePaths = [...new Set(['/shop', ...paths])];
 
   for (const path of uniquePaths) {
-    revalidatePath(path);
+    if (/^\/shop\/product\/[^/]+$/.test(path)) revalidatePath(path, 'layout');
+    else revalidatePath(path);
   }
 
   return uniquePaths;

@@ -44,7 +44,7 @@ function resolveProductImageUrl(image: string | undefined | null) {
   return url?.startsWith('/') ? getShopSiteUrl(url) : url;
 }
 
-function getSnapshotMissProductMetadata(productId: string): Metadata {
+async function getSnapshotMissProductMetadata(productId: string): Promise<Metadata> {
   const publishedProduct = getPublishedShopProductPreview(productId);
 
   if (publishedProduct) {
@@ -52,6 +52,7 @@ function getSnapshotMissProductMetadata(productId: string): Metadata {
       productId,
       title: publishedProduct.title,
       description: '',
+      image: resolveProductImageUrl(publishedProduct.imagePath),
       price: publishedProduct.retailPrice,
     });
   }
@@ -73,22 +74,24 @@ function getSnapshotMissProductMetadata(productId: string): Metadata {
   };
 }
 
-function toProductMetadata({
+async function toProductMetadata({
   productId,
   title,
   description,
+  image,
   price,
 }: {
   productId: string;
   title: string;
   description: string;
+  image?: string;
   price: string | number | null | undefined;
-}): Metadata {
+}): Promise<Metadata> {
   const priceAmount = price === null || price === undefined ? null : price.toString();
   const pageTitle = `${title} | ${SHOP_SITE_NAME}`;
   const metaDescription = extractProductMetaDescriptionFromHtml(description, title);
   const canonical = getShopSiteUrl(`/product/${encodeURIComponent(productId)}`);
-  const images = [getProductShareImageMetadata(productId, title)];
+  const images = [await getProductShareImageMetadata(productId, title, image)];
 
   return {
     title: pageTitle,
@@ -116,11 +119,12 @@ function toProductMetadata({
   };
 }
 
-function toProductMetadataFromManifest(entry: ProductSeoManifestEntry): Metadata {
+function toProductMetadataFromManifest(entry: ProductSeoManifestEntry): Promise<Metadata> {
   return toProductMetadata({
     productId: entry.id,
     title: entry.title,
     description: entry.description,
+    image: resolveProductImageUrl(entry.image),
     price: entry.price,
   });
 }
@@ -202,6 +206,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       productId: productMetaData._id,
       title: productMetaData.title,
       description: productMetaData.description,
+      image: resolveProductGalleryImages({ metadata: productMetaData })[0],
       price: productMetaData.retail_price,
     });
   }
@@ -219,6 +224,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       productId: liveProductMetaData._id,
       title: liveProductMetaData.title,
       description: liveProductMetaData.description,
+      image: resolveProductGalleryImages({ metadata: liveProductMetaData })[0],
       price: liveProductMetaData.retail_price,
     });
   }

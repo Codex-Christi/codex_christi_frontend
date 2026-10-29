@@ -197,7 +197,8 @@ Descriptions prefer real supplier copy; empty or legacy generated placeholders
 use a product-specific summary without unsupported "limited edition" claims.
 The root viewport declares the site's black theme colour.
 
-Product OG and Twitter cards use `/product/<id>/opengraph-image` on the shop domain.
+Product OG and Twitter cards use `/product/<id>/opengraph-image/<version>` on the shop domain.
+The unversioned endpoint remains available for previously shared links.
 This is a cached 1200 x 630 JPEG, separate from the gallery. It reads the same local
 manifest/snapshot, checks publication before rendering, and fits the full product
 photo on a white panel without cropping. Gallery quality and files are unchanged.
@@ -211,9 +212,35 @@ Only known media origins or local `/media/` assets can supply its image. Tempora
 generation failures throw so ISR does not save an error response; a first failure
 returns 500, while revalidation can retain the last good image. Private/missing
 products return 404.
-The route revalidates hourly. Existing snapshot/manifest admin refreshes invalidate
-the matching share-image route too. Social platforms may retain their own preview
-cache after a refresh; this cannot be purged by clearing the Next image cache.
+The route and fetched source photo cache for seven days. Next's server-side cache
+is shared across visitors/devices on the same app instance, not saved in their
+browser or cart. A product's title, photo URL, template version, and reset revision
+form its preview URL. Changed content or a reset therefore has a fresh CDN key.
+Old version requests redirect to the current preview when regenerated.
+
+In **Admin > Shop > Storefront Health > Maintenance**, use **Reset Product Preview
+Cache** to rebuild metadata from existing snapshots, expire source-photo data and
+product route caches, and change all preview URLs. Generation happens on the next
+request, avoiding a render of the entire inventory at once. It does not call
+Merchize, delete snapshots, or change checkout/gallery data. If supplier details
+changed, use **Update Storefront Pages** first; a cache reset alone cannot discover
+them. Normal snapshot/manifest refreshes also invalidate nested preview routes.
+Missing metadata coverage is reported separately rather than hiding a successful
+cache reset.
+
+The reset marker is atomically saved in `data/shop/seo-manifest/v1/product-share-image-cache.json`,
+inside the existing production data volume. Keep that volume writable by the app.
+The marker survives deployment; rendered OG responses can regenerate after a
+deployment because they are in Next's route cache, not the persisted `/_next/image`
+volume. Seven days is a revalidation interval, not a guaranteed disk retention time.
+Multiple replicas need coordinated cache/revalidation storage; Next does not
+automatically share disk caches between containers.
+
+The Nginx template's social-image locations preserve Next's cache header, and the
+shop-domain location adds the `/shop` prefix before proxying. Deploy that template
+change separately on the VPS. Neither this button nor Next can delete social
+platform caches; WhatsApp/LinkedIn may need a new scrape of the page to see its new
+image URL. This is not a purge of every optimized gallery image.
 
 `public/media/favicons/brand.svg` preserves the symbol from the original logo.
 The 32/180/192/512 PNGs are lossless renders of that vector. Original logos and ICOs

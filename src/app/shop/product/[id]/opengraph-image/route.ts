@@ -8,12 +8,20 @@ import { getUnpublishedProductMetadata } from '@/lib/shop/seoManifest/productVis
 import { getBasicProductFromSnapshot } from '@/lib/merchizeStorefront/snapshot';
 import { getPublishedShopProductPreview } from '@/lib/utils/shopHomePageProductsData';
 import { resolveProductGalleryImages } from '@/lib/merchizeStorefront/imageUrls';
-import { PRODUCT_SHARE_IMAGE_SIZE } from '@/lib/shop/seoManifest/productShareImage';
+import {
+  getProductShareImageMetadata,
+  PRODUCT_SHARE_IMAGE_SIZE,
+} from '@/lib/shop/seoManifest/productShareImage';
+import {
+  PRODUCT_SHARE_IMAGE_CACHE_SECONDS,
+  PRODUCT_SHARE_IMAGE_SOURCE_TAG,
+} from '@/lib/shop/seoManifest/productShareImageCache';
 import ProductShareCard from '@/lib/shop/seoManifest/ProductShareCard';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-static';
-export const revalidate = 3600;
+// Keep this literal: Next statically reads segment configuration.
+export const revalidate = 604800;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 async function readProductImage(image: string) {
@@ -36,7 +44,10 @@ async function readProductImage(image: string) {
     const response = await fetch(url, {
       redirect: 'error',
       signal: AbortSignal.timeout(10_000),
-      next: { revalidate: 3600 },
+      next: {
+        revalidate: PRODUCT_SHARE_IMAGE_CACHE_SECONDS,
+        tags: [PRODUCT_SHARE_IMAGE_SOURCE_TAG],
+      },
     });
     if (!response.ok || Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) {
       throw new Error('Product image could not be read');
@@ -53,8 +64,12 @@ async function readProductImage(image: string) {
   return `data:image/png;base64,${png.toString('base64')}`;
 }
 
-export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export async function GET(
+  _request: Request,
+  { params }: { params: Promise<{ id: string; version?: string }> },
+) {
+  const { id, version } = await params;
+  if (version && !/^[a-f0-9]{20}$/.test(version)) return new Response(null, { status: 404 });
   try {
     // Fail closed on publication lookup errors; do not expose a stale private manifest.
     if (await getUnpublishedProductMetadata(id)) return new Response(null, { status: 404 });
@@ -67,6 +82,15 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       metadata: manifest ? { image: manifest.image } : (snapshot ?? undefined),
       fallbackImageUrl: fallback?.imagePath,
     })[0];
+    if (version) {
+      const current = await getProductShareImageMetadata(
+        manifest?.id || snapshot?._id || id,
+        title,
+        image,
+      );
+      // Old shared links still resolve; arbitrary versions do not trigger Sharp renders.
+      if (!current.url.endsWith(`/${version}`)) return Response.redirect(current.url, 307);
+    }
     const photo = image ? await readProductImage(image) : undefined;
     const card = new ImageResponse(createElement(ProductShareCard, { title, photo }), {
       ...PRODUCT_SHARE_IMAGE_SIZE,
@@ -77,7 +101,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     return new Response(new Uint8Array(jpeg), {
       headers: {
         'Content-Type': 'image/jpeg',
-        'Cache-Control': 'public, max-age=0, s-maxage=3600, must-revalidate',
+        'Cache-Control': `public, max-age=0, s-maxage=${PRODUCT_SHARE_IMAGE_CACHE_SECONDS}, must-revalidate`,
       },
     });
   } catch (error) {
