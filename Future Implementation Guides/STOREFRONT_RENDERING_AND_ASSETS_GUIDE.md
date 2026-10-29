@@ -180,6 +180,23 @@ Descriptions prefer real supplier copy; empty or legacy generated placeholders
 use a product-specific summary without unsupported "limited edition" claims.
 The root viewport declares the site's black theme colour.
 
+Product OG and Twitter cards use `/product/<id>/opengraph-image` on the shop domain.
+This is a cached 1200 x 630 PNG, separate from the gallery. It reads the same local
+manifest/snapshot, checks publication before rendering, and fits the full product
+photo on a white panel without cropping. Gallery quality and files are unchanged.
+Only known media origins or local `/media/` assets can supply its image. Temporary
+generation failures return an uncacheable 503; private/missing products return 404.
+The route revalidates hourly. Existing snapshot/manifest admin refreshes invalidate
+the matching share-image route too. Social platforms may retain their own preview
+cache after a refresh; this cannot be purged by clearing the Next image cache.
+
+`public/media/favicons/brand.svg` preserves the symbol from the original logo.
+The 32/180/192/512 PNGs are lossless renders of that vector. Original logos and ICOs
+remain untouched. Root metadata declares these icons and the shared web manifest
+using `/media/` URLs that work on both domains. The browser-mode manifest deliberately
+omits a fixed start URL so it does not redirect the `.org/shop` alias to the wrong
+homepage. It adds brand metadata, not an offline service worker or a new PWA flow.
+
 One image resolver serves live data, snapshots, and the gallery. Saved variant
 photos and usable API galleries come first. Known local artwork is only a last
 resort, never a replacement for usable Merchize model photos. Saved images are

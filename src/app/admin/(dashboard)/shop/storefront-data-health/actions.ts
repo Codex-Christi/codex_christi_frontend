@@ -853,7 +853,9 @@ function revalidateStorefrontSnapshotPaths({
   }
 
   for (const productId of productIds) {
-    paths.add(`/shop/product/${encodeURIComponent(productId)}`);
+    const productPath = `/shop/product/${encodeURIComponent(productId)}`;
+    paths.add(productPath);
+    paths.add(`${productPath}/opengraph-image`);
   }
 
   for (const path of paths) {

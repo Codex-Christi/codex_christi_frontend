@@ -192,11 +192,14 @@ async function generateShopSeoManifestUnlocked(
 
   await writeJsonAtomic(getShopSeoManifestIndexPath(), index);
 
-  const affectedRoutes = [
+  const productRoutes = [
     ...productRows
       .filter((row) => isStorefrontProductUnpublished(row.rawProductJson))
       .map((row) => `/shop/product/${encodeURIComponent(row.merchizeProductId)}`),
     ...productList.map((entry) => entry.route),
+  ];
+  const affectedRoutes = [
+    ...productRoutes.flatMap((route) => [route, `${route}/opengraph-image`]),
     ...categoryList.flatMap((entry) => getCategoryRevalidationPaths(entry)),
   ];
 

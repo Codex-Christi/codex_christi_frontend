@@ -25,6 +25,7 @@ import { getProductOptionLayout } from '@/lib/merchizeStorefront/productOptionLa
 import { STRICT_STOREFRONT_PROVIDER_TIMEOUT_MS } from '@/lib/merchizeStorefront/strictLiveProduct';
 import { getProductStructuredData } from '@/lib/merchizeStorefront/productStructuredData';
 import { getUnpublishedProductMetadata } from '@/lib/shop/seoManifest/productVisibility';
+import { getProductShareImageMetadata } from '@/lib/shop/seoManifest/productShareImage';
 
 type PageProps = {
   params: Promise<{ id: string }>;
@@ -51,7 +52,6 @@ function getSnapshotMissProductMetadata(productId: string): Metadata {
       productId,
       title: publishedProduct.title,
       description: '',
-      image: publishedProduct.imagePath,
       price: publishedProduct.retailPrice,
     });
   }
@@ -77,21 +77,18 @@ function toProductMetadata({
   productId,
   title,
   description,
-  image,
   price,
 }: {
   productId: string;
   title: string;
   description: string;
-  image: string | null | undefined;
   price: string | number | null | undefined;
 }): Metadata {
-  const imageUrl = resolveProductImageUrl(image);
   const priceAmount = price === null || price === undefined ? null : price.toString();
   const pageTitle = `${title} | ${SHOP_SITE_NAME}`;
   const metaDescription = extractProductMetaDescriptionFromHtml(description, title);
   const canonical = getShopSiteUrl(`/product/${encodeURIComponent(productId)}`);
-  const images = imageUrl ? [{ url: imageUrl, alt: `${title} by Codex Christi` }] : [];
+  const images = [getProductShareImageMetadata(productId, title)];
 
   return {
     title: pageTitle,
@@ -124,7 +121,6 @@ function toProductMetadataFromManifest(entry: ProductSeoManifestEntry): Metadata
     productId: entry.id,
     title: entry.title,
     description: entry.description,
-    image: entry.image,
     price: entry.price,
   });
 }
@@ -205,11 +201,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     return toProductMetadata({
       productId: productMetaData._id,
       title: productMetaData.title,
-      description: extractProductMetaDescriptionFromHtml(
-        productMetaData.description,
-        productMetaData.title,
-      ),
-      image: productMetaData.image,
+      description: productMetaData.description,
       price: productMetaData.retail_price,
     });
   }
@@ -226,11 +218,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     return toProductMetadata({
       productId: liveProductMetaData._id,
       title: liveProductMetaData.title,
-      description: extractProductMetaDescriptionFromHtml(
-        liveProductMetaData.description,
-        liveProductMetaData.title,
-      ),
-      image: liveProductMetaData.image,
+      description: liveProductMetaData.description,
       price: liveProductMetaData.retail_price,
     });
   }
