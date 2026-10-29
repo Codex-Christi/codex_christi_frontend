@@ -52,6 +52,8 @@ loaded after client navigation, so this mainly saves the first browsing download
 | Category deadlines and payload checks | [categoryDetailsSSR.ts](../src/app/shop/category/[id]/categoryDetailsSSR.ts), [listingPayload.ts](../src/lib/merchizeStorefront/listingPayload.ts) |
 | Public product visibility and saved-state filtering | [publication.ts](../src/lib/merchizeStorefront/publication.ts), [publicationSnapshot.ts](../src/lib/merchizeStorefront/publicationSnapshot.ts) |
 | Shared supplier-read cancellation and queue limits | [providerReads.ts](../src/lib/merchizeCatalog/providerReads.ts) |
+| Navigation/category labels and icon URLs | [subNavLinks.ts](../src/components/UI/Shop/ShopSubNav/subNavLinks.ts) |
+| Shared navigation icon sizing | [ShopNavigationIcon.tsx](../src/components/UI/Shop/ShopSubNav/ShopNavigationIcon.tsx) |
 
 `getProductOptionGroups()` groups variant options in one pass for both product
 details and the category quick-selection popover. It preserves the original
@@ -166,6 +168,21 @@ write is not rolled back, but cancellation stops subsequent verification stages.
 
 ## Product Images and Details
 
+Navigation artwork lives in `public/media/img/shop/navigation/`, not inline JSX.
+`subNavLinks.ts` contains only labels, paths, icon URLs and the original rotation
+classes. The subnav, mobile drawer and all-categories grid reuse the same vector
+files through `ShopNavigationIcon`. Decorative images have empty alt text, explicit
+dimensions and lazy loading. SVGs are served unchanged, not rasterized or sent
+through lossy image optimization. They can be cached independently instead of
+repeating thousands of path coordinates in HTML, RSC payloads and drawer JavaScript.
+Keep using `CustomShopLink` so the existing hostname-aware `.shop`/`.org/shop`
+link behavior remains intact.
+
+The measured local product document shrank from about 242 KB to 104 KB; estimated
+gzip fell from about 75 KB to 17 KB. These are same-build HTML comparisons, not a
+production Lighthouse score or a claim that external icons cost no bandwidth.
+See [product SEO and navigation evidence](../reports/storefront/product-seo-and-navigation.json).
+
 ### Product Metadata
 
 Every published product declares the dedicated `.shop/product/<id>` URL as its
@@ -185,7 +202,9 @@ This is a cached 1200 x 630 PNG, separate from the gallery. It reads the same lo
 manifest/snapshot, checks publication before rendering, and fits the full product
 photo on a white panel without cropping. Gallery quality and files are unchanged.
 Only known media origins or local `/media/` assets can supply its image. Temporary
-generation failures return an uncacheable 503; private/missing products return 404.
+generation failures throw so ISR does not save an error response; a first failure
+returns 500, while revalidation can retain the last good image. Private/missing
+products return 404.
 The route revalidates hourly. Existing snapshot/manifest admin refreshes invalidate
 the matching share-image route too. Social platforms may retain their own preview
 cache after a refresh; this cannot be purged by clearing the Next image cache.

@@ -1,6 +1,7 @@
 import React, { FC } from 'react';
 import CustomShopLink from '../HelperComponents/CustomShopLink';
-import { categories, helperLinks } from './SubNavObj';
+import { categories, helperLinks } from './subNavLinks';
+import ShopNavigationIcon from './ShopNavigationIcon';
 import Divider from '../../general/Divider';
 
 const SubNav = () => {
@@ -42,7 +43,7 @@ const CategoriesComponent: FC = () => {
   return (
     <>
       {categories.map((obj, index) => {
-        const { textValue, href, SvgElem, isCategoryHomePath } = obj;
+        const { textValue, href, isCategoryHomePath } = obj;
         const ariaLabel = `Go to ${textValue} category`;
         return (
           <CustomShopLink
@@ -51,7 +52,7 @@ const CategoriesComponent: FC = () => {
             ariaLabel={ariaLabel}
             className='flex items-center gap-7 lg:gap-[unset]'
           >
-            <SvgElem className='!w-9 h-9 lg:hidden' />
+            <ShopNavigationIcon link={obj} className='!w-9 h-9 lg:hidden' />
             <h3 className='font-semibold text-lg'>{textValue}</h3>
           </CustomShopLink>
         );
@@ -63,7 +64,7 @@ const CategoriesComponent: FC = () => {
 // Helkper Link like "Contact us, Track order, etc"
 const HelperLinksComponent: FC<{ hideDesktopContact?: boolean }> = ({ hideDesktopContact }) => {
   return helperLinks.map((obj, index) => {
-    const { textValue, href, SvgElem } = obj;
+    const { textValue, href } = obj;
     const ariaLabel = `${textValue}`;
     return (
       !(hideDesktopContact && href === '/contact-us') && (
@@ -73,7 +74,7 @@ const HelperLinksComponent: FC<{ hideDesktopContact?: boolean }> = ({ hideDeskto
           ariaLabel={ariaLabel}
           className='flex items-center gap-7 lg:gap-[unset]'
         >
-          {<SvgElem className='!w-9 !h-9 lg:!w-5 lg:!h-5' />}
+          <ShopNavigationIcon link={obj} className='!w-9 !h-9 lg:!w-5 lg:!h-5' />
           <h3 className='font-semibold text-lg text-[1.05rem]'>{textValue}</h3>
         </CustomShopLink>
       )
