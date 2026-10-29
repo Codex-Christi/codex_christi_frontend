@@ -198,9 +198,15 @@ use a product-specific summary without unsupported "limited edition" claims.
 The root viewport declares the site's black theme colour.
 
 Product OG and Twitter cards use `/product/<id>/opengraph-image` on the shop domain.
-This is a cached 1200 x 630 PNG, separate from the gallery. It reads the same local
+This is a cached 1200 x 630 JPEG, separate from the gallery. It reads the same local
 manifest/snapshot, checks publication before rendering, and fits the full product
 photo on a white panel without cropping. Gallery quality and files are unchanged.
+The title and photo come from Merchize-derived saved data, including newly added
+products; a file in `public/` is only a fallback, not a prerequisite. Sharp encodes
+the finished card at quality 99 with 4:4:4 chroma. On three real products this saved
+about 60% versus PNG, with photo-region SSIM above 0.996. This is near-lossless,
+not pixel-identical; lower-quality candidates failed the 0.995 similarity policy.
+See `reports/storefront/product-share-image-compression.json` for measurements.
 Only known media origins or local `/media/` assets can supply its image. Temporary
 generation failures throw so ISR does not save an error response; a first failure
 returns 500, while revalidation can retain the last good image. Private/missing

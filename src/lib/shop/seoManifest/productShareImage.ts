@@ -6,7 +6,7 @@ export function getProductShareImageMetadata(productId: string, title: string) {
   return {
     url: getShopSiteUrl(`/product/${encodeURIComponent(productId)}/opengraph-image`),
     ...PRODUCT_SHARE_IMAGE_SIZE,
-    type: 'image/png',
+    type: 'image/jpeg',
     alt: `${title} by Codex Christi`,
   };
 }

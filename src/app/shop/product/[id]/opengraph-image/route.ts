@@ -71,12 +71,12 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const card = new ImageResponse(createElement(ProductShareCard, { title, photo }), {
       ...PRODUCT_SHARE_IMAGE_SIZE,
     });
-    const png = await sharp(Buffer.from(await card.arrayBuffer()))
-      .png({ compressionLevel: 9 })
+    const jpeg = await sharp(Buffer.from(await card.arrayBuffer()))
+      .jpeg({ quality: 99, mozjpeg: true, chromaSubsampling: '4:4:4' })
       .toBuffer();
-    return new Response(new Uint8Array(png), {
+    return new Response(new Uint8Array(jpeg), {
       headers: {
-        'Content-Type': 'image/png',
+        'Content-Type': 'image/jpeg',
         'Cache-Control': 'public, max-age=0, s-maxage=3600, must-revalidate',
       },
     });
