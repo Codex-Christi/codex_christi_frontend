@@ -47,33 +47,13 @@ function getSnapshotMissProductMetadata(productId: string): Metadata {
   const publishedProduct = getPublishedShopProductPreview(productId);
 
   if (publishedProduct) {
-    const title = `${publishedProduct.title} | ${SHOP_SITE_NAME}`;
-    const description = `Shop ${publishedProduct.title} from Codex Christi.`;
-    const imageUrl = resolveProductImageUrl(publishedProduct.imagePath);
-
-    return {
-      title,
-      description,
-      openGraph: {
-        title,
-        description,
-        ...(imageUrl ? { images: [{ url: imageUrl }] } : {}),
-        url: getShopSiteUrl(`/product/${productId}`),
-        locale: 'en_US',
-        siteName: SHOP_SITE_NAME,
-      },
-      twitter: {
-        card: 'summary_large_image',
-        title,
-        description,
-        ...(imageUrl ? { images: imageUrl } : {}),
-      },
-      other: {
-        'og:type': 'product',
-        'og:product:price:amount': publishedProduct.retailPrice,
-        'og:product:price:currency': 'USD',
-      },
-    };
+    return toProductMetadata({
+      productId,
+      title: publishedProduct.title,
+      description: '',
+      image: publishedProduct.imagePath,
+      price: publishedProduct.retailPrice,
+    });
   }
 
   return {
@@ -108,28 +88,33 @@ function toProductMetadata({
 }): Metadata {
   const imageUrl = resolveProductImageUrl(image);
   const priceAmount = price === null || price === undefined ? null : price.toString();
+  const pageTitle = `${title} | ${SHOP_SITE_NAME}`;
+  const metaDescription = extractProductMetaDescriptionFromHtml(description, title);
+  const canonical = getShopSiteUrl(`/product/${encodeURIComponent(productId)}`);
+  const images = imageUrl ? [{ url: imageUrl, alt: `${title} by Codex Christi` }] : [];
 
   return {
-    title,
-    description,
+    title: pageTitle,
+    description: metaDescription,
+    alternates: { canonical },
     openGraph: {
-      title,
-      description,
-      ...(imageUrl ? { images: [{ url: imageUrl }] } : {}),
-      url: getShopSiteUrl(`/product/${productId}`),
+      type: 'website',
+      title: pageTitle,
+      description: metaDescription,
+      images,
+      url: canonical,
       locale: 'en_US',
       siteName: SHOP_SITE_NAME,
     },
     twitter: {
       card: 'summary_large_image',
-      title,
-      description,
-      ...(imageUrl ? { images: imageUrl } : {}),
+      title: pageTitle,
+      description: metaDescription,
+      images,
     },
     other: {
-      'og:type': 'product',
-      ...(priceAmount ? { 'og:product:price:amount': priceAmount } : {}),
-      'og:product:price:currency': 'USD',
+      ...(priceAmount ? { 'product:price:amount': priceAmount } : {}),
+      'product:price:currency': 'USD',
     },
   };
 }
@@ -137,7 +122,7 @@ function toProductMetadata({
 function toProductMetadataFromManifest(entry: ProductSeoManifestEntry): Metadata {
   return toProductMetadata({
     productId: entry.id,
-    title: `${entry.title} | ${SHOP_SITE_NAME}`,
+    title: entry.title,
     description: entry.description,
     image: entry.image,
     price: entry.price,
@@ -218,8 +203,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       shouldIndex: true,
     });
     return toProductMetadata({
-      productId: id,
-      title: `${productMetaData.title} | ${SHOP_SITE_NAME}`,
+      productId: productMetaData._id,
+      title: productMetaData.title,
       description: extractProductMetaDescriptionFromHtml(
         productMetaData.description,
         productMetaData.title,
@@ -239,8 +224,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       shouldIndex: true,
     });
     return toProductMetadata({
-      productId: id,
-      title: `${liveProductMetaData.title} | ${SHOP_SITE_NAME}`,
+      productId: liveProductMetaData._id,
+      title: liveProductMetaData.title,
       description: extractProductMetaDescriptionFromHtml(
         liveProductMetaData.description,
         liveProductMetaData.title,

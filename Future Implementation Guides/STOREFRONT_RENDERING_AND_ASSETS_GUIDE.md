@@ -63,8 +63,8 @@ Product details and category quick-add share `useProductVariants()`. Requests in
 the selected delivery country and bypass the browser's HTTP cache. Changing country
 immediately hides old options and selections; reopening quick-add checks again.
 There is no polling: transient failures get one delayed retry, followed by a visible
-retry action. Product details keep their deferred loading so options do not compete
-with the first image.
+retry action. Product details start their options request after hydration without
+an idle wait. The image remains server-rendered and keeps its existing priority.
 
 `ProductPurchaseActions` owns the selection checks and submission lock for both
 buttons. Buy Now adds one selected item to the existing cart, then opens the normal
@@ -165,6 +165,20 @@ Cancellation itself does not trigger cooldown. An already-committed database
 write is not rolled back, but cancellation stops subsequent verification stages.
 
 ## Product Images and Details
+
+### Product Metadata
+
+Every published product declares the dedicated `.shop/product/<id>` URL as its
+canonical, including when opened through `.org/shop/product/<id>`. The existing
+manifest-first lookup and private-product noindex checks remain in place.
+Product metadata includes descriptive image alt text and retains Product JSON-LD;
+Open Graph uses the standard `website` type. There is no invented X account.
+
+The visible product title is the page H1. Supplier description H1s become H2s
+after sanitization so a supplier template cannot create a second page H1.
+Descriptions prefer real supplier copy; empty or legacy generated placeholders
+use a product-specific summary without unsupported "limited edition" claims.
+The root viewport declares the site's black theme colour.
 
 One image resolver serves live data, snapshots, and the gallery. Saved variant
 photos and usable API galleries come first. Known local artwork is only a last

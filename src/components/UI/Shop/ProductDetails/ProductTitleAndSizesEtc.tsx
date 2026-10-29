@@ -38,7 +38,7 @@ const ProductTitleAndSizesEtc = () => {
     <div className='grid min-w-0 gap-4 lg:col-span-2 xl:col-span-1'>
       <div className={`${styles.productPanel} ${styles.spaceLarge} min-w-0`}>
         <div className='space-y-3'>
-          <h2 className='font-bold text-2xl'>{title}</h2>
+          <h1 className='font-bold text-2xl'>{title}</h1>
 
           <div className='flex items-start gap-2'>
             <div className='space-y-3 cursor-pointer'>
