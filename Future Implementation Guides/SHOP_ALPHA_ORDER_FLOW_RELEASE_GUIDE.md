@@ -1,6 +1,6 @@
 # Shop Alpha Order Flow Release Guide
 
-Last updated: 2026-11-21
+Last updated: 2026-11-22
 
 Status: **CANONICAL RELEASE PLAN**
 
@@ -905,7 +905,8 @@ Guest customer:
 
 - Email a high-entropy, purpose-bound viewing capability after payment evidence is durable.
 - Do not place email, address, PayPal id, or provider id in the URL.
-- Recommended initial lifetime: 90 days.
+- Approved lifetime: 90 days from issuance. Replacement invalidates the previous link and the
+  browser access it granted on every device (user decision, 2026-11-22).
 - Include purpose, `orderToken`, issued-at, expiry, and token version in the signature.
 - Store enough server state to rotate/revoke the capability.
 - When expired or absent, verify the checkout email with the existing OTP pattern and issue a new
@@ -973,8 +974,9 @@ Gaps recorded before the local fixes below:
    per-order replacement/disable check. The [audited ledger schema](../prisma/shop/paypal/paypalTXLedger.schema.prisma)
    has no dedicated viewing-token hash/version/revocation record. Its short-lived recovery-code
    table and email-outbox payload are not an implemented durable viewing-link store. Storage
-   design remains open; this trace does not prove that a migration is necessary. The guide's
-   90-day lifetime remains a recommendation, not a change to the existing 30-day cookies.
+   design remains open; this trace does not prove that a migration is necessary. At the initial
+   audit, 90 days was a recommendation. The user approved it on 2026-11-22 for the new shortcut;
+   existing 30-day access cookies are unchanged.
 3. At `6e97392c`, the status response included `lastEventType`, `error.code`, and
    `djangoPaymentSaveCustomId`. The client used the Django value for the completed-order reference
    and receipt-readiness inference. The local fixes replace those uses before removing the fields.
@@ -1005,12 +1007,13 @@ Implementation order and remaining scope, without orders or migrations:
    progress flags, expired/tampered/wrong-purpose/order receipt access, and an unpaid receipt.
    The actual details page makes no ownership claim or cart/draft cleanup, and hides old paid
    data immediately on account switch, including while the next response is pending.
-4. **Proposal recorded; implementation pending:** use the [viewing-link access and storage proposal](#viewing-link-access-and-storage-proposal--2026-11-21)
-   for issuance, redemption, expiry, renewal, replacement, and disabling. The email-button fix below
-   offers “View order” without a receipt using the existing protected link. It does not issue the
-   proposed credential, send an email, or change notification triggers. Do not repurpose
-   provider-response JSON, review JSON, or email-outbox payloads as access storage merely to avoid
-   a migration.
+4. **Decisions approved; offline core implemented:** the [local viewing-link logic](#local-viewing-link-logic--2026-11-22)
+   implements the approved 90-day expiry and replacement rules with injected storage. The
+   [access/storage proposal](#viewing-link-access-and-storage-proposal--2026-11-21) remains the
+   starting point for durable storage and live integration. The email-button fix below still uses
+   the existing protected link; it does not issue a credential or change notification triggers.
+   Do not repurpose provider-response JSON, review JSON, or email-outbox payloads as access storage
+   merely to avoid a migration.
 
 The other checkout chat's uncommitted optional `verifyPayPal`/`paypalRecoveryState` lookup and
 payment-resume work were inspected only to separate ownership. They are not P0.5 acceptance
@@ -1068,9 +1071,11 @@ Full P0.5, P0.2 deployed E2E, and live P0.4 acceptance remain pending.
 
 #### Viewing-link access and storage proposal — 2026-11-21
 
-**Proposal only:** these rules describe the next implementation; they do not change current
-30-day browser grants or issue a new kind of link. The button fix above works with current access.
-Final lifetime and storage approval remain open. No schema or migration file is part of this work.
+**Decisions approved on 2026-11-22:** use the shortcut, expire it 90 days after issuance, and
+invalidate the old link and its derived browser access on replacement. The local core below
+implements these rules offline. Durable storage, URL transport, and live integration remain
+proposed; current 30-day browser grants and the existing email button are unchanged. No schema or
+migration file is part of this work.
 
 Access rules:
 
@@ -1088,7 +1093,7 @@ Access rules:
   and the existing signed-in owner path. Binding a link-derived cookie to the current owner/viewer
   must preserve account-switch and guest-linking protections. Anyone holding a forwarded link can
   use its viewing permission until expiry or disabling; explain that in the future email copy.
-- Recommend 90 days from issuance for the emailed credential, subject to confirmation. A cookie
+- Use the approved 90 days from issuance for the emailed credential. A cookie
   derived from it should expire no later than the earlier of 30 days or the credential's expiry.
   Page visits, polling, and delivery retries must not extend either lifetime.
 - Missing or expired access offers the existing checkout-email code flow. For a known paid order,
@@ -1121,8 +1126,8 @@ add or run one under the current restrictions, or hide the state in unrelated JS
 Replacement and disabling:
 
 - One generation may be current per order. Multiple devices may use it until it expires. An
-  explicit renewal/replacement invalidates the previous generation on every device; include this
-  consequence in the final product decision.
+  explicit renewal/replacement invalidates the previous generation on every device, as approved
+  on 2026-11-22.
 - Serialize initial issuance and replacement with a transaction or conditional update. Concurrent
   requests must not leave two current generations. Tie replacement and queued delivery together
   so a failed send can retry the intended generation, without holding a database transaction open
@@ -1147,14 +1152,56 @@ responses. Do not log the credential, expose it in errors, or put it through ema
 Fragment delivery and email-client compatibility still need acceptance checks before choosing the
 final transport. The ordinary protected button added above does not carry a credential.
 
-Before implementation, confirm the 90-day lifetime, one-generation replacement behavior, link
-transport, and reviewed storage change. Then implement and test issuance/redemption/renewal with
-fake storage and blocked networking before connecting live routes or email delivery. The future
-offline matrix must cover absent/expired/altered/wrong-purpose/wrong-order credentials, date
-boundaries, owner/account changes, replaced/disabled links **and derived cookies**, failed storage,
-concurrent renewal, delivery retries, and read-only receipt access. These future credential checks
-are a plan, not tests passed by the email-button change. Real cross-device delivery/access and full
-P0.5 acceptance remain pending.
+The local implementation below covers the credential rules with fake storage and blocked
+networking. Before connecting live routes or email delivery, review the durable adapter/storage
+change and settle the URL transport. Its integration must enforce the explicit POST, existing
+owner/email-code step-up, private responses, and generation checks at both status and receipt
+boundaries. Offline core checks do not prove those route or delivery guarantees. Real cross-device
+delivery/access and full P0.5 acceptance remain pending.
+
+#### Local viewing-link logic — 2026-11-22
+
+The [server-only core](../src/lib/shop/checkout/orderViewingAccess.ts) implements the approved
+shortcut rules without connecting a live route, email sender, or database. It uses the existing
+AES-GCM helpers with distinct `checkout/order-view` and `checkout/order-view-browser` purposes.
+Keys and storage are supplied explicitly; there is no automatic environment configuration or
+production in-memory fallback.
+
+- Initial issuance checks a trusted saved row with the shared completed-capture predicate. An
+  existing active record is reused for delivery retries with the same generation and fixed dates.
+  Expired, disabled, or owner-changed access requires explicit verified replacement.
+- Replacement and disabling require the caller to have completed fresh owner step-up or checkout
+  email-code verification. This core does not perform that verification. A viewing credential
+  alone is insufficient. The storage interface requires an atomic comparison of every access
+  record field; stale or concurrent changes must not be overwritten.
+- A link lasts exactly 90 days from issuance. Its browser credential lasts at most 30 days and
+  never beyond that link's expiry. Validation and retries do not extend either date. Protected
+  payloads contain only the required local order/access metadata; no contact or provider data.
+- Link and browser validation read the current record and check generation, dates, key/version,
+  disabled state, and order-owner binding. Browser validation also requires the exact current
+  viewer, including a guest's `null` viewer. Replacement or disabling rejects old links and old
+  browser credentials. Existing signed-in ownership remains a separate live access path.
+- Unknown/retired keys, altered credentials, malformed data, and failed storage deny access.
+  Retained keys can validate an existing generation; verified replacement uses the active key.
+  These functions return fixed failure values and do not log credentials or raw storage errors.
+
+Verification: the [25 new regression tests](../src/lib/shop/checkout/orderViewingAccess.test.ts)
+and 39 existing email/access/recovery/guest-link tests passed (64 total). They cover fixed expiry,
+late redemption, reads crossing expiry, owner/viewer changes, altered or malformed credentials,
+replacement of links and browser access, simultaneous issuance/replacement, a concurrent disabling,
+delivery retries, key changes, and missing/failed storage. The fake store exists only inside the
+test file; no production in-memory store or demo route was added.
+
+Checks ran in an isolated source copy over `c600176a` with only this chat's four files, existing
+local dependencies, and existing generated types copied read-only. Fetch, HTTP(S), sockets, TLS,
+and DNS were blocked. TypeScript, scoped ESLint, source formatting, guide-link, and diff checks
+passed. No setup/schema commands, emails, orders, provider actions, or migrations ran.
+
+The core is not yet used by status/receipt routes, a browser landing page, email-code renewal, or
+delivery workers. A durable adapter, reviewed storage change, safe URL exchange, cookie settings,
+and live email/device acceptance remain pending. Do not replace the current protected email button
+with this credential until those pieces exist. No emails, orders, or migrations are authorized.
+Full P0.5, P0.2 deployed E2E, and live P0.4 acceptance remain pending.
 
 ### P0.6 Complete pre-push readiness and address policy
 
