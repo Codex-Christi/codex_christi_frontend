@@ -1,6 +1,6 @@
 # Shop Alpha Order Flow Release Guide
 
-Last updated: 2026-10-27
+Last updated: 2026-11-21
 
 Status: **CANONICAL RELEASE PLAN**
 
@@ -220,6 +220,32 @@ not rebuild every search-preview shard or trigger a whole-catalog scan.
 ---
 
 ## 3. Current Codebase Checkpoint
+
+### UI library and shared-component cleanup — 2026-11-21
+
+Next.js and `eslint-config-next` are pinned together at 16.4.6. Tailwind stays on version 3;
+`tailwind-merge` is pinned to its compatible 2.6.0 release, following the
+[maintainer's version guidance](https://github.com/dcastil/tailwind-merge/tree/v2.6.0).
+`clsx`, `esbuild`, and `jsdom` are now declared directly where the application and offline checks
+use them. Package installation ran with setup scripts disabled.
+
+The shared shadcn components now use React 19 ref props, preserving their exports and visual
+styles. The cleanup also fixes button label precedence, popup portal containers, missing form
+context errors, and Command dialog descriptions. Calendar classes now match the installed
+DayPicker 9 API, so day selection and navigation receive their intended styles.
+
+`components.json` retains the existing `default` design setting; changing that setting does not
+upgrade copied source files. These changes keep the current Tailwind 3 design rather than
+introducing a Tailwind 4 or visual-style migration.
+
+Offline verification passed: 12 UI checks (`yarn test:ui`), 356 checkout checks, and 4 generated-CSS
+checks. Live requests and network sockets were blocked for those runs. Whole-workspace TypeScript,
+scoped ESLint, formatting, and diff checks passed. No order creation or migrations ran.
+P0.2 deployed E2E and the later live acceptance checks remain pending.
+
+The prepared commit was also installed separately with `--frozen-lockfile --ignore-scripts`;
+its 12 UI checks passed again against those packages with network access blocked. Other ongoing
+checkout, account, and deployment changes were excluded from this cleanup commit.
 
 ### Implemented and retained
 

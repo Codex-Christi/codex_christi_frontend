@@ -28,6 +28,14 @@ Prior tests and builds apply only to their recorded source checkpoints.
 
 ## Product target
 
+UI maintenance is recorded in the release guide's
+[UI cleanup checkpoint](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#ui-library-and-shared-component-cleanup--2026-11-21).
+Keep Next.js and its lint configuration at the same pinned version. This project uses Tailwind 3
+with `tailwind-merge` 2.6.0 and React 19 ref props in the shared components. Preserve the existing
+design when updating copied shadcn code. Run `yarn test:ui` for offline checks of styles, refs,
+labels, popup placement, keyboard selection, form errors, and calendar selection.
+Order creation and migrations remain off-limits; P0.2 deployed E2E remains pending.
+
 Deliver a public alpha. It is not invite-only. Every completed ordinary Codex Christi account signup
 is implicitly treated as joining the alpha waitlist. This is a rollout assumption, not a separate
 persisted participation state. Small informational notices on the signup page and shop homepage make
