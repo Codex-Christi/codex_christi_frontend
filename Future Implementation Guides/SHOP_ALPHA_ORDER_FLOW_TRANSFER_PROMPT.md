@@ -19,7 +19,7 @@ The release guide is canonical for priority and resolved product decisions. The 
 domain references. If an older guide says a different item is "next" or contains an unresolved
 decision already resolved by the release guide, follow the release guide.
 
-Current checkpoint: 2026-11-22. P0.4 and the shared state picker are committed in `6e97392c`, with
+Current checkpoint: 2026-11-23. P0.4 and the shared state picker are committed in `6e97392c`, with
 425 recorded offline checks. P0.5's [read-only gap check](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#read-only-gap-check--2026-11-21)
 is complete, with 34 focused access/recovery checks. Its first three
 [customer-status fixes](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#local-customer-status-implementation--2026-11-21)
@@ -28,7 +28,11 @@ passed 39 focused offline tests, and a [viewing-link access/storage proposal](SH
 is recorded. The user approved the shortcut, fixed 90-day expiry, and replacement that invalidates
 the old link and its derived browser access. The [local viewing-link core](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#local-viewing-link-logic--2026-11-22)
 implements these rules with injected storage; 64 focused offline tests passed. Durable storage,
-live integration, and full P0.5 acceptance remain open.
+live integration, and full P0.5 acceptance remain open. The [offline request flow and prepared
+storage connection](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#offline-link-opening-flow-and-storage-review--2026-11-23)
+add exchange/renewal/read handling and an injected persistence contract; 98 focused offline tests
+passed. These components remain disconnected from app routes, the real ledger client, email
+delivery, and the current recovery consumer.
 These changes are not deployed. **P0.2 deployed E2E and live P0.4 acceptance remain pending**.
 Orders and migrations remain off-limits. The release guide owns the
 [current code and verification record](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#3-current-codebase-checkpoint)
@@ -174,9 +178,12 @@ The alpha must support a smooth real-customer flow:
    flags must not permit clearing an earlier checkout. Ownership, code recovery, and payment
    permissions are unchanged. Preserve the preparing email's protected “View order” link while a
    receipt is pending. Preserve the approved 90-day viewing-link core and its replacement checks
-   for old links and derived browser access. Keys/storage are injected; no live route or sender
-   uses it yet. Next review durable storage and the URL exchange before wiring status/receipt
-   access and verified renewal. Do not force access state into provider/review/outbox JSON to avoid
+   for old links and derived browser access. Preserve the prepared origin-checked POST flow,
+   fixed details URL, capped host-only viewing cookie, verified-renewal contract, read guard, and
+   full-record storage comparisons. Next review the proposed model and actual delegate types;
+   durable storage, real verification, status/receipt wiring, logout cleanup, the browser landing
+   page, and email delivery remain pending. Keep owner/payment `verifyPayPal` behavior separate
+   from the viewing-only guard. Do not force access state into provider/review/outbox JSON to avoid
    a migration. Keep full P0.5 acceptance open and leave other chats' recovery changes untouched.
 6. Centralize readiness disposition, US/non-US address policy, and address correction/read-back.
 7. Assess current push-configuration guards against their acceptance contract and complete only

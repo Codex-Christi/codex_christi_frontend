@@ -27,7 +27,11 @@ export type OrderViewingStore = {
   compareAndSwap(expected: OrderViewingRecord | null, next: OrderViewingRecord): Promise<boolean>;
 };
 
-type ViewingOrder = { orderToken: string; userId: string | null; capturePayload: unknown };
+export type OrderViewingOrder = {
+  orderToken: string;
+  userId: string | null;
+  capturePayload: unknown;
+};
 type Options = {
   store: OrderViewingStore;
   activeKeyId: string;
@@ -96,7 +100,7 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
     return at;
   }
 
-  function eligible(order: ViewingOrder) {
+  function eligible(order: OrderViewingOrder) {
     return (
       isId(order.orderToken) &&
       isOwner(order.userId) &&
@@ -141,7 +145,7 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
     };
   }
 
-  function active(record: OrderViewingRecord, order: ViewingOrder) {
+  function active(record: OrderViewingRecord, order: OrderViewingOrder) {
     const at = clock();
     return (
       record.disabledAt === null &&
@@ -179,7 +183,7 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
       : null;
   }
 
-  function newRecord(order: ViewingOrder): OrderViewingRecord {
+  function newRecord(order: OrderViewingOrder): OrderViewingRecord {
     const issuedAt = clock();
     return {
       orderToken: order.orderToken,
@@ -193,13 +197,13 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
     };
   }
 
-  async function current(order: ViewingOrder) {
+  async function current(order: OrderViewingOrder) {
     if (!eligible(order)) return null;
     const record = readRecord(await store.read(order.orderToken), order.orderToken);
     return record && active(record, order) ? record : null;
   }
 
-  async function matching(order: ViewingOrder, value: Claims) {
+  async function matching(order: OrderViewingOrder, value: Claims) {
     if (value.orderToken !== order.orderToken) return null;
     const record = await current(order);
     return record &&
@@ -212,9 +216,30 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
       : null;
   }
 
+  async function exchangeLink(order: OrderViewingOrder, token: unknown, viewerId: string | null) {
+    if (!isOwner(viewerId)) return null;
+    const value = open(token, LINK_PURPOSE);
+    const record = value && (await matching(order, value));
+    if (!record) return null;
+    const browserIssuedAt = clock();
+    if (record.expiresAt <= browserIssuedAt) return null;
+    const expiresAt = Math.min(browserIssuedAt + BROWSER_MS, record.expiresAt);
+    return {
+      credential: seal({
+        ...claims(record),
+        purpose: BROWSER_PURPOSE,
+        ownerId: order.userId,
+        viewerId,
+        browserIssuedAt,
+        browserExpiresAt: expiresAt,
+      }),
+      expiresAt,
+    };
+  }
+
   return {
     /** Issuance/delivery retry reuses the current generation and dates. It never renews access. */
-    issue: (order: ViewingOrder) =>
+    issue: (order: OrderViewingOrder) =>
       attempt<string | null>(null, async () => {
         if (!eligible(order)) return null;
         const saved = await store.read(order.orderToken);
@@ -229,7 +254,7 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
       }),
 
     /** Caller must first complete fresh owner step-up or consume a checkout-email recovery code. */
-    replaceAfterVerification: (order: ViewingOrder, expectedGenerationId: string) =>
+    replaceAfterVerification: (order: OrderViewingOrder, expectedGenerationId: string) =>
       attempt<string | null>(null, async () => {
         if (!eligible(order) || !isGeneration(expectedGenerationId)) return null;
         const saved = readRecord(await store.read(order.orderToken), order.orderToken);
@@ -241,7 +266,7 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
       }),
 
     /** Caller must authorize disabling separately; a viewing credential alone is insufficient. */
-    disableAfterVerification: (order: ViewingOrder, expectedGenerationId: string) =>
+    disableAfterVerification: (order: OrderViewingOrder, expectedGenerationId: string) =>
       attempt(false, async () => {
         if (!eligible(order) || !isGeneration(expectedGenerationId)) return false;
         const saved = readRecord(await store.read(order.orderToken), order.orderToken);
@@ -251,33 +276,26 @@ export function createOrderViewingAccess({ store, activeKeyId, keys, now = Date.
           : store.compareAndSwap(saved, { ...saved, disabledAt: clock() });
       }),
 
-    validateLink: (order: ViewingOrder, token: unknown) =>
+    validateLink: (order: OrderViewingOrder, token: unknown) =>
       attempt(false, async () => {
         const value = open(token, LINK_PURPOSE);
         return Boolean(value && (await matching(order, value)));
       }),
 
     /** Called only by a future explicit same-origin POST, never by a GET or email-link scanner. */
-    redeemLink: (order: ViewingOrder, token: unknown, viewerId: string | null) =>
+    redeemLink: (order: OrderViewingOrder, token: unknown, viewerId: string | null) =>
       attempt<string | null>(null, async () => {
-        if (!isOwner(viewerId)) return null;
-        const value = open(token, LINK_PURPOSE);
-        const record = value && (await matching(order, value));
-        if (!record) return null;
-        const browserIssuedAt = clock();
-        if (record.expiresAt <= browserIssuedAt) return null;
-        return seal({
-          ...claims(record),
-          purpose: BROWSER_PURPOSE,
-          ownerId: order.userId,
-          viewerId,
-          browserIssuedAt,
-          browserExpiresAt: Math.min(browserIssuedAt + BROWSER_MS, record.expiresAt),
-        });
+        return (await exchangeLink(order, token, viewerId))?.credential ?? null;
       }),
 
+    /** Supplies checked expiry metadata so an HTTP caller need not decrypt or extend the cookie. */
+    exchangeLink: (order: OrderViewingOrder, token: unknown, viewerId: string | null) =>
+      attempt<{ credential: string; expiresAt: number } | null>(null, () =>
+        exchangeLink(order, token, viewerId),
+      ),
+
     /** Use for every link-derived status/receipt read. It writes nothing and grants no payment access. */
-    validateBrowserAccess: (order: ViewingOrder, token: unknown, viewerId: string | null) =>
+    validateBrowserAccess: (order: OrderViewingOrder, token: unknown, viewerId: string | null) =>
       attempt(false, async () => {
         if (!isOwner(viewerId)) return false;
         const value = open(token, BROWSER_PURPOSE);

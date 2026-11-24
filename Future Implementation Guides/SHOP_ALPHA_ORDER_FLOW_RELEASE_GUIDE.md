@@ -1,6 +1,6 @@
 # Shop Alpha Order Flow Release Guide
 
-Last updated: 2026-11-22
+Last updated: 2026-11-23
 
 Status: **CANONICAL RELEASE PLAN**
 
@@ -1007,13 +1007,14 @@ Implementation order and remaining scope, without orders or migrations:
    progress flags, expired/tampered/wrong-purpose/order receipt access, and an unpaid receipt.
    The actual details page makes no ownership claim or cart/draft cleanup, and hides old paid
    data immediately on account switch, including while the next response is pending.
-4. **Decisions approved; offline core implemented:** the [local viewing-link logic](#local-viewing-link-logic--2026-11-22)
-   implements the approved 90-day expiry and replacement rules with injected storage. The
-   [access/storage proposal](#viewing-link-access-and-storage-proposal--2026-11-21) remains the
-   starting point for durable storage and live integration. The email-button fix below still uses
-   the existing protected link; it does not issue a credential or change notification triggers.
-   Do not repurpose provider-response JSON, review JSON, or email-outbox payloads as access storage
-   merely to avoid a migration.
+4. **Decisions approved; offline core and request flow implemented:** the [local viewing-link logic](#local-viewing-link-logic--2026-11-22)
+   implements the approved 90-day expiry and replacement rules. The [prepared request flow and
+   storage connection](#offline-link-opening-flow-and-storage-review--2026-11-23) add exchange,
+   verified renewal, read guards, and an injected persistence adapter without activating routes or
+   opening a database. Durable storage and live integration remain pending. The email-button fix
+   below still uses the existing protected link; it does not issue a credential or change
+   notification triggers. Do not repurpose provider-response JSON, review JSON, or email-outbox
+   payloads as access storage merely to avoid a migration.
 
 The other checkout chat's uncommitted optional `verifyPayPal`/`paypalRecoveryState` lookup and
 payment-resume work were inspected only to separate ownership. They are not P0.5 acceptance
@@ -1202,6 +1203,101 @@ delivery workers. A durable adapter, reviewed storage change, safe URL exchange,
 and live email/device acceptance remain pending. Do not replace the current protected email button
 with this credential until those pieces exist. No emails, orders, or migrations are authorized.
 Full P0.5, P0.2 deployed E2E, and live P0.4 acceptance remain pending.
+
+#### Offline link-opening flow and storage review — 2026-11-23
+
+The [request-handler factory](../src/lib/shop/checkout/orderViewingFlow.ts) is implemented with
+explicitly supplied order/session readers, viewing logic, and a single-use verification consumer.
+It is not mounted under `src/app`; it opens no database, sends no email, and changes no existing
+checkout, confirmation page, status route, receipt route, or recovery route.
+
+Prepared request behavior:
+
+- Exchange and renewal accept POST only. GET/HEAD and other methods stop before body, session,
+  order, verification, or storage work. A trusted configured site origin is required; Host and
+  forwarding headers cannot authorize another site. Same-site sibling origins are also rejected.
+- Credentials arrive only in bounded JSON, never the request URL. Extra fields such as a browser
+  `verified` flag or redirect target are rejected. The shared bounded-body reader accepts an
+  optional trusted origin; existing callers keep their existing default checks.
+- A valid exchange sets a distinct host-only, HttpOnly, SameSite=Lax viewing cookie. HTTPS uses
+  Secure and the `__Host-` name prefix; HTTP is allowed only for explicitly configured loopback
+  development origins. Absolute expiry comes from the core's checked browser-grant metadata,
+  capped at 30 days and the link's expiry. It is not rebuilt from an untrusted token or extended
+  through Max-Age. Only three viewing cookies are retained; evicting an older browser entry does
+  not disable its emailed link. Legacy payment/access/proof cookies are not changed.
+- Success returns only a fixed local confirmation URL with `view=details`; it does not return the
+  emailed or browser credential in JSON. The future landing page must remove the URL fragment
+  before external content loads and submit only after the customer's explicit action. No browser
+  landing page, analytics integration, or fragment transport has been installed by this work.
+- Renewal requires a six-digit code and a trusted consumed verification result bound to the exact
+  paid order, owner, current viewer, and expected generation. The consumer must check the email
+  used at checkout or fresh owner verification and consume the proof once. This factory does not
+  implement that real consumer. A verified replacement is exchanged into browser access without
+  returning the new credential or enqueueing/sending an email.
+- The shared read guard accepts GET only, rechecks the trusted saved order/session and current
+  browser grant before invoking a customer-safe read callback, and changes no cookies. A reader
+  returning Set-Cookie is rejected. It can protect status responses and receipt signing when later
+  integrated; offline callback tests do not establish coverage of the current live endpoints.
+  Query strings are rejected, so existing owner/payment `verifyPayPal` behavior must stay separate
+  from this viewing-only path.
+- Responses are private/no-store, no-referrer, and nosniff. Missing, expired, altered, wrong-order,
+  or inaccessible order credentials receive the same access-required result. Raw exceptions and
+  credentials are not returned or logged. No access or business mutation is performed by GET.
+
+Storage connection prepared for review:
+
+The [injected adapter](../src/lib/shop/checkout/orderViewingStore.ts) maps integer milliseconds to
+Date values and back, explicitly selects the eight access fields, and rejects malformed data
+rather than treating it as a missing row. It imports no generated client or connection module.
+The future model delegate must provide `findUnique`, `createMany` with `skipDuplicates`, and
+`updateMany`; a full-record conditional update compares nullable owner/disabling fields and every
+generation, key/version, and date field. Only zero or one affected row is accepted. A change cannot
+move an access record to a different order. A stale replacement cannot overwrite a concurrent
+disabling or another replacement.
+
+Proposed database addition, **for review only**, in the existing PayPal ledger database:
+
+| Field                   | Proposed storage and rule                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `orderToken`            | Primary/unique text key, one current access row per existing local order                        |
+| `ownerIdAtIssue`        | Nullable text; exact saved owner binding, not an account ownership mutation                     |
+| `generationId`          | Canonical base64url for 32 random bytes; identifies the current access version                  |
+| `formatVersion`         | Integer, initially 1                                                                            |
+| `keyId`                 | Text naming an allowed server key; never the secret itself                                      |
+| `issuedAt`, `expiresAt` | DateTime with millisecond precision; exactly 90 days apart                                      |
+| `disabledAt`            | Nullable DateTime with millisecond precision; null means not disabled                           |
+| Audit metadata          | `createdAt`, `updatedAt`, and a fixed disable reason may be added outside the credential fields |
+
+Review the actual generated model types, date precision, unique constraint, and foreign-key/delete
+behavior against existing order-retention rules before any schema work. The injected delegate is
+a contract proposal, not proof that an as-yet-uncreated Prisma model satisfies it. Do not use a type
+cast to hide an incompatibility. Initial issuance needs an atomic unique insert; later changes
+need one atomic update with all previous access fields, not a read followed by a blind update.
+The future delivery queue must reference the intended generation and skip superseded delivery
+work. Replacement and queued delivery must be coordinated without holding a transaction open
+during sending. No table, generated client, migration file, setup command, or connection is added.
+
+Verification: [23 request-flow tests](../src/lib/shop/checkout/orderViewingFlow.test.ts),
+[11 storage-adapter tests](../src/lib/shop/checkout/orderViewingStore.test.ts), and the existing
+64 viewing-core/email/access/recovery/guest-link tests passed (98 total). They cover origin and
+method rejection before private work, bounded chunked input, cookie flags/expiry/limits, private
+errors, single-use bound renewal, rejected old browser access, read callbacks, date conversion,
+and full-record conditional writes. A final rerun of the 23 request tests passed after strict test
+type fixes. Fake storage, sessions, verification, and customer-data/receipt callbacks are confined
+to tests. These results do not prove live endpoints, actual PostgreSQL atomicity, or generated
+Prisma model compatibility.
+
+Checks used an isolated source copy over `d566c566` containing only this chat's eight files,
+existing local dependencies, and existing generated types copied read-only. Fetch, HTTP(S),
+sockets, TLS, and DNS were blocked. TypeScript, scoped ESLint, source formatting, guide-link, and
+diff checks passed. No emails, orders, provider calls, schema/setup commands, or migrations ran.
+
+Before activation, complete the durable-model review, compile/test the real delegate, connect the
+real single-use verification consumer, integrate status/receipt boundaries, add viewing-cookie
+logout cleanup, build and check the landing page, and connect reviewed email delivery. Existing
+signed-in owner and payment access must retain their current behavior. Real browser, database,
+email/device, and full P0.5 acceptance remain pending, as do P0.2 deployed E2E and live P0.4 checks.
+No emails, orders, or migrations are authorized.
 
 ### P0.6 Complete pre-push readiness and address policy
 
