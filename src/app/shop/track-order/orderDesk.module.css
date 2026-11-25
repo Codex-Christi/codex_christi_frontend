@@ -161,6 +161,10 @@
   gap: 18px;
   margin-top: 24px;
 }
+.accessContent[data-viewing-order='true'] {
+  gap: 8px;
+  margin-top: 12px;
+}
 .muted {
   color: var(--muted);
   font-size: 14px;
@@ -487,32 +491,6 @@
   line-height: 1.75;
   color: #f7e6c4;
 }
-.timeline {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.timeline li {
-  display: flex;
-  gap: 13px;
-  position: relative;
-  padding-bottom: 24px;
-  font-size: 13px;
-}
-.timeline li:last-child {
-  padding-bottom: 0;
-}
-.timeline svg {
-  flex: 0 0 auto;
-  color: #a5d3ff;
-  margin-top: 3px;
-}
-.timeline time {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: 5px;
-}
 .detailSection {
   border-top: 1px solid var(--line);
   padding-top: 20px;
@@ -573,23 +551,6 @@
 .amounts dd {
   font-variant-numeric: tabular-nums;
   text-align: right;
-}
-.delivery {
-  border-top: 1px solid var(--line);
-  padding-top: 18px;
-  font-size: 13px;
-}
-.packages {
-  list-style: none;
-  padding: 0;
-}
-.packages li {
-  display: grid;
-  gap: 8px;
-  padding: 16px 0;
-}
-.packages li + li {
-  border-top: 1px solid var(--line);
 }
 .lastUpdated {
   border-top: 1px solid var(--line);

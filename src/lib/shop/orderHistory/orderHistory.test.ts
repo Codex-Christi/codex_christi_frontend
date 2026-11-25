@@ -82,6 +82,18 @@ const session = (): AuthSessionState => ({
   expiresAt: Date.now() + 60_000,
 });
 
+function linkedRow(): HistoryListLedgerRow {
+  return {
+    ...row(),
+    djangoPaymentSaveCustomId: 'saved-payment',
+    merchizeFulfillmentResponsePayload: {
+      status: 201,
+      success: true,
+      data: { processing_status: 'completed' },
+    },
+  };
+}
+
 test('history uses sealed purchased details and never treats post-processing completion as delivery', () => {
   const order = toHistoryOrder(row());
   assert.equal(order.status, 'Order confirmed');
@@ -230,19 +242,23 @@ test('foreign or unowned rows never grant account history or receipt access', as
 
 test('missing or failed shipment enrichment does not hide a paid purchase', async () => {
   let fail = false;
+  let purchase = row();
   const reader = createAccountOrderReader({
     session: async () => session(),
     list: async () => [],
-    detail: async () => row(),
+    detail: async () => purchase,
     milestones: async () => new Map(),
-    fulfillment: async (tokens) => {
-      assert.deepEqual(tokens, ['token-1']);
+    fulfillment: async (lookup) => {
+      assert.equal(lookup.orderToken, 'token-1');
+      assert.equal(lookup.djangoPaymentSaveCustomId, 'saved-payment');
       if (fail) throw Error('offline');
       return [];
     },
   });
   assert.equal((await reader.detail('token-1'))?.unavailable, false);
   fail = true;
+  assert.equal((await reader.detail('token-1'))?.unavailable, false, 'unlinked orders do not read provider records');
+  purchase = linkedRow();
   assert.equal((await reader.detail('token-1'))?.order.paidAmount, '$35.00');
   assert.equal((await reader.detail('token-1'))?.unavailable, true);
   assert.equal((await reader.receipt('token-1'))?.receiptLink, row().receiptLink);
@@ -264,7 +280,7 @@ test('shipment enrichment cannot leak another order or imply shared tracking fre
   const reader = createAccountOrderReader({
     session: async () => session(),
     list: async () => [],
-    detail: async () => row(),
+    detail: async () => linkedRow(),
     milestones: async () => new Map(),
     fulfillment: async () =>
       ['token-1', 'someone-else'].map((orderToken) => ({

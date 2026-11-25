@@ -45,6 +45,7 @@ function fixture(t: TestContext) {
     postPurchaseStage: null,
     fulfillmentCheckedAt: null,
     fulfillmentOnHold: false,
+    milestones: [],
     packages: [],
   };
   const second = { ...first, orderToken: 'token-2', reference: 'ORD-2' };

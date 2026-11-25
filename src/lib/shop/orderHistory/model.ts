@@ -3,8 +3,9 @@ import { getCanonicalPaymentProjectionState } from '@/lib/paypal/txLedger/canoni
 import { PAYPAL_LEDGER_STATUS as STATUS } from '@/lib/paypal/txLedger/status';
 import { formatOrderMoney } from '@/lib/shop/checkout/orderMoney';
 import type { Prisma } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
-import { object, type ShipmentPackage } from '@/lib/merchizeFulfillmentOps/customerTracking';
+import { object } from '@/lib/merchizeFulfillmentOps/customerTracking';
 import { receiptObjectKey } from './receiptReference';
+import type { DeliveryMilestone, DeliveryPackage } from './deliveryTimeline';
 
 export const historyOrderSelect = {
   id: true,
@@ -55,7 +56,8 @@ export type HistoryFulfillment = {
   progressCheckedAt: string | null;
   trackingCheckedAt: string | null;
   holdCheckedAt?: string | null;
-  packages?: ShipmentPackage[];
+  packages?: DeliveryPackage[];
+  milestones?: DeliveryMilestone[];
   delivered?: boolean;
 };
 

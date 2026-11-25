@@ -136,6 +136,7 @@ function parsePackage(value: unknown, fallbackId: string): ShipmentPackage | nul
         });
   const number = text(item.tracking_number ?? item.tracking_code ?? tracking?.tracking_number);
   const url = trackingLink(item.tracking_url ?? tracking?.tracking_url);
+  const label = shipmentLabel(shipmentStatus || legacyStatus);
   if (!number && !url && !events.length && !id) return null;
   return {
     id: id ?? fallbackId,
@@ -144,7 +145,9 @@ function parsePackage(value: unknown, fallbackId: string): ShipmentPackage | nul
       text(carrier?.name ?? item.carrier_name ?? item.carrier, 80),
     trackingNumber: number,
     trackingUrl: url,
-    status: delivered ? 'Delivered' : shipmentLabel(shipmentStatus || legacyStatus),
+    status: delivered
+      ? 'Delivered'
+      : label === 'Tracking available' && !number && !url ? 'Tracking not available yet' : label,
     delivered,
   };
 }

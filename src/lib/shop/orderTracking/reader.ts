@@ -143,6 +143,7 @@ export function createTrackingReader(deps: Dependencies) {
         postPurchaseStage: stage,
         fulfillmentCheckedAt: milestone?.checkedAt?.toISOString() ?? null,
         fulfillmentOnHold: milestone?.onHold === true,
+        milestones: (milestone?.milestones ?? []).map(({ label, at }) => ({ label, at })),
         packages: (milestone?.packages ?? []).map(
           ({ carrier, status, trackingNumber, trackingUrl }) => ({
             carrier,

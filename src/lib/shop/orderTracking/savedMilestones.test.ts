@@ -69,6 +69,7 @@ test('one bounded saved read correlates both references and projects safe packag
   assert.deepEqual([...result.keys()], ['token-1']);
   const saved = result.get('token-1')!;
   assert.equal(saved.stage, 'sent_for_preparation');
+  assert.deepEqual(saved.milestones, []);
   assert.equal(saved.checkedAt, checkedAt);
   assert.deepEqual(saved.packages, [
     {
@@ -82,6 +83,29 @@ test('one bounded saved read correlates both references and projects safe packag
     JSON.stringify(saved),
     /private@example|supplier-1|package-1|recipient_email/,
   );
+});
+
+test('saved standalone progress excludes supplier milestones and private fields', async () => {
+  const savedRow = row();
+  savedRow.merchizeProgressPayload = {
+    success: true,
+    data: [{
+      code: savedRow.merchizeOrderCode,
+      external_number: savedRow.merchizeExternalOrderNumber,
+      identifier: savedRow.merchizeIdentifier,
+      supplier_country: 'PRIVATE',
+      order_progress: [
+        ...['order_imported', 'fulfillment_cost_paid', 'pushed_order', 'in_production'].map(
+          (event) => ({ event, status: 'done', actual: checkedAt.toISOString() }),
+        ),
+        { event: 'shipment_started', status: 'pending', expected: checkedAt.toISOString() },
+      ],
+    }],
+  };
+  const read = createTrackingMilestoneReader({ configured: () => true, rows: async () => [savedRow] });
+  const saved = (await read([lookup()])).get('token-1')!;
+  assert.deepEqual(saved.milestones, [{ label: 'In production', at: checkedAt.toISOString() }]);
+  assert.doesNotMatch(JSON.stringify(saved), /PRIVATE|supplier|imported|cost paid/i);
 });
 
 test('unreleased, canceled and duplicate records cannot publish package tracking', async () => {

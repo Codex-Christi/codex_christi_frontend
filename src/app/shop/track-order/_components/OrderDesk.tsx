@@ -14,6 +14,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import CustomShopLink from '@/components/UI/Shop/HelperComponents/CustomShopLink';
+import BuyerShipmentProgress from '@/components/UI/Shop/GlobalShopComponents/BuyerShipmentProgress';
 import { customerPostPurchaseDescriptions } from '@/lib/shop/checkout/customerPostPurchaseStage';
 import type { TrackingDetail } from '@/lib/shop/orderTracking/types';
 import { useAuthStore } from '@/stores/authStore';
@@ -145,28 +146,34 @@ function OrderDeskContent({
           </div>
 
           {verified ? (
-            <div className={styles.accessContent}>
+            <div className={styles.accessContent} data-viewing-order={Boolean(desk.detail)}>
               <p className={styles.verified}>
                 <Check size={16} aria-hidden='true' />
                 {access === 'account' ? 'Signed-in account' : 'Email verified'}
               </p>
-              <h2>{access === 'account' ? 'Your account orders' : 'Your orders stay private.'}</h2>
-              <p className={styles.muted}>
-                {access === 'account'
-                  ? 'These orders belong to the account you’re signed in to.'
-                  : 'You can now view the purchases found with the email you verified.'}
-              </p>
+              {!desk.detail && (
+                <>
+                  <h2>{access === 'account' ? 'Your account orders' : 'Your orders stay private.'}</h2>
+                  <p className={styles.muted}>
+                    {access === 'account'
+                      ? 'These orders belong to the account you’re signed in to.'
+                      : 'You can now view the purchases found with the email you verified.'}
+                  </p>
+                </>
+              )}
               {desk.snapshot?.email && <p className={styles.email}>{desk.snapshot.email}</p>}
               <button type='button' className={styles.textButton} onClick={clearAccess}>
                 {access === 'account' ? 'Find a guest order' : 'Verify another email'}
               </button>
-              <details className={styles.disclosure}>
-                <summary>What can I search?</summary>
-                <p>
-                  Search by name, order number, item, date or paid total. Filters apply to the
-                  orders on the current page. Only orders you have access to are shown.
-                </p>
-              </details>
+              {!desk.detail && (
+                <details className={styles.disclosure}>
+                  <summary>What can I search?</summary>
+                  <p>
+                    Search by name, order number, item, date or paid total. Filters apply to the
+                    orders on the current page. Only orders you have access to are shown.
+                  </p>
+                </details>
+              )}
               {access === 'account' && (
                 <CustomShopLink
                   className={styles.textLink}
@@ -515,12 +522,6 @@ function OrderDetails({
   useEffect(() => {
     heading.current?.focus();
   }, []);
-  const progress = [
-    ...(order.paymentReceived
-      ? [{ label: 'Payment received', at: order.dateLabel === 'Paid' ? order.displayDate : null }]
-      : []),
-    ...(order.orderReceived ? [{ label: 'Order received', at: null }] : []),
-  ];
   const receipt = `/next-api/shop/order-tracking/${encodeURIComponent(order.orderToken)}/receipt${account ? '?access=account' : ''}`;
   return (
     <article className={styles.detail}>
@@ -586,19 +587,7 @@ function OrderDetails({
           </p>
         )
       )}
-      {progress.length > 0 && (
-        <ol className={styles.timeline} aria-label='Saved order progress'>
-          {progress.map((step) => (
-            <li key={step.label}>
-              <Check size={15} aria-hidden='true' />
-              <div>
-                <strong>{step.label}</strong>
-                {step.at && <time dateTime={step.at}>{formatOrderDate(step.at, true)}</time>}
-              </div>
-            </li>
-          ))}
-        </ol>
-      )}
+      <BuyerShipmentProgress milestones={order.milestones ?? []} packages={order.packages} />
       <section className={styles.detailSection} aria-labelledby='tracking-items'>
         <h3 id='tracking-items'>Items</h3>
         {order.lines.length ? (
@@ -649,34 +638,6 @@ function OrderDetails({
           View receipt <ArrowUpRight size={15} aria-hidden='true' />
         </a>
       )}
-      <details className={styles.delivery}>
-        <summary>Delivery updates</summary>
-        {order.packages.length ? (
-          <ul className={styles.packages}>
-            {order.packages.map((pack, index) => (
-              <li key={`${pack.trackingNumber}-${index}`}>
-                <strong>
-                  Package {index + 1}: {pack.status}
-                </strong>
-                {pack.carrier && <p>{pack.carrier}</p>}
-                {pack.trackingNumber && <p className={styles.reference}>{pack.trackingNumber}</p>}
-                {pack.trackingUrl && (
-                  <a
-                    href={pack.trackingUrl}
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    className={styles.textLink}
-                  >
-                    Track package <ArrowUpRight size={15} aria-hidden='true' />
-                  </a>
-                )}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className={styles.muted}>No tracking information yet.</p>
-        )}
-      </details>
       <p className={styles.lastUpdated}>
         Order record updated{' '}
         <time dateTime={order.updatedAt}>{formatOrderDate(order.updatedAt, true)}</time>

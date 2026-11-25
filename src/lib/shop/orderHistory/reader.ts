@@ -18,7 +18,6 @@ import {
   HISTORY_PAGE_SIZE,
   HISTORY_POST_CAPTURE_STATUSES,
   historyListOrderSelect,
-  historyOrderSelect,
   toHistoryOrder,
   type HistoryLedgerRow,
   type HistoryListLedgerRow,
@@ -84,13 +83,13 @@ type ListQuery = {
   take: number;
   orderBy: Prisma.PaypalIntentOrderByWithRelationInput[];
 };
-type DetailQuery = { where: ListQuery['where']; select: typeof historyOrderSelect };
+type DetailQuery = { where: ListQuery['where']; select: typeof historyListOrderSelect };
 type Dependencies = {
   session: () => Promise<AuthSessionState>;
   list: (query: ListQuery) => Promise<HistoryListLedgerRow[]>;
-  detail: (query: DetailQuery) => Promise<HistoryLedgerRow | null>;
+  detail: (query: DetailQuery) => Promise<HistoryListLedgerRow | null>;
   milestones: (orders: CustomerFulfillmentLookup[]) => Promise<Map<string, SavedFulfillmentMilestone>>;
-  fulfillment: (tokens: string[]) => Promise<HistoryFulfillment[]>;
+  fulfillment: (lookup: CustomerFulfillmentLookup) => Promise<HistoryFulfillment[]>;
 };
 
 export function createAccountOrderReader(deps: Dependencies) {
@@ -100,11 +99,12 @@ export function createAccountOrderReader(deps: Dependencies) {
       throw new AccountHistoryAccessError('Sign in to view your orders.');
     return session;
   }
-  async function shipmentUpdates(tokens: string[]) {
+  async function shipmentUpdates(lookup: CustomerFulfillmentLookup | null) {
+    if (!lookup) return { updates: [], unavailable: false };
     try {
-      const updates = await deps.fulfillment(tokens);
+      const updates = await deps.fulfillment(lookup);
       return {
-        updates: updates.filter((update) => tokens.includes(update.orderToken)),
+        updates: updates.filter((update) => lookup.orderToken === update.orderToken),
         unavailable: false,
       };
     } catch {
@@ -116,7 +116,7 @@ export function createAccountOrderReader(deps: Dependencies) {
     if (!/^[A-Za-z0-9_-]{1,128}$/u.test(orderToken)) return { session, row: null };
     const row = await deps.detail({
       where: { userId: session.user_id, orderToken, AND: [purchaseWhere()] },
-      select: historyOrderSelect,
+      select: historyListOrderSelect,
     });
     return {
       session,
@@ -197,10 +197,15 @@ export function createAccountOrderReader(deps: Dependencies) {
     async detail(orderToken: string) {
       const { session, row } = await ownedOrder(orderToken);
       if (!row) return null;
+      const payment = getCanonicalPaymentProjectionState(row);
+      const lookup = getCustomerFulfillmentLookup(
+        row,
+        payment.captureCompletion.ok && payment.paymentSafeForPostProcessing,
+      );
       return {
         session,
-        order: toHistoryOrder(row),
-        ...(await shipmentUpdates([row.orderToken])),
+        order: toHistoryOrder(row, payment),
+        ...(await shipmentUpdates(lookup)),
       };
     },
     async receipt(orderToken: string) {

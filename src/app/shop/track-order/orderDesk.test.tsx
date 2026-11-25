@@ -45,7 +45,7 @@ async function checkOrderDesk(contents: string) {
           lines:[{id:'line-1',title,quantity:1,options:'Size: M',image:null,unitAmount:'$30.00',lineAmount:'$30.00'}],
           customerName:'Fixture Buyer',updatedAt:'2026-11-23T11:00:00.000Z',paymentReceived:true,
           orderReceived:true,postPurchaseStage:'awaiting_preparation',fulfillmentCheckedAt:null,
-          fulfillmentOnHold:false,packages:[],...extra,
+          fulfillmentOnHold:false,milestones:[],packages:[],...extra,
         });
         const list = (orders,access='email',extra={}) => ({
           ok:true,access,viewerKey:access==='account'?'account:owner-a':'email:fixture-grant',
@@ -523,6 +523,32 @@ test('the initial guest lookup does not move focus into the email field', async 
     assert.ok(document.querySelector('#tracking-email'));
     assert.ok(document.activeElement===outside,'Opening tracking must not steal initial focus');
     assert.notEqual(document.activeElement,document.querySelector('#tracking-email'));
+  `);
+});
+
+test('the order shows tracking up front and starts fulfillment at production', async () => {
+  await checkOrderDesk(`
+    const saved=order('fixture-order','Private fixture tee',{
+      milestones:[{label:'In production',at:'2026-11-23T11:00:00.000Z'}],
+      packages:[{
+        carrier:'USPS',status:'Shipping label created',trackingNumber:'TRACK-FIXTURE',
+        trackingUrl:'https://tools.usps.com/tracking/fixture',supplier_country:'PRIVATE-SUPPLIER',
+      }],
+    });
+    request=async call=>response(call.url.pathname===endpoint ? list([saved]) : detail(saved));
+    await mount();await open('Private fixture tee');
+    const tracking=document.querySelector('[aria-label="Tracking"]');
+    assert.ok(tracking);assert.equal(tracking.closest('details'),null);
+    assert.match(tracking.textContent,/Tracking numberTRACK-FIXTURE/);
+    assert.match(tracking.textContent,/Shipping label created/);
+    assert.equal(tracking.querySelector('a').href,'https://tools.usps.com/tracking/fixture');
+    assert.ok(tracking.compareDocumentPosition(document.querySelector('#tracking-items')) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const progress=document.querySelector('[aria-label="Fulfillment progress"]');
+    assert.equal(progress.querySelector('li strong').textContent,'In production');
+    assert.doesNotMatch(progress.textContent,/Payment received|Order received|Shipment started/);
+    assert.doesNotMatch(document.body.textContent,/PRIVATE-SUPPLIER/);
+    assert.ok([...document.querySelectorAll('dt')].some(term=>term.textContent==='Payment received'));
+    assert.ok(buttonNamed('Verify another email'));
   `);
 });
 

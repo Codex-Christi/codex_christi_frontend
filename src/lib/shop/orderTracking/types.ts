@@ -1,4 +1,5 @@
 import type { HistoryOrder } from '@/lib/shop/orderHistory/model';
+import type { DeliveryMilestone } from '@/lib/shop/orderHistory/deliveryTimeline';
 import type { CustomerPostPurchaseStage } from '@/lib/shop/checkout/customerPostPurchaseStage';
 
 export type TrackingOrder = HistoryOrder & {
@@ -9,6 +10,7 @@ export type TrackingOrder = HistoryOrder & {
   postPurchaseStage: CustomerPostPurchaseStage | null;
   fulfillmentCheckedAt: string | null;
   fulfillmentOnHold: boolean;
+  milestones: DeliveryMilestone[];
   packages: TrackingPackage[];
 };
 

@@ -13,9 +13,13 @@ import {
   VERIFIED_MERCHIZE_DELIVERY_STATUS,
 } from '@/lib/merchizeFulfillmentOps/customerTracking';
 import { isMerchizeFulfillmentCanceled } from '@/lib/merchizeFulfillmentOps/status';
+import { projectDeliveryTimeline, type DeliveryMilestone } from '@/lib/shop/orderHistory/deliveryTimeline';
 import type { TrackingPackage } from './types';
 
-export type TrackingMilestone = SavedFulfillmentMilestone & { packages: TrackingPackage[] };
+export type TrackingMilestone = SavedFulfillmentMilestone & {
+  milestones: DeliveryMilestone[];
+  packages: TrackingPackage[];
+};
 export type TrackingSavedRow = Parameters<typeof projectCustomerFulfillmentMilestone>[0] & {
   orderToken: string;
   djangoPaymentSaveCustomId: string;
@@ -82,9 +86,10 @@ export function createTrackingMilestoneReader(deps: Dependencies) {
         const milestone = projectCustomerFulfillmentMilestone(row, lookup.addressChangedAt);
         if (!milestone) continue;
         const released =
-          Boolean(row.pushVerifiedAt) && row.productionGateStatus === 'push_verified';
+          Boolean(row.pushVerifiedAt) && row.productionGateStatus === 'push_verified' &&
+          !isMerchizeFulfillmentCanceled(row.deliveryStatus);
         const packages =
-          released && !isMerchizeFulfillmentCanceled(row.deliveryStatus)
+          released
             ? shipmentSummary(row.merchizeTrackingPayload, row.merchizeExternalOrderNumber, {
                 orderDeliveryConfirmed: row.deliveryStatus === VERIFIED_MERCHIZE_DELIVERY_STATUS,
               }).packages.map(({ carrier, status, trackingNumber, trackingUrl }) => ({
@@ -98,6 +103,11 @@ export function createTrackingMilestoneReader(deps: Dependencies) {
           stage: milestone.stage,
           checkedAt: milestone.checkedAt,
           onHold: milestone.onHold,
+          milestones: projectDeliveryTimeline(row, [], {
+            releaseVerified: released,
+            delivered: milestone.stage === 'delivered',
+            onHold: milestone.onHold,
+          }).milestones,
           packages,
         });
       }

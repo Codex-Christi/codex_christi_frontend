@@ -32,6 +32,15 @@ test('package delivery requires explicit evidence and complete coverage; fulfill
   assert.equal(shipmentSummary({ success: false, data: payload.data }, 'ORD-1').packages.length, 0);
 });
 
+test('a fulfilled package without a tracking number or link does not advertise tracking', () => {
+  const saved = shipmentSummary({
+    success: true,
+    data: { external_number: 'ORD-1', packages: [{ id: 'fixture-package', status: 'fulfilled' }] },
+  }, 'ORD-1');
+  assert.equal(saved.packages[0].status, 'Tracking not available yet');
+  assert.equal(saved.deliveryStatus, null);
+});
+
 test('mixed or conflicting tracking references cannot leak another order or imply delivery', () => {
   assert.equal(
     matchingShipmentRecords(
