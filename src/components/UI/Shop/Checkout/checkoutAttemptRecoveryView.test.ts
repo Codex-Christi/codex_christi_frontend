@@ -197,6 +197,7 @@ test('the original purchase action returns focus to the saved review without rel
             '@/stores/shop_stores/checkoutStore/storage':
               'export const flushCheckoutStorage = () => globalThis.__recovery.unexpected();',
             '@/lib/hooks/shopHooks/checkout/originalCheckout': `
+              export const checkoutAuthenticationScope = () => '0:' + (globalThis.__recovery.auth.isAuthenticated ? globalThis.__recovery.auth.accountOwnerId : 'guest');
               export const originalCheckoutScope = () => globalThis.__recovery.scope;
               export const loadOriginalCheckout = attempt => globalThis.__recovery.load(attempt);
               export const canReopenCheckoutPayment = () => true;
@@ -253,4 +254,332 @@ test('the original purchase action returns focus to the saved review without rel
   });
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /original purchase review interaction checks passed/);
+});
+
+test('PayPal cancellation returns focus after provider controls unmount without checking or retrying payment', async () => {
+  const result = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+        import assert from 'node:assert/strict';
+        import { JSDOM } from 'jsdom';
+        import React, { act } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import CheckoutAttemptRecovery from './src/components/UI/Shop/Checkout/CheckoutAttemptRecovery';
+        import { CheckoutPaymentReviewContext } from './src/components/UI/Shop/Checkout/PaymentSection';
+        import OriginalCheckoutReview from './src/components/UI/Shop/Checkout/OriginalCheckoutReview';
+        import { CheckoutRecoveryFocusContext } from './src/components/UI/Shop/Checkout/checkoutRecoveryFocus';
+        import { beginCheckoutAttempt } from '@/stores/shop_stores/checkoutStore/paypalIntentStore';
+
+        async function verifyCancellation(initialStage, prepareFreshAttempt = false) {
+          globalThis.fetch = async () => assert.fail('Cancellation focus tests cannot contact checkout services');
+          const dom = new JSDOM('<!doctype html><html><body><button id="outside">Another action</button><div id="app"></div></body></html>', { url: 'https://checkout.example.test' });
+          globalThis.window = dom.window;
+          globalThis.document = dom.window.document;
+          globalThis.HTMLElement = dom.window.HTMLElement;
+          globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+          let pageHasFocus = true;
+          document.hasFocus = () => pageHasFocus;
+          let frameId = 0;
+          const frames = new Map();
+          window.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId; };
+          window.cancelAnimationFrame = id => frames.delete(id);
+          globalThis.requestAnimationFrame = window.requestAnimationFrame;
+          globalThis.cancelAnimationFrame = window.cancelAnimationFrame;
+          const flushFocus = async () => {
+            await act(async () => {
+              const pending = [...frames.values()];
+              frames.clear();
+              for (const callback of pending) callback(0);
+            });
+          };
+          const listeners = new Set();
+          const attempt = { attemptId: 'fixture-attempt', inputKey: 'fixture-input', orderToken: 'fixture-order', paypalOrderId: 'fixture-paypal' };
+          const fixture = globalThis.__cancelRecovery = {
+            auth: { accountOwnerId: 'fixture-owner', isAuthenticated: true },
+            authGeneration: 0,
+            nextAttempt: attempt,
+            store: prepareFreshAttempt
+              ? { orderToken: undefined, checkoutAttempt: null, activeCheckout: null }
+              : { orderToken: attempt.orderToken, checkoutAttempt: attempt, activeCheckout: { orderToken: attempt.orderToken, stage: initialStage } },
+            scope: prepareFreshAttempt ? 'fixture-owner:' : 'fixture-owner:fixture-attempt',
+            subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+            update: changes => { Object.assign(fixture, changes); for (const listener of listeners) listener(); },
+            unexpectedCalls: 0,
+            unexpected: () => {
+              fixture.unexpectedCalls++;
+              assert.fail('Cancellation must not check, load, retry, navigate, or change saved payment references');
+            },
+            requests: [],
+            cancels: 0,
+          };
+          const container = document.getElementById('app');
+          const outside = document.getElementById('outside');
+          const root = createRoot(container);
+          const CaptureFocus = () => {
+            fixture.focusCallback = React.useContext(CheckoutRecoveryFocusContext);
+            return null;
+          };
+          const ProviderProbe = () => {
+            const { onPaymentError } = React.useContext(CheckoutPaymentReviewContext);
+            const currentFocusCallback = React.useContext(CheckoutRecoveryFocusContext);
+            const requestRecoveryFocus = React.useRef(fixture.beforePreparationFocus ?? currentFocusCallback).current;
+            const captured = React.useRef({ ...fixture.store.checkoutAttempt }).current;
+            const request = () => requestRecoveryFocus(captured);
+            fixture.requests.push(request);
+            return <button data-provider-control onClick={() => {
+              fixture.cancels++;
+              fixture.update({ store: { ...fixture.store, activeCheckout: { ...fixture.store.activeCheckout, stage: 'paypal_cancelled' } } });
+              onPaymentError('The PayPal window was closed. Check the payment status above before trying again.');
+              request();
+            }}>Cancel sandbox PayPal</button>;
+          };
+          const checkout = {
+            orderToken: attempt.orderToken, paypalOrderId: attempt.paypalOrderId, reviewKey: 'fixture-review',
+            customer: { name: 'Example Customer', email: 'customer@example.test' },
+            deliveryAddress: { shipping_address_line_1: '12 Example Street', shipping_address_line_2: '', shipping_city: 'Los Angeles', shipping_state: 'CA', shipping_country: 'USA', zip_code: '90001' },
+            countryCode: 'US', quote: { currency: 'USD', subtotal: 28, shipping: 6, total: 34 },
+            lines: [{ id: 'fixture-line', title: 'Fixture hoodie', image: null, quantity: 1, options: 'Size: M', unitAmount: '28.00', lineAmount: '28.00' }],
+          };
+          let showingReview = false;
+          const render = async () => {
+            await act(async () => root.render(<CheckoutAttemptRecovery><CaptureFocus />{showingReview ? <OriginalCheckoutReview checkout={checkout} onBack={fixture.unexpected} renderPayment={() => <ProviderProbe />} /> : <div>Current cart</div>}</CheckoutAttemptRecovery>));
+            await flushFocus();
+          };
+          const click = async node => {
+            assert.ok(node, 'The expected control must be visible');
+            await act(async () => node.click());
+            await flushFocus();
+          };
+          const acknowledge = async () => {
+            const consent = container.querySelector('input[type="checkbox"]');
+            if (!consent.checked) await click(consent);
+            assert.equal(consent.checked, true);
+            assert.ok(container.querySelector('[data-provider-control]'));
+            return consent;
+          };
+          const statusButton = () => container.querySelector('button[aria-label="Check PayPal Status"]');
+          const assertSavedAttempt = () => {
+            assert.deepEqual(fixture.store.checkoutAttempt, attempt);
+            assert.equal(fixture.store.orderToken, attempt.orderToken);
+            assert.equal(fixture.store.activeCheckout.orderToken, attempt.orderToken);
+            assert.equal(fixture.store.activeCheckout.stage, 'paypal_cancelled');
+          };
+
+          try {
+            outside.focus();
+            await render();
+            assert.equal(document.activeElement, outside, 'A saved cancellation must not move focus on initial render');
+            if (prepareFreshAttempt) {
+              assert.equal(fixture.store.checkoutAttempt, null);
+              const beforePreparationScope = fixture.scope;
+              fixture.beforePreparationFocus = fixture.focusCallback;
+              await act(async () => {
+                const unbound = beginCheckoutAttempt(attempt.inputKey);
+                assert.equal(unbound.orderToken, undefined);
+                assert.equal(unbound.attemptId, attempt.attemptId);
+                fixture.update({ store: { orderToken: attempt.orderToken, checkoutAttempt: attempt, activeCheckout: { orderToken: attempt.orderToken, stage: initialStage } } });
+              });
+              await flushFocus();
+              assert.notEqual(fixture.scope, beforePreparationScope, 'Preparing the new attempt changes the checkout scope');
+              assert.equal(document.activeElement, outside, 'Preparing a fresh attempt must not move focus');
+            }
+            showingReview = true;
+            await render();
+            await click(container.querySelector('input[value="paypal_buttons"]'));
+            let consent = await acknowledge();
+            let provider = container.querySelector('[data-provider-control]');
+            provider.focus();
+            assert.equal(document.activeElement, provider);
+            await click(provider);
+            assert.equal(provider.isConnected, false, 'Cancellation removes the focused provider control');
+            assert.equal(consent.checked, false, 'Cancellation clears the order acknowledgement');
+            assert.equal(container.querySelector('[data-provider-control]'), null, 'Payment must stay closed until the customer acknowledges the review again');
+            assert.equal(document.activeElement, statusButton(), 'Focus returns to the available payment status action');
+            assert.equal(statusButton().disabled, false);
+            assert.match(container.querySelector('[role="alert"]').textContent, /PayPal window was closed/);
+            assertSavedAttempt();
+            assert.equal(fixture.cancels, 1);
+
+            outside.focus();
+            await render();
+            await act(async () => fixture.update({ store: { ...fixture.store, activeCheckout: { ...fixture.store.activeCheckout } } }));
+            await flushFocus();
+            assert.equal(document.activeElement, outside, 'Unrelated renders and a saved cancelled stage must not steal focus');
+
+            // A reopened provider may cancel again while the saved stage is still paypal_cancelled.
+            consent = await acknowledge();
+            provider = container.querySelector('[data-provider-control]');
+            provider.focus();
+            pageHasFocus = false;
+            await click(provider);
+            assert.equal(provider.isConnected, false);
+            assert.equal(consent.checked, false);
+            assert.equal(document.activeElement, document.body, 'Focus waits while the provider window still has browser focus');
+            pageHasFocus = true;
+            await act(async () => window.dispatchEvent(new window.Event('focus')));
+            await flushFocus();
+            assert.equal(document.activeElement, statusButton(), 'Each explicit cancellation returns focus even when the stage does not change');
+            assertSavedAttempt();
+            assert.equal(fixture.cancels, 2);
+
+            const staleRequest = fixture.requests.at(-1);
+            outside.focus();
+            await act(async () => window.dispatchEvent(new window.Event('focus')));
+            await flushFocus();
+            assert.equal(document.activeElement, outside, 'A completed focus request must not run again on window focus');
+            await act(async () => {
+              fixture.update({ store: { ...fixture.store, activeCheckout: { ...fixture.store.activeCheckout, stage: 'paypal_approved' } } });
+              staleRequest();
+            });
+            await flushFocus();
+            assert.equal(document.activeElement, outside, 'A cancellation callback cannot focus a payment that has advanced to approval');
+            await act(async () => {
+              fixture.update({ store: { ...fixture.store, activeCheckout: { ...fixture.store.activeCheckout, orderToken: 'another-order', stage: 'paypal_cancelled' } } });
+              staleRequest();
+            });
+            await flushFocus();
+            assert.equal(document.activeElement, outside, 'The active order must still match the captured cancellation');
+            await act(async () => {
+              fixture.update({ scope: 'fixture-owner:replacement-attempt', store: { ...fixture.store, checkoutAttempt: { ...attempt, attemptId: 'replacement-attempt' }, activeCheckout: { ...fixture.store.activeCheckout, orderToken: attempt.orderToken } } });
+              staleRequest();
+            });
+            await flushFocus();
+            assert.equal(document.activeElement, outside, 'A stale provider callback cannot focus a replacement attempt');
+
+            await act(async () => fixture.update({ scope: 'fixture-owner:fixture-attempt', store: { ...fixture.store, checkoutAttempt: attempt } }));
+            await acknowledge();
+            const accountRequest = fixture.requests.at(-1);
+            outside.focus();
+            await act(async () => {
+              accountRequest();
+              fixture.update({ scope: 'another-owner:fixture-attempt', auth: { accountOwnerId: 'another-owner', isAuthenticated: true } });
+            });
+            await flushFocus();
+            assert.equal(document.activeElement, outside, 'An account change before the focus request commits cancels the request');
+            await act(async () => accountRequest());
+            await flushFocus();
+            assert.equal(document.activeElement, outside, 'An old account callback cannot focus the new account checkout');
+            assert.deepEqual(fixture.store.checkoutAttempt, attempt);
+            assert.equal(fixture.cancels, 2, 'Focus recovery never starts another provider action');
+            assert.equal(fixture.unexpectedCalls, 0, 'Cancellation focus must not start checkout requests, retries, or payment-state changes');
+          } finally {
+            await act(async () => root.unmount());
+            dom.window.close();
+          }
+        }
+
+        (async () => {
+          await verifyCancellation('paypal_window_opened');
+          await verifyCancellation('paypal_cancelled');
+          await verifyCancellation('paypal_window_opened', true);
+          console.log('PayPal cancellation focus checks passed');
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+      `,
+    },
+    write: false,
+    bundle: true,
+    packages: 'external',
+    platform: 'node',
+    format: 'cjs',
+    logLevel: 'silent',
+    plugins: [
+      {
+        name: 'cancellation-focus-boundaries',
+        setup(builder) {
+          builder.onResolve({ filter: /^(react(?:\/.*)?|react-dom(?:\/.*)?)$/ }, (args) => ({
+            path: args.path,
+            external: true,
+          }));
+          const mocks: Record<string, string> = {
+            'next/image':
+              "import React from 'react'; export default function Image({src, ...props}) { return <img src={src} {...props} />; }",
+            'next/dynamic': 'export default () => () => null;',
+            '@/assets/img/paypal.png': "export default '/paypal.png';",
+            '@/stores/authStore': `
+              import React from 'react';
+              export const useAuthStore = selector => selector(React.useSyncExternalStore(globalThis.__cancelRecovery.subscribe, () => globalThis.__cancelRecovery.auth));
+              useAuthStore.getState = () => globalThis.__cancelRecovery.auth;
+            `,
+            '@/stores/shop_stores/cartStore': 'export const useCartStore = () => null;',
+            '@/stores/shop_stores/checkoutStore': 'export const useShopCheckoutStore = () => null;',
+            '@/stores/shop_stores/checkoutStore/djangoOrderIntentStore':
+              'export const useDjangoOrderIntentStore = () => null;',
+            '@/stores/shop_stores/checkoutStore/paypalIntentStore': `
+              import React from 'react';
+              export const usePayPalIntentStore = selector => selector(React.useSyncExternalStore(globalThis.__cancelRecovery.subscribe, () => globalThis.__cancelRecovery.store));
+              usePayPalIntentStore.getState = () => globalThis.__cancelRecovery.store;
+              export const captureCheckoutAttempt = orderToken => {
+                const attempt = globalThis.__cancelRecovery.store.checkoutAttempt;
+                return attempt && (!orderToken || attempt.orderToken === orderToken) ? { ...attempt } : null;
+              };
+              export const beginCheckoutAttempt = inputKey => {
+                const fixture = globalThis.__cancelRecovery;
+                const attempt = { attemptId: fixture.nextAttempt.attemptId, inputKey };
+                fixture.update({ scope: 'fixture-owner:' + attempt.attemptId, store: { orderToken: undefined, checkoutAttempt: attempt, activeCheckout: null } });
+                return attempt;
+              };
+              export const isCurrentCheckoutAttempt = attempt => globalThis.__cancelRecovery.store.checkoutAttempt?.attemptId === attempt.attemptId;
+              export const setCheckoutAttemptStage = () => globalThis.__cancelRecovery.unexpected();
+            `,
+            '@/stores/shop_stores/checkoutStore/storage':
+              'export const flushCheckoutStorage = () => globalThis.__cancelRecovery.unexpected();',
+            '@/lib/hooks/shopHooks/checkout/originalCheckout': `
+              export const checkoutAuthenticationScope = () => globalThis.__cancelRecovery.authGeneration + ':' + (globalThis.__cancelRecovery.auth.isAuthenticated ? globalThis.__cancelRecovery.auth.accountOwnerId : 'guest');
+              export const originalCheckoutScope = () => globalThis.__cancelRecovery.scope;
+              export const loadOriginalCheckout = () => globalThis.__cancelRecovery.unexpected();
+              export const canReopenCheckoutPayment = () => true;
+            `,
+            '@/lib/hooks/shopHooks/checkout/claimCurrentCheckout':
+              'export const claimCurrentCheckout = () => globalThis.__cancelRecovery.unexpected();',
+            '@/lib/hooks/shopHooks/checkout/readCheckoutStatus':
+              'export const readCheckoutStatus = () => globalThis.__cancelRecovery.unexpected();',
+            '@/lib/hooks/shopHooks/checkout/checkoutAttemptRecovery': `
+              export const canStartSeparateCheckout = () => false;
+              export const startSeparateCheckout = () => globalThis.__cancelRecovery.unexpected();
+            `,
+            '@/lib/hooks/useShopRouter':
+              'export const useShopRouter = () => ({ push: () => globalThis.__cancelRecovery.unexpected() });',
+            '@/lib/error-toast': 'export default () => globalThis.__cancelRecovery.unexpected();',
+            './ProductCheckout':
+              "import React from 'react'; export const CheckoutAccordionContext = React.createContext({});",
+            './ServerOrderDetailsComponent':
+              "import React from 'react'; export const ServerOrderDetailsContext = React.createContext(null);",
+          };
+          builder.onResolve({ filter: /HelperComponents\/CustomShopLink$/ }, () => ({
+            path: 'shop-link',
+            namespace: 'cancellation-focus-fixture',
+          }));
+          builder.onResolve({ filter: /Paypal\/PayPalMainCheckoutComponent$/ }, () => ({
+            path: 'payment-provider',
+            namespace: 'cancellation-focus-fixture',
+          }));
+          builder.onResolve({ filter: /.*/ }, (args) =>
+            Object.hasOwn(mocks, args.path)
+              ? { path: args.path, namespace: 'cancellation-focus-fixture' }
+              : undefined,
+          );
+          builder.onLoad({ filter: /.*/, namespace: 'cancellation-focus-fixture' }, ({ path }) => ({
+            loader: 'jsx',
+            contents:
+              path === 'shop-link'
+                ? "import React from 'react'; export default function Link(props) { return <a {...props} />; }"
+                : path === 'payment-provider'
+                  ? 'export default () => globalThis.__cancelRecovery.unexpected();'
+                  : mocks[path],
+          }));
+        },
+      },
+    ],
+  });
+  const run = spawnSync(process.execPath, [], {
+    cwd: process.cwd(),
+    input: result.outputFiles[0].text,
+    encoding: 'utf8',
+    timeout: 15_000,
+    maxBuffer: 100_000,
+  });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /PayPal cancellation focus checks passed/);
 });

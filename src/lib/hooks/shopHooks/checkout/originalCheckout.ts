@@ -16,9 +16,13 @@ const REVIEW_LOAD_FAILED = 'We couldn’t load your purchase review. Please try 
 export const canReopenCheckoutPayment = (stage?: ActivePayPalCheckoutStage) =>
   !stage || ['paypal_order_created', 'paypal_window_opened', 'paypal_cancelled'].includes(stage);
 
-export function originalCheckoutScope() {
+export function checkoutAuthenticationScope() {
   const auth = useAuthStore.getState();
-  return `${getAuthGeneration()}:${auth.isAuthenticated ? auth.accountOwnerId : 'guest'}:${captureCheckoutAttempt()?.attemptId ?? ''}`;
+  return `${getAuthGeneration()}:${auth.isAuthenticated ? auth.accountOwnerId : 'guest'}`;
+}
+
+export function originalCheckoutScope() {
+  return `${checkoutAuthenticationScope()}:${captureCheckoutAttempt()?.attemptId ?? ''}`;
 }
 
 function isOriginalCheckout(value: unknown): value is OriginalCheckout {

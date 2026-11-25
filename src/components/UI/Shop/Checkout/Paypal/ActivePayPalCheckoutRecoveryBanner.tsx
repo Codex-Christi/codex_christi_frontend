@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type Ref } from 'react';
 import { CreditCard, RefreshCw, SearchCheck } from 'lucide-react';
 import { Button } from '@/components/UI/primitives/button';
 import errorToast from '@/lib/error-toast';
@@ -66,6 +66,7 @@ type ActivePayPalCheckoutRecoveryBannerProps = {
   originalOpen?: boolean;
   reviewId?: string;
   onStartSeparateOrder?: () => void;
+  statusButtonRef?: Ref<HTMLButtonElement>;
 };
 
 export default function ActivePayPalCheckoutRecoveryBanner({
@@ -74,6 +75,7 @@ export default function ActivePayPalCheckoutRecoveryBanner({
   originalOpen = false,
   reviewId,
   onStartSeparateOrder,
+  statusButtonRef,
 }: ActivePayPalCheckoutRecoveryBannerProps) {
   const { push } = useShopRouter();
   const [isChecking, setIsChecking] = useState(false);
@@ -239,6 +241,7 @@ export default function ActivePayPalCheckoutRecoveryBanner({
           )}
           <div className='mt-3 flex flex-col gap-2 sm:flex-row'>
             <Button
+              ref={statusButtonRef}
               name='Check PayPal Status'
               onClick={checkStatus}
               disabled={isChecking}

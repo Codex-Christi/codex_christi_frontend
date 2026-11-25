@@ -12,6 +12,7 @@ import type { OriginalCheckout } from '@/lib/shop/checkout/originalCheckout';
 import ActivePayPalCheckoutRecoveryBanner from './Paypal/ActivePayPalCheckoutRecoveryBanner';
 import OriginalCheckoutReview from './OriginalCheckoutReview';
 import { checkoutPanelClassName } from './checkoutStyles';
+import { CheckoutRecoveryFocusContext, useCheckoutRecoveryFocus } from './checkoutRecoveryFocus';
 
 const PayPalCheckout = dynamic(() => import('./Paypal/PayPalMainCheckoutComponent'));
 
@@ -21,6 +22,7 @@ export default function CheckoutAttemptRecovery({ children }: { children: ReactN
   const owner = useAuthStore((state) => state.accountOwnerId);
   const authenticated = useAuthStore((state) => state.isAuthenticated);
   const scope = `${originalCheckoutScope()}:${owner}:${authenticated}`;
+  const { statusButtonRef, requestStatusFocus } = useCheckoutRecoveryFocus(scope);
   const [loaded, setLoaded] = useState<{ scope: string; checkout: OriginalCheckout } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<{ scope: string; message: string } | null>(null);
@@ -64,10 +66,11 @@ export default function CheckoutAttemptRecovery({ children }: { children: ReactN
   };
 
   return (
-    <>
+    <CheckoutRecoveryFocusContext.Provider value={requestStatusFocus}>
       {attempt?.orderToken && (
         <section className={`${checkoutPanelClassName} mb-5 min-w-0 p-4 sm:p-5`}>
           <ActivePayPalCheckoutRecoveryBanner
+            statusButtonRef={statusButtonRef}
             onContinueOriginal={() => void openOriginal()}
             reviewing={pending === scope}
             originalOpen={Boolean(original)}
@@ -97,6 +100,6 @@ export default function CheckoutAttemptRecovery({ children }: { children: ReactN
         </section>
       )}
       {!original && <Fragment key={version}>{children}</Fragment>}
-    </>
+    </CheckoutRecoveryFocusContext.Provider>
   );
 }
