@@ -1,6 +1,6 @@
 # Shop Alpha Order Flow Release Guide
 
-Last updated: 2026-11-23
+Last updated: 2026-11-25
 
 Status: **CANONICAL RELEASE PLAN**
 
@@ -82,7 +82,7 @@ Alpha is release-ready only when all of the following are true:
 | Merchize webhooks       | P1. The first alpha uses synchronous reads plus scheduled polling. Webhooks later accelerate the same durable milestone projection.                                                                                                                                                                                                                                                                                                        |
 | Customer email owner    | Codex Christi owns customer order emails. Do not depend on or duplicate unconfirmed Merchize buyer emails.                                                                                                                                                                                                                                                                                                                                 |
 | Customer milestones     | Payment received, address action required, preparing, tracking available, shipped, and delivered.                                                                                                                                                                                                                                                                                                                                          |
-| Guest confirmation      | Use an emailed, purpose-bound, long-lived viewing capability. Authenticated access also requires matching `userId`. Expiry uses email OTP to issue a new capability.                                                                                                                                                                                                                                                                       |
+| Guest confirmation      | MVP uses existing signed-in ownership or email-code recovery and protected confirmation. The extra long-lived emailed shortcut is deferred; keep its approved 90-day/replacement rules for later. |
 | Destination scope       | P0.2 does not add, remove, or redefine supported destinations. Preserve current checkout behavior. Any later destination-policy change requires separate product direction and implementation scope.                                                                                                                                                                                                                                       |
 | Worldwide scope         | Keep the storefront's current destination coverage during canonical-snapshot work. Missing SKU or reproducible shipping data may stop an individual order as a data-integrity failure, but P0.2 must not invent a geographic block.                                                                                                                                                                                                        |
 | Broad provider controls | Refunds, disputes, automatic cancellation, product replacement, arbitrary artwork mutation, and full dashboard parity remain outside alpha scope.                                                                                                                                                                                                                                                                                          |
@@ -895,6 +895,33 @@ Do not put a disruptive modal on every checkout. Use the inline gate, with a mod
 attempts to pay without acknowledging or when PayPal returns a materially different address.
 
 ### P0.5 Secure confirmation and cross-device recovery
+
+**MVP priority update — 2026-11-24:** the user prioritizes a convenient public order-tracking entry
+and an honest bulk-order coming-soon page. Follow the [tracking and bulk UX plan](SHOP_TRACKING_AND_BULK_UX_PLAN.md).
+Use the existing dark shop identity and shared shell; the user explicitly confirmed the dark theme.
+**Local tracking/bulk implementation — 2026-11-25:** after choosing Order desk and Parcel Studio
+and reviewing their wording, the user authorized implementing both with the existing dark theme,
+readable contrast and glass panels. Both public pages now exist locally, within the unchanged shop
+shell. Tracking supports account ownership or a browser/viewer-bound 30-minute email read grant,
+exact local/displayed references, full paid email history including completed orders, limited result
+pages, current-page filters, protected saved details and receipt access. It grants no payment or
+ownership-link permissions and leaves unresolved-only checkout recovery unchanged. Logout,
+account changes and expiry clear private access/state. No new schema or migrations were needed.
+48 focused offline tests, targeted ESLint, TypeScript and formatting passed. Actual component UI
+checks covered 44 Order desk and 12 Parcel Studio states at 320/390/768/1280, including contrast,
+blur, keyboard controls and reduced motion. In-app browser checks on port 3001 confirmed the shared
+shell, saved account list/details, guest data hiding and bulk controls. No email request, order,
+provider refresh, receipt download, migration or deployment was performed. Live guest email and
+deployed acceptance remain pending; the [page plan](SHOP_TRACKING_AND_BULK_UX_PLAN.md) owns the
+source paths, API/access details and verification limits. Keep existing navigation labels and
+shared components; no navbar/footer redesign was authorized.
+Reuse existing confirmation, account history, ownership, and email-code verification. Keep saved
+access state, replacement checks, and logout cleanup as narrow hardening work; review any required
+database change separately. The extra long-lived emailed shortcut and a separate shortcut-opening
+page are deferred from the MVP critical path. Previously approved 90-day/replacement behavior and
+committed offline code remain recorded for future use. Do not activate or expand them merely to
+build tracking. The earlier emailed-link target below is retained as deferred scope, not a new MVP
+blocker. Full P0.5 and existing live acceptance gates remain open.
 
 Authenticated customer:
 

@@ -19,7 +19,28 @@ The release guide is canonical for priority and resolved product decisions. The 
 domain references. If an older guide says a different item is "next" or contains an unresolved
 decision already resolved by the release guide, follow the release guide.
 
-Current checkpoint: 2026-11-23. P0.4 and the shared state picker are committed in `6e97392c`, with
+Current checkpoint: 2026-11-25. The user now prioritizes the [public tracking and bulk-order UX plan](SHOP_TRACKING_AND_BULK_UX_PLAN.md):
+two interactive concepts per page, system-order tracking rather than only logistics, and an honest
+bulk contact-flow coming-soon page. Match the current dark shop theme fully: actual logo, Inter/OCR/Nico
+fonts, black comet background, blue accents, existing header/subnav, and charcoal glass surfaces.
+The user selected **Order desk** and **Parcel Studio**, refined their wording, then explicitly
+authorized implementing both on 2026-11-25. `/shop/track-order` and `/shop/bulk-order` now exist
+locally with dark glass panels and solid fallbacks inside the unchanged shop shell. Tracking has
+owner-scoped account reads, exact/full verified-email purchase history including completed orders,
+limited result pages, labelled current-page filters, protected details/receipts, expiry and logout
+cleanup. Its browser/viewer-bound read grant lasts 30 minutes or less than the active session and
+confers no payment or ownership-link authority. The older unresolved-only recovery is unchanged.
+48 focused offline tests, targeted lint/type/format checks and 44 tracking/12 bulk rendered states
+passed. In-app browser checks confirmed the real shared shell and saved account/guest UI. Keep the
+current navigation and shared components; flag only genuine meaning/factual errors.
+Reuse existing confirmation/history and verification. Keep
+saved-access/replacement/logout hardening narrow. The extra emailed shortcut and separate opening
+page are deferred from the MVP critical path; keep their prior code and approved rules recorded,
+without activation. Runtime code requests use the existing mailer on explicit submission; agent
+checks did not request a real code. Live guest-email/deployed acceptance remain pending. No order,
+provider operation, receipt download, migration or deployment was performed.
+
+P0.4 and the shared state picker are committed in `6e97392c`, with
 425 recorded offline checks. P0.5's [read-only gap check](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#read-only-gap-check--2026-11-21)
 is complete, with 34 focused access/recovery checks. Its first three
 [customer-status fixes](SHOP_ALPHA_ORDER_FLOW_RELEASE_GUIDE.md#local-customer-status-implementation--2026-11-21)
@@ -115,8 +136,10 @@ The alpha must support a smooth real-customer flow:
   code-based renewal and stored replacement/disable controls. Current code uses 30-day browser
   access cookies and email-code recovery, including an exact known resolved paid order.
   Authenticated access uses `userId` ownership. The shortcut's 90-day lifetime and replacement
-  behavior are approved (2026-11-22). Its core is implemented offline; live credential issuance
-  and durable storage are pending. Current access cookies keep their existing 30-day lifetime.
+  behavior were approved (2026-11-22). Its core is implemented offline; live credential issuance
+  and durable storage are pending and the extra shortcut is now deferred from the MVP critical
+  path (2026-11-24). Use existing confirmation/verification for tracking. Current access cookies
+  keep their existing 30-day lifetime.
 - Keep capture-route `after(...)` continuation as the explicitly enabled fast trigger; the scanner is
   the durable fallback. PayPal webhooks remain a payment safety net.
 - Merchize webhooks are P1. Synchronous API reads plus scheduled polling must make P0 complete.
@@ -180,11 +203,14 @@ The alpha must support a smooth real-customer flow:
    receipt is pending. Preserve the approved 90-day viewing-link core and its replacement checks
    for old links and derived browser access. Preserve the prepared origin-checked POST flow,
    fixed details URL, capped host-only viewing cookie, verified-renewal contract, read guard, and
-   full-record storage comparisons. Next review the proposed model and actual delegate types;
-   durable storage, real verification, status/receipt wiring, logout cleanup, the browser landing
-   page, and email delivery remain pending. Keep owner/payment `verifyPayPal` behavior separate
-   from the viewing-only guard. Do not force access state into provider/review/outbox JSON to avoid
-   a migration. Keep full P0.5 acceptance open and leave other chats' recovery changes untouched.
+   full-record storage comparisons as deferred groundwork. The tracking/bulk pages and scoped full
+   verified-email history are now implemented locally, separately from unresolved-only recovery.
+   Next complete only later-authorized guest-email/receipt and deployed acceptance checks using an
+   existing test purchase; do not create an order or run migrations. Keep saved-access,
+   replacement, and logout hardening minimal; do not make optional emailed-shortcut activation a
+   tracking dependency. Keep owner/payment `verifyPayPal` behavior separate from viewing-only
+   access. Do not force access state into provider/review/outbox JSON to avoid a migration. Keep
+   full P0.5 acceptance open and leave other chats' recovery changes untouched.
 6. Centralize readiness disposition, US/non-US address policy, and address correction/read-back.
 7. Assess current push-configuration guards against their acceptance contract and complete only
    remaining gaps; unset/blank already disables push in the recorded source checkpoint.
