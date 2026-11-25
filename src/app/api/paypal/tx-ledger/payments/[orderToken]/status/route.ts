@@ -1,4 +1,5 @@
 import { requireCheckoutAccess } from '@/lib/shop/checkout/serverAccess';
+import { checkPayPalCheckoutRecovery } from '@/lib/shop/checkout/paypalCheckoutRecoveryServer';
 import { checkoutRequestFailure } from '@/lib/shop/checkout/serverRequest';
 import { NextResponse } from 'next/server';
 import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureCompletion';
@@ -55,8 +56,9 @@ function getPaidAmountLabel(capturePayload: unknown) {
   }
 }
 
-export async function GET(_req: Request, { params }: PageProps) {
+export async function GET(request: Request, { params }: PageProps) {
   const { orderToken } = await params;
+  const verifyPayPal = new URL(request.url).searchParams.get('verifyPayPal') === '1';
 
   const row = await paypalTxLedger.paypalIntent.findUnique({ where: { orderToken } });
   if (!row) {
@@ -64,7 +66,7 @@ export async function GET(_req: Request, { params }: PageProps) {
   }
 
   try {
-    await requireCheckoutAccess(row);
+    await requireCheckoutAccess(row, verifyPayPal);
   } catch (error) {
     return checkoutRequestFailure(error);
   }
@@ -92,8 +94,13 @@ export async function GET(_req: Request, { params }: PageProps) {
         ? 'Your payment was received, but the delivery address needs review before we can prepare the order.'
         : 'Your payment was received, but the amount needs review before we can prepare the order.'
     : getCustomerRecoveryReason(effectiveStatus, row.lastErrorCode, Boolean(receiptLink));
+  const paypalRecoveryState = verifyPayPal
+    ? paymentFailure
+      ? 'progressed'
+      : await checkPayPalCheckoutRecovery(row, request.signal)
+    : undefined;
   const paymentConfirmed = captureCompletion.ok && paymentState.paymentSafeForPostProcessing;
-  const lookup = getCustomerFulfillmentLookup(row, paymentConfirmed);
+  const lookup = !verifyPayPal ? getCustomerFulfillmentLookup(row, paymentConfirmed) : null;
   const fulfillment = lookup ? await readCustomerFulfillmentMilestone(lookup) : null;
   const postPurchaseStage = fulfillment?.stage ?? getCustomerPostPurchaseStage({
     status: row.status,
@@ -132,5 +139,5 @@ export async function GET(_req: Request, { params }: PageProps) {
           }
         : null,
   });
-  return NextResponse.json(customerStatus, { headers: privateHeaders });
+  return NextResponse.json({ ...customerStatus, paypalRecoveryState }, { headers: privateHeaders });
 }

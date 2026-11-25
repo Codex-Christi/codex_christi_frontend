@@ -5,6 +5,7 @@ import CheckoutConfirmationView from '@/components/UI/Shop/Checkout/CheckoutConf
 import CheckoutAccessRecovery from '@/components/UI/Shop/Checkout/CheckoutAccessRecovery';
 import CustomerAddressCorrection from '@/components/UI/Shop/Checkout/CustomerAddressCorrection';
 import CheckoutStorageNotice from '@/components/UI/Shop/Checkout/CheckoutStorageNotice';
+import RestoreOriginalCheckout from '@/components/UI/Shop/Checkout/RestoreOriginalCheckout';
 import { useAuthStore } from '@/stores/authStore';
 import { claimCurrentCheckout } from '@/lib/hooks/shopHooks/checkout/claimCurrentCheckout';
 import { readCheckoutStatus } from '@/lib/hooks/shopHooks/checkout/readCheckoutStatus';
@@ -181,6 +182,17 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
       refreshing={refreshing}
       copied={copied}
       storageNotice={<CheckoutStorageNotice />}
+      resumeCheckout={
+        authenticatedOwner &&
+        data?.status === 'intent_created' &&
+        data.paymentProgressed === false &&
+        !paid ? (
+          <RestoreOriginalCheckout
+            key={`${orderToken}:${authenticatedOwner}`}
+            orderToken={orderToken}
+          />
+        ) : null
+      }
       recovery={
         <CheckoutAccessRecovery
           key={`${orderToken}:${authenticatedOwner ?? 'guest'}`}

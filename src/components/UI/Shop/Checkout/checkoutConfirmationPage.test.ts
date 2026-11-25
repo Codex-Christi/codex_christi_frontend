@@ -103,6 +103,8 @@ async function checkConfirmationPage(contents: string) {
             `,
             '@/components/UI/Shop/Checkout/CheckoutStorageNotice':
               'export default function StorageNotice() { return null; }',
+            '@/components/UI/Shop/Checkout/RestoreOriginalCheckout':
+              "import React from 'react'; export default function RestoreCheckout({orderToken}) { return <button data-resume-order={orderToken}>Continue this checkout</button>; }",
             '../HelperComponents/CustomShopLink':
               "import React from 'react'; export default function ShopLink({children,href,prefetch,...props}) { return <a href={href} {...props}>{children}</a>; }",
           };
@@ -199,6 +201,49 @@ test('a verified signed-in owner sees the saved order without an access code for
     assert.equal(container.querySelector('form'),null);
     assert.equal(container.querySelector('input'),null);
     assert.doesNotMatch(container.textContent,/Verify access|Send order access code|Sign in/u);
+    assertReadOnly();
+  `);
+});
+
+test('only a signed-in viewer of an unprogressed unpaid order receives the restore action', async () => {
+  await checkConfirmationPage(`
+    let result = {status:200,data:{orderToken:'earlier-order',status:'intent_created',paymentProgressed:false}};
+    globalThis.__readStatus = async () => result;
+    const resume = () => container.querySelector('[data-resume-order]');
+    const refreshStatus = async () => {
+      await act(async () => {
+        [...container.querySelectorAll('button')].find(button => button.textContent.trim() === 'Check order status').click();
+        await new Promise(setImmediate);
+      });
+    };
+    await render();
+    assert.equal(resume().getAttribute('data-resume-order'),'earlier-order');
+    assert.equal(resume().textContent,'Continue this checkout');
+    assert.equal(container.querySelector('input'),null);
+    assertReadOnly();
+
+    for (const data of [
+      {...result.data,paymentProgressed:true},
+      {...result.data,paymentProgressed:undefined},
+      {...result.data,status:'authorized'},
+      globalThis.__paidStatus,
+    ]) {
+      result = {status:200,data};
+      await refreshStatus();
+      assert.equal(resume(),null);
+      assertReadOnly();
+    }
+    globalThis.__auth = {isAuthenticated:false,accountOwnerId:null};
+    result = {status:200,data:{orderToken:'earlier-order',status:'intent_created',paymentProgressed:false}};
+    await render();
+    assert.equal(resume(),null,'Guest status access must not expose account restoration');
+    assertReadOnly();
+
+    globalThis.__auth = {isAuthenticated:true,accountOwnerId:'owner-b'};
+    result = {status:403,data:null};
+    await render();
+    assert.equal(resume(),null);
+    assert.match(container.textContent,/Verify access to this order/u);
     assertReadOnly();
   `);
 });

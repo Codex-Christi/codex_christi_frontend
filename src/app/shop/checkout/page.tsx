@@ -6,12 +6,13 @@ export const metadata: Metadata = {
   description: 'Complete your checkout for your purchase',
 };
 
-const Checkout = () => {
-  return (
-    <>
-      <CheckoutPage />
-    </>
-  );
+const Checkout = async ({
+  searchParams,
+}: {
+  searchParams: Promise<{ resume?: string | string[] }>;
+}) => {
+  const { resume } = await searchParams;
+  return <CheckoutPage resumeOrderToken={typeof resume === 'string' ? resume : undefined} />;
 };
 
 export default Checkout;

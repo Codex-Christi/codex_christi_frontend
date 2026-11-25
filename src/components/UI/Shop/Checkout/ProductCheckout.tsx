@@ -44,7 +44,7 @@ type QuoteState = {
   error?: string;
 };
 
-export default function CheckoutPage() {
+export default function CheckoutPage({ resumeOrderToken }: { resumeOrderToken?: string } = {}) {
   const [step, setStep] = useState<CheckoutStep>('basic-checkout-info');
   const restoredStep = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -152,7 +152,7 @@ export default function CheckoutPage() {
             </CustomShopLink>
             <h1 className='text-2xl font-semibold sm:text-3xl'>Checkout</h1>
           </header>
-          <CheckoutAttemptRecovery>
+          <CheckoutAttemptRecovery resumeOrderToken={resumeOrderToken}>
             {!hydrated ? (
               <p
                 role='status'

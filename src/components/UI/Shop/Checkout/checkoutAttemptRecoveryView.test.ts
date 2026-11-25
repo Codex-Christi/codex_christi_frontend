@@ -13,7 +13,7 @@ test('the original purchase action returns focus to the saved review without rel
         import { JSDOM } from 'jsdom';
         import React, { act } from 'react';
 
-        async function verifyScenario(reducedMotion) {
+        async function verifyScenario(reducedMotion, arrival = 'manual', strictArrival = false) {
           globalThis.fetch = async () => assert.fail('Recovery view tests cannot contact checkout services');
           const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: 'https://checkout.example.test' });
           globalThis.window = dom.window;
@@ -80,6 +80,62 @@ test('the original purchase action returns focus to the saved review without rel
           };
 
           try {
+            if (arrival !== 'manual') {
+              const resumeOrderToken = arrival === 'unrelated' ? 'another-order' : checkout.orderToken;
+              const replay = { setups: 0, cleanups: 0 };
+              const ArrivalReplayProbe = () => {
+                React.useEffect(() => {
+                  replay.setups++;
+                  return () => { replay.cleanups++; };
+                }, []);
+                return null;
+              };
+              const renderArrival = async () => {
+                const content = <CheckoutAttemptRecovery resumeOrderToken={resumeOrderToken}><div data-current-cart>Current cart</div></CheckoutAttemptRecovery>;
+                await act(async () => root.render(strictArrival ? <React.StrictMode><ArrivalReplayProbe />{content}</React.StrictMode> : content));
+              };
+              await renderArrival();
+              if (strictArrival) assert.deepEqual(replay, { setups: 2, cleanups: 1 }, 'Strict Mode must replay the mount effects before the saved review resolves');
+              assert.ok(container.querySelector('[data-current-cart]'));
+              assert.equal(container.querySelector('[data-payment-probe]'), null);
+              if (arrival === 'unrelated') {
+                assert.deepEqual(calls, { loads: 0, status: 0, claims: 0 }, 'Another order token must not open this saved purchase');
+                assert.equal(container.querySelector('input[type="checkbox"]'), null);
+                await renderArrival();
+                assert.deepEqual(calls, { loads: 0, status: 0, claims: 0 });
+                return;
+              }
+              assert.deepEqual(calls, { loads: 1, status: 0, claims: 0 }, 'Arrival only loads the matching saved review');
+              if (arrival === 'failed') {
+                await act(async () => loading.reject(new Error('We couldn’t load your purchase review. Please try again.')));
+                assert.equal(container.querySelector('[role="alert"]').textContent, 'We couldn’t load your purchase review. Please try again.');
+                await renderArrival();
+                assert.deepEqual(calls, { loads: 1, status: 0, claims: 0 }, 'A failed arrival read must not automatically retry');
+                assert.ok(container.querySelector('[data-current-cart]'));
+                assert.equal(container.querySelector('[data-payment-probe]'), null);
+                await click(button('Check PayPal Status'));
+                loading = deferred();
+                await click(button('Review original purchase'));
+                assert.deepEqual(calls, { loads: 2, status: 1, claims: 1 }, 'The customer explicitly checks and retries the saved review');
+              }
+              await act(async () => loading.resolve(checkout));
+              const heading = assertFocusedReview();
+              assert.equal(container.querySelector('[role="alert"]'), null, 'The surviving arrival load opens its review without an error');
+              assert.equal(container.querySelector('[data-current-cart]'), null);
+              assert.equal(container.querySelector('input[type="checkbox"]').checked, false, 'An arriving saved review starts with fresh acknowledgement');
+              assert.equal(container.querySelector('input[type="radio"]:checked'), null, 'Arrival does not choose a payment method');
+              assert.equal(container.querySelector('[data-payment-probe]'), null, 'Arrival cannot start payment or create an order');
+              const loadedCalls = { ...calls };
+              await renderArrival();
+              assert.equal([...container.querySelectorAll('h2')].find(node => node.textContent === 'Your original purchase'), heading);
+              assert.deepEqual(calls, loadedCalls, 'Rerendering the arrival link does not reload the review');
+              await click(button('Back to current cart'));
+              await renderArrival();
+              assert.ok(container.querySelector('[data-current-cart]'), 'Back to the current cart remains available with the arrival token present');
+              assert.equal(container.querySelector('[data-payment-probe]'), null);
+              assert.deepEqual(calls, loadedCalls);
+              return;
+            }
             await act(async () => root.render(<CheckoutAttemptRecovery><div data-current-cart>Current cart</div></CheckoutAttemptRecovery>));
             await click(button('Check PayPal Status'));
             assert.deepEqual(calls, { loads: 0, status: 1, claims: 1 });
@@ -158,6 +214,10 @@ test('the original purchase action returns focus to the saved review without rel
         (async () => {
           await verifyScenario(false);
           await verifyScenario(true);
+          await verifyScenario(false, 'matching');
+          await verifyScenario(false, 'matching', true);
+          await verifyScenario(false, 'unrelated');
+          await verifyScenario(false, 'failed');
           console.log('original purchase review interaction checks passed');
         })().catch(error => { console.error(error); process.exitCode = 1; });
       `,

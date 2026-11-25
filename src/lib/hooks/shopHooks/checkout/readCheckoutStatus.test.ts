@@ -36,3 +36,19 @@ test('a stalled status body releases recovery controls without changing payment'
   );
   body.resolve({ orderToken: 'original', status: 'captured' });
 });
+
+test('an explicit recovery check opts in to the read-only PayPal lookup', async () => {
+  const result = await readCheckoutStatus('original', {
+    verifyPayPal: true,
+    request: async (url, init) => {
+      assert.equal(url, '/next-api/paypal/tx-ledger/payments/original/status?verifyPayPal=1');
+      assert.equal(init?.method, undefined);
+      return Response.json({
+        orderToken: 'original',
+        status: 'intent_created',
+        paypalRecoveryState: 'uncertain',
+      });
+    },
+  });
+  assert.equal(result.data?.paypalRecoveryState, 'uncertain');
+});

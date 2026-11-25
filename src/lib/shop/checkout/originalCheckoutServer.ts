@@ -199,12 +199,12 @@ export function toOriginalCheckout(row: OriginalCheckoutRow): OriginalCheckout {
   }
 }
 
-export async function getOriginalCheckout(orderToken: string) {
-  const row = await readOriginalCheckoutRow(orderToken);
+export async function getOriginalCheckout(orderToken: string, accountOwnerOnly = false) {
+  const row = await readOriginalCheckoutRow(orderToken, accountOwnerOnly);
   return toOriginalCheckout(row);
 }
 
-async function readOriginalCheckoutRow(orderToken: string) {
+async function readOriginalCheckoutRow(orderToken: string, accountOwnerOnly = false) {
   const token = checkoutString(orderToken, 128);
   const row = await paypalTxLedger.paypalIntent.findUnique({
     where: { orderToken: token },
@@ -213,7 +213,13 @@ async function readOriginalCheckoutRow(orderToken: string) {
   if (!row)
     throw new CheckoutRequestError('This checkout could not be found.', 404, 'CHECKOUT_NOT_FOUND');
   // A GET must never claim ownership or issue a new payment grant.
-  await requireCheckoutAccess(row, true);
+  const access = await requireCheckoutAccess(row, true);
+  if (accountOwnerOnly && !access.accountOwnsOrder)
+    throw new CheckoutRequestError(
+      'Sign in to the account that owns this checkout to continue.',
+      403,
+      'CHECKOUT_ACCESS_REQUIRED',
+    );
   return row;
 }
 

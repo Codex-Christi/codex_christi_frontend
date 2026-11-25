@@ -4,7 +4,9 @@ export type PayPalCheckoutRecoveryState =
   'resumable' | 'progressed' | 'closed_unpaid' | 'uncertain';
 
 export type PayPalTxPaymentStatusResponse = Pick<CustomerOrderStatus, 'orderToken' | 'status'> &
-  Partial<Omit<CustomerOrderStatus, 'orderToken' | 'status'>>;
+  Partial<Omit<CustomerOrderStatus, 'orderToken' | 'status'>> & {
+    paypalRecoveryState?: PayPalCheckoutRecoveryState;
+  };
 
 type ProcessingStep = {
   key: 'receiptUpload' | 'paymentSave' | 'orderPush';

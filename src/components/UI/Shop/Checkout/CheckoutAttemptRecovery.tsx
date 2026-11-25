@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useAuthStore } from '@/stores/authStore';
 import { usePayPalIntentStore } from '@/stores/shop_stores/checkoutStore/paypalIntentStore';
 import {
@@ -17,7 +17,13 @@ import { CheckoutRecoveryFocusContext, useCheckoutRecoveryFocus } from './checko
 const PayPalCheckout = dynamic(() => import('./Paypal/PayPalMainCheckoutComponent'));
 
 /** The saved purchase remains reachable even when the merged cart has no usable quote. */
-export default function CheckoutAttemptRecovery({ children }: { children: ReactNode }) {
+export default function CheckoutAttemptRecovery({
+  children,
+  resumeOrderToken,
+}: {
+  children: ReactNode;
+  resumeOrderToken?: string;
+}) {
   const attempt = usePayPalIntentStore((state) => state.checkoutAttempt);
   const owner = useAuthStore((state) => state.accountOwnerId);
   const authenticated = useAuthStore((state) => state.isAuthenticated);
@@ -30,6 +36,7 @@ export default function CheckoutAttemptRecovery({ children }: { children: ReactN
   const reviewId = useId();
   const [focusRequest, setFocusRequest] = useState(0);
   const sequence = useRef(0);
+  const openedOnArrival = useRef(new Set<string>());
   useEffect(
     () => () => {
       sequence.current += 1;
@@ -38,7 +45,7 @@ export default function CheckoutAttemptRecovery({ children }: { children: ReactN
   );
   const original = loaded?.scope === scope && attempt?.orderToken ? loaded.checkout : null;
 
-  const openOriginal = async () => {
+  const openOriginal = useCallback(async () => {
     if (!attempt || pending === scope) return;
     if (original) {
       setFocusRequest((value) => value + 1);
@@ -63,7 +70,25 @@ export default function CheckoutAttemptRecovery({ children }: { children: ReactN
     } finally {
       if (sequence.current === request) setPending(null);
     }
-  };
+  }, [attempt, original, pending, scope]);
+
+  useEffect(() => {
+    if (
+      resumeOrderToken !== attempt?.orderToken ||
+      !resumeOrderToken ||
+      openedOnArrival.current.has(scope)
+    )
+      return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      openedOnArrival.current.add(scope);
+      void openOriginal();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt?.orderToken, resumeOrderToken, scope, openOriginal]);
 
   return (
     <CheckoutRecoveryFocusContext.Provider value={requestStatusFocus}>

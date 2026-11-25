@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { OrderStatus } from '@paypal/paypal-server-sdk';
 import { NextRequest } from 'next/server';
 import { createRequestStoreForAPI } from 'next/dist/server/async-storage/request-store';
 import {
@@ -649,6 +650,48 @@ test('status without completed capture does not tell the customer their payment 
   assert.doesNotMatch(body.error.message, /payment (?:was )?received/u);
   assert.equal(writes, 0);
   assert.equal(network.mock.callCount(), 0);
+});
+
+test('explicit PayPal status checks are private, read-only and fail closed', async (t) => {
+  const { proof } = setup(t);
+  const row = { ...savedReviewedCheckout(proof), updatedAt: new Date() };
+  const provider = mockPayPalCheckoutLookup(t, row);
+  const effects = forbidCheckoutEffects(t, row);
+  const read = async (verify: boolean, mode?: 'payment' | 'status') => {
+    const grant = mode ? createCheckoutGrant(row, mode) : '';
+    const req = new NextRequest(
+      `http://localhost:3001/next-api/paypal/tx-ledger/payments/${row.orderToken}/status${verify ? '?verifyPayPal=1' : ''}`,
+      { headers: { cookie: `${checkoutGrantCookieName(row.orderToken)}=${grant}` } },
+    );
+    return inRequest(req, () =>
+      status(req, { params: Promise.resolve({ orderToken: row.orderToken }) }),
+    );
+  };
+  assert.equal((await read(true)).status, 403);
+  assert.equal((await read(true, 'status')).status, 403);
+  const polling = await read(false, 'status');
+  assert.equal(polling.status, 200);
+  assert.equal((await polling.json()).paypalRecoveryState, undefined);
+  assert.equal(provider.lookup.mock.callCount(), 0);
+
+  const response = await read(true, 'payment');
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.equal(response.headers.get('set-cookie'), null);
+  const payload = await response.json();
+  assert.equal(payload.paypalRecoveryState, 'resumable');
+  assert.doesNotMatch(JSON.stringify(payload), /PAYPAL-EXISTING|checkoutnow/);
+
+  provider.setResult({ ...provider.order, status: OrderStatus.Approved });
+  assert.equal((await (await read(true, 'payment')).json()).paypalRecoveryState, 'progressed');
+  provider.setResult(new Error('PRIVATE_PROVIDER_DIAGNOSTIC'));
+  const uncertain = await (await read(true, 'payment')).json();
+  assert.equal(uncertain.paypalRecoveryState, 'uncertain');
+  assert.doesNotMatch(JSON.stringify(uncertain), /PRIVATE_PROVIDER_DIAGNOSTIC/);
+
+  row.status = 'authorized';
+  assert.equal((await (await read(true, 'payment')).json()).paypalRecoveryState, 'progressed');
+  assert.equal(provider.lookup.mock.callCount(), 3);
+  assert.equal(effects.writes(), 0);
 });
 
 test('confirmation exposes only verified saved fulfillment milestones after checkout access', async (t) => {

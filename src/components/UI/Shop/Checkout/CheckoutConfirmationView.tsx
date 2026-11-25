@@ -39,6 +39,7 @@ type CheckoutConfirmationViewProps = {
   actionsDisabled?: boolean;
   storageNotice?: ReactNode;
   recovery?: ReactNode;
+  resumeCheckout?: ReactNode;
   addressCorrection?: ReactNode;
   addressCorrectionState?: CustomerAddressCorrectionState;
   onRefresh: () => void;
@@ -93,6 +94,7 @@ export default function CheckoutConfirmationView({
   actionsDisabled,
   storageNotice,
   recovery,
+  resumeCheckout,
   addressCorrection,
   addressCorrectionState,
   onRefresh,
@@ -254,6 +256,7 @@ export default function CheckoutConfirmationView({
         {correction && <div className='mt-5 text-left'>{addressCorrection}</div>}
         {hasData && (
           <div className='mt-6 grid gap-3'>
+            {!paid && !refunded && resumeCheckout}
             <button
               type='button'
               onClick={onRefresh}

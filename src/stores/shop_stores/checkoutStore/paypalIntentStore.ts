@@ -189,6 +189,35 @@ export function captureCheckoutAttempt(orderToken?: string): CheckoutAttempt | n
 }
 export const isCurrentCheckoutAttempt = (attempt: CheckoutAttempt) =>
   usePayPalIntentStore.getState().checkoutAttempt?.attemptId === attempt.attemptId;
+
+/** Rebind a server-verified purchase without replacing a newer or progressed attempt. */
+export function restoreCheckoutAttempt(
+  { orderToken, paypalOrderId }: { orderToken: string; paypalOrderId: string },
+  expected: CheckoutAttempt | null,
+): boolean {
+  const state = usePayPalIntentStore.getState();
+  const current = state.checkoutAttempt;
+  const payload = { orderToken, paypalOrderId };
+  if (
+    (current?.attemptId ?? null) !== (expected?.attemptId ?? null) ||
+    (current && !current.orderToken) ||
+    (current?.orderToken && current.orderToken !== payload.orderToken) ||
+    (current?.paypalOrderId && current.paypalOrderId !== payload.paypalOrderId) ||
+    (state.orderToken && state.orderToken !== payload.orderToken) ||
+    (state.activeCheckout &&
+      (state.activeCheckout.orderToken !== payload.orderToken ||
+        !['paypal_order_created', 'paypal_window_opened', 'paypal_cancelled'].includes(
+          state.activeCheckout.stage,
+        )))
+  )
+    return false;
+  usePayPalIntentStore.setState({
+    orderToken: payload.orderToken,
+    checkoutAttempt: { ...(current ?? { attemptId: id(), inputKey: '' }), ...payload },
+    activeCheckout: state.activeCheckout ?? active(payload),
+  });
+  return true;
+}
 export function completeCheckoutAttempt(attempt: CheckoutAttempt, payload: Intent): boolean {
   if (!isCurrentCheckoutAttempt(attempt)) return false;
   const current = usePayPalIntentStore.getState().checkoutAttempt;

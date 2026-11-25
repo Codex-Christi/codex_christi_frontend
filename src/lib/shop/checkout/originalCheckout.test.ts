@@ -32,7 +32,10 @@ import { toOriginalCheckout, type OriginalCheckoutRow } from './originalCheckout
 import { CheckoutRequestError } from './serverRequest';
 import { checkoutInputFingerprint, requireSavedCheckoutReview } from './checkoutReview';
 import { canonicalReviewItemsHash } from './checkoutReviewLines';
-import { mockPayPalCheckoutLookup, mockSavedCheckoutCatalog } from './paypalCheckoutRecoveryTestSupport';
+import {
+  mockPayPalCheckoutLookup,
+  mockSavedCheckoutCatalog,
+} from './paypalCheckoutRecoveryTestSupport';
 
 function originalCheckoutRow(): OriginalCheckoutRow {
   const snapshot = finalizeCanonicalOrderSnapshot({
@@ -290,9 +293,10 @@ function inRequest(
   body?: unknown,
   origin = 'http://localhost:3001',
   handler?: (request: Request) => Promise<Response>,
+  query = '',
 ) {
   const path = handler ? 'paypal/tx-ledger/intent' : `shop/checkout/${orderToken}/resume`;
-  const req = new NextRequest(`http://localhost:3001/next-api/${path}`, {
+  const req = new NextRequest(`http://localhost:3001/next-api/${path}${query ? `?${query}` : ''}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       cookie,
@@ -312,9 +316,11 @@ function inRequest(
   );
   return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
     workUnitAsyncStorage.run(store, () =>
-      handler ? handler(req) : (body === undefined ? resume : acknowledge)(req, {
-        params: Promise.resolve({ orderToken }),
-      }),
+      handler
+        ? handler(req)
+        : (body === undefined ? resume : acknowledge)(req, {
+            params: Promise.resolve({ orderToken }),
+          }),
     ),
   );
 }
@@ -372,6 +378,74 @@ test('resume requires payment ownership and never claims, creates, reprices or c
   const unsafe = await inRequest(await accountCookie('owner-a'));
   assert.equal(unsafe.status, 409);
   assert.equal((await unsafe.json()).code, 'ORIGINAL_CHECKOUT_REVIEW_REQUIRED');
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test('restoration requires the signed-in ledger owner while ordinary resume keeps its payment-grant access', async (t) => {
+  const previousClient = global.__paypalTxLedger__;
+  const previousSecret = process.env.SESSION_SECRET;
+  process.env.SESSION_SECRET = 'original-checkout-test-secret-of-at-least-32-bytes';
+  t.after(() => {
+    global.__paypalTxLedger__ = previousClient;
+    if (previousSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = previousSecret;
+  });
+  const network = t.mock.method(globalThis, 'fetch', async () => assert.fail('No provider call'));
+  let row: OriginalCheckoutRow = { ...originalCheckoutRow(), userId: 'owner-a' };
+  global.__paypalTxLedger__ = {
+    paypalIntent: {
+      findUnique: async ({ where }: { where: { orderToken: string } }) =>
+        where.orderToken === row.orderToken ? row : null,
+      updateMany: async () => assert.fail('Restoration GET must not claim or mutate the order'),
+      create: async () => assert.fail('Restoration GET must not create another order'),
+    },
+  } as unknown as PrismaClient;
+  const owner = await accountCookie('owner-a');
+  const otherOwner = await accountCookie('owner-b');
+  const grant = (mode: 'payment' | 'status', viewerId: string | null = null) =>
+    `${checkoutGrantCookieName(row.orderToken)}=${createCheckoutGrant(row, mode, viewerId)}`;
+  const restore = (cookie: string) =>
+    inRequest(cookie, row.orderToken, undefined, undefined, undefined, 'restore=1');
+
+  const restored = await restore(owner);
+  assert.equal(restored.status, 200, 'The ledger owner needs no remaining browser grant');
+  assert.equal(restored.headers.get('cache-control'), 'private, no-store');
+  assert.equal(restored.headers.get('set-cookie'), null);
+  assert.deepEqual((await restored.json()).checkout, toOriginalCheckout(row));
+  for (const [label, cookie] of [
+    ['another account', otherOwner],
+    ['signed-out reader', ''],
+    ['signed-out status grant', grant('status')],
+    ['another account with a status grant', `${otherOwner}; ${grant('status', 'owner-b')}`],
+    ['signed-out payment grant for an owned order', grant('payment')],
+  ]) {
+    const denied = await restore(cookie);
+    assert.equal(denied.status, 403, label);
+    const payload = await denied.json();
+    assert.equal(payload.code, 'CHECKOUT_ACCESS_REQUIRED', label);
+    assert.doesNotMatch(JSON.stringify(payload), /PAYPAL-ORIGINAL|customer@example\.com/);
+    assert.equal((await inRequest(cookie)).status, 403, `${label}: ordinary resume is unchanged`);
+  }
+
+  row = { ...row, userId: null };
+  for (const cookie of [grant('payment'), `${owner}; ${grant('payment')}`]) {
+    assert.equal(
+      (await inRequest(cookie)).status,
+      200,
+      'Existing guest payment access still works',
+    );
+    const denied = await restore(cookie);
+    assert.equal(denied.status, 403, 'A payment grant cannot establish account ownership');
+    assert.equal((await denied.json()).code, 'CHECKOUT_ACCESS_REQUIRED');
+    assert.equal(denied.headers.get('set-cookie'), null);
+    assert.equal(row.userId, null, 'Restoration must not claim an unowned order');
+  }
+  assert.equal((await restore(grant('status'))).status, 403);
+
+  row = { ...row, userId: 'owner-a', status: 'authorized' };
+  const progressed = await restore(owner);
+  assert.equal(progressed.status, 409, 'Ownership cannot make a progressed payment restorable');
+  assert.equal((await progressed.json()).code, 'ORIGINAL_CHECKOUT_REVIEW_REQUIRED');
   assert.equal(network.mock.callCount(), 0);
 });
 
@@ -436,7 +510,11 @@ test('renewed review requires payment access, unpaid PayPal state and current av
   }
   assert.equal(writes.length, 0);
   provider.setResult(provider.order);
-  assert.equal(merchize.fetch.mock.callCount(), 0, 'Progressed or uncertain payment must not recheck the catalog');
+  assert.equal(
+    merchize.fetch.mock.callCount(),
+    0,
+    'Progressed or uncertain payment must not recheck the catalog',
+  );
   for (const scenario of ['retired', 'unmapped', 'changed'] as const) {
     merchize.setScenario(scenario);
     const blocked = await inRequest(cookie, row.orderToken, body);
@@ -525,7 +603,9 @@ test('an existing intent cannot return or recreate a PayPal order for an unavail
   const original = toOriginalCheckout(row);
   const snapshot = parseCanonicalOrderSnapshotFromLedger(row).snapshot!;
   const selections = snapshot.lines.map(({ productId, variantId, quantity }) => ({
-    productId, variantId, quantity,
+    productId,
+    variantId,
+    quantity,
   }));
   const attemptId = '01234567-89ab-4def-8abc-0123456789ab';
   const proof = {
@@ -542,9 +622,16 @@ test('an existing intent cannot return or recreate a PayPal order for an unavail
     `${emailProofCookieName(proof.intentUuid)}=${sealCheckoutValue(proof, 'email-proof', 60)}`,
   ].join('; ');
   const requestFingerprint = checkoutInputFingerprint({
-    selections, ...original.customer, quote: original.quote, address: row.shippingSnapshot,
+    selections,
+    ...original.customer,
+    quote: original.quote,
+    address: row.shippingSnapshot,
   });
-  const review = { acknowledged: true, quote: original.quote, itemsHash: canonicalReviewItemsHash(snapshot) };
+  const review = {
+    acknowledged: true,
+    quote: original.quote,
+    itemsHash: canonicalReviewItemsHash(snapshot),
+  };
   row = {
     ...row,
     orderToken: checkoutAttemptToken(attemptId, proof),
@@ -574,8 +661,13 @@ test('an existing intent cannot return or recreate a PayPal order for an unavail
     },
   } as unknown as PrismaClient;
   const body = {
-    selections, customer: original.customer, delivery_address: row.shippingSnapshot,
-    djangoOrderIntentUuid: proof.intentUuid, attemptId, review, paymentSource: 'paypal',
+    selections,
+    customer: original.customer,
+    delivery_address: row.shippingSnapshot,
+    djangoOrderIntentUuid: proof.intentUuid,
+    attemptId,
+    review,
+    paymentSource: 'paypal',
   };
   for (const hasProviderOrder of [true, false]) {
     if (!hasProviderOrder) row = { ...row, paypalOrderId: null, status: 'error' };
