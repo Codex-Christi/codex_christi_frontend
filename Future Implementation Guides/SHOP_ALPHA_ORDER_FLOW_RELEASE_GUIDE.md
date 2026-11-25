@@ -221,31 +221,17 @@ not rebuild every search-preview shard or trigger a whole-catalog scan.
 
 ## 3. Current Codebase Checkpoint
 
-### UI library and shared-component cleanup — 2026-11-21
+### UI library and shared-component cleanup
 
-Next.js and `eslint-config-next` are pinned together at 16.4.6. Tailwind stays on version 3;
-`tailwind-merge` is pinned to its compatible 2.6.0 release, following the
-[maintainer's version guidance](https://github.com/dcastil/tailwind-merge/tree/v2.6.0).
-`clsx`, `esbuild`, and `jsdom` are now declared directly where the application and offline checks
-use them. Package installation ran with setup scripts disabled.
+Next.js and `eslint-config-next` are pinned together at 16.4.6. Tailwind remains on version 3,
+with compatible `tailwind-merge` 2.6.0. `clsx`, `esbuild` and `jsdom` are declared where used.
+The shadcn components use React 19 ref props while preserving their exports and visual styles.
+Button labels, portal containers, form-context errors, Command descriptions and DayPicker 9
+classes were corrected. `components.json` retains the existing `default` design setting.
 
-The shared shadcn components now use React 19 ref props, preserving their exports and visual
-styles. The cleanup also fixes button label precedence, popup portal containers, missing form
-context errors, and Command dialog descriptions. Calendar classes now match the installed
-DayPicker 9 API, so day selection and navigation receive their intended styles.
-
-`components.json` retains the existing `default` design setting; changing that setting does not
-upgrade copied source files. These changes keep the current Tailwind 3 design rather than
-introducing a Tailwind 4 or visual-style migration.
-
-Offline verification passed: 12 UI checks (`yarn test:ui`), 356 checkout checks, and 4 generated-CSS
-checks. Live requests and network sockets were blocked for those runs. Whole-workspace TypeScript,
-scoped ESLint, formatting, and diff checks passed. No order creation or migrations ran.
-P0.2 deployed E2E and the later live acceptance checks remain pending.
-
-The prepared commit was also installed separately with `--frozen-lockfile --ignore-scripts`;
-its 12 UI checks passed again against those packages with network access blocked. Other ongoing
-checkout, account, and deployment changes were excluded from this cleanup commit.
+The cleanup passed isolated package/UI checks, blocked-network checkout/CSS checks, TypeScript,
+scoped lint and formatting. Reuse this implementation; package or design upgrades need their own
+scope. Live acceptance remains separate from those recorded offline results.
 
 ### Implemented and retained
 
@@ -272,186 +258,64 @@ checkout, account, and deployment changes were excluded from this cleanup commit
 - Signup and shop-home alpha notices are informational only. Completing ordinary signup is the
   product-level definition of joining the alpha waitlist.
 
-### P0.2 correction checkpoint — implementation present, acceptance in progress
+### Current implementation and acceptance status
 
-- P0.2 extends the existing `PaypalIntent` ledger. It does not create a standalone order database,
-  new payment table, or alpha-participation store.
-- The ledger intent route accepts browser product/variant/quantity selections only as lookup
-  selectors. Product relationships, SKUs, current prices, currency, and shipping are resolved from
-  trusted server/provider data before the PayPal order is created.
-- Product publication and storefront variant identity are checked from trusted Merchize responses,
-  but `all-variants` membership is not current sellability proof. A product-line/options match is
-  provisional until its supplier product ID, supplier variant ID, and SKU also match one row in the
-  fresh product-scoped catalog response; variants without a Product option require exact current-
-  catalog SKU membership. This dual-source proof gates public purchase controls, cart quote
-  revalidation, checkout, direct checkout, and PayPal intent creation. Cart commands remain usable
-  offline; their saves and quantity changes are not positive supplier evidence.
-  Individual provider reads time out after 15 seconds and fail closed as `unverified`; the
-  shared work retains its own timeout while the admin caller has an independent cancellation gate.
-  Explicit inactive/deleted/private/taken-down/hidden/draft/retired/unapproved state remains an
-  immediate block.
-- Public selector work is bounded to 25 selector rows, 128 characters per identifier, 25 units per
-  merged line, and 100 total units. Duplicate selectors are merged and rechecked; each unique
-  product resolves once with at most four concurrent workers, then catalog SKUs resolve in one
-  strict batch.
-- Admin/scheduled published-variant audits may cover more than 100 discovered products, but each
-  underlying scan remains bounded to 100 products and four product workers. The orchestration layer
-  globally trims, dedupes, and sorts IDs, awaits deterministic chunks sequentially, and aggregates
-  every chunk's counts, results, and product errors.
-- Missing, ambiguous, or unverified current supplier mapping, SKU data, provider-catalog mismatch,
-  unsafe shipping fallback, and invalid shipping quotes must stop before cart admission and remain
-  blocked at intent creation. Storefront and supplier SKU namespaces must not be collapsed.
-- New rows persist an immutable, versioned, SHA-256-hashed canonical order snapshot plus matching
-  external version/hash metadata. A database constraint requires all three fields to be either
-  populated together or null together.
-- PayPal purchase-unit line items, subtotal, shipping, currency, and total are built only from the
-  canonical snapshot. No tax field or tax line is present. Supplier image URLs remain in the
-  snapshot for internal consumers but are omitted from PayPal items, restoring the established
-  working request format. SDK request/response body and header logging is disabled.
-- Authorization and capture must each exactly match the canonical total and currency. The shared
-  full-chain gate is used by capture/webhook recovery, payment reconciliation, scanners, the
-  fulfillment runner, and mutating admin recovery actions, so a later matching capture cannot hide
-  an earlier authorization mismatch.
-- Authorization-route, capture-route, webhook, and payment-reconciliation transitions re-read the
-  latest ledger row and commit with an optimistic compare-and-swap. Concurrent or delayed signed
-  authorization/capture mismatches remain incidents across later contradictory evidence; stale
-  pending, missing-reference, and route-timeout results cannot replace completed evidence or move
-  post-capture state backward, and fulfillment resumes only after the guarded transition commits.
-- `runPaidFulfillmentProcessing` repeats the full authorization-plus-capture reconciliation before
-  either full or fulfillment-only side effects. Canonical receipts, Django payment-save amount,
-  and fulfillment items use the same snapshot.
-- Pre-P0.2 rows remain compatible only when snapshot, version, and hash are all null. Partial or
-  corrupt canonical metadata fails closed and never falls back to browser cart data.
-- Customer/admin recovery summaries and Merchize Ops registration prefer a valid canonical
-  snapshot; raw-cart display/mapping remains only for the all-null legacy envelope. A recovery
-  label describing money paid always shows the actual completed PayPal capture, never the expected
-  canonical total; any difference is surfaced for review.
+| Area | Implemented checkpoint | Still open |
+| --- | --- | --- |
+| Canonical order data | [P0.2](#p02-create-one-canonical-server-order-snapshot) seals the server-resolved order in the existing ledger and reconciles authorization/capture against it. [Catalog eligibility](#what-validated-catalog-means) and the [cart contract](../src/lib/cart/README.md) own availability rules. | Deployed payment → receipt → handoff → recovery acceptance. |
+| Money and cancellation | Shared preview/canonical money rounds the unit amount before multiplying quantity and uses currency minor units. Delivery Checker cancellation/deadline closes that caller, suppresses queued/late results and preserves reads shared by another caller. The unused shipping route and demo seeder were removed. | Later deployed acceptance; existing integration fixtures must not run implicitly because they can provision a database. |
+| Destination trace | [P0.3](#p03-document-current-destination-behavior-without-changing-it) reconciles existing country, shipping, currency, address and review behavior. | Explicitly scoped policy changes and affected findings after later code edits. The completed trace is not a new task. |
+| Final review | [P0.4](#p04-make-final-order-acknowledgement-real), committed in `6e97392c`, includes item/address review binding and the shared state combobox. | Live acknowledgement and returned-address acceptance. |
+| Confirmation and tracking | [P0.5](#p05-secure-confirmation-and-cross-device-recovery) and the [tracking/bulk reference](SHOP_TRACKING_AND_BULK_UX_PLAN.md) record the committed customer status, protected access, public pages, receipt checks and current verification. | Live guest email/deployed checks, full browser receipt download and native accessibility checks. Optional long-lived shortcuts remain deferred. |
+| Production readiness | The [P0.6 source review](#read-only-p06-gap-check--2026-11-25) separates existing controls, uncommitted fulfillment work and remaining gaps. | Strict response evidence, item/date proof, retry/escalation and correction/receipt decisions owned by fulfillment/recovery. |
 
-Historical checkpoints: the initial additive SQLite update and full catalog generation covered 905
-products and 19,885 variants; the pre-final audit found 141 variants across 13 published products,
-with 138 available, 3 unavailable, and 0 unverified. On 2026-08-28, the complete refresh covered 925
-products and 20,167 variants, and the final-gate published audit found 140 available, 1 unavailable,
-and 0 unverified from the same 141-variant/13-product scope. After the PayPal image-field regression
-was corrected, 196 tests and the production build passed, and a local sandbox create-order request
-succeeded with HTTP 201. That order was not authorized or captured. These are historical results,
-not validation of all later working-tree changes.
+Recorded offline evidence includes the 244-test money/cancellation correction, 37 targeted P0.3
+checks, the isolated 425-check P0.4 commit review, and the tracking/bulk reference's current 56-check
+record. These runs cover different source checkpoints and must not be added together or presented
+as tests of the latest shared tree. Old catalog sizes, temporary issue counts and exploratory UI
+runs are no longer current status. Git retains the detailed implementation history.
 
-The 2026-10-27 read-only/local checkpoint found 230 tests passing (228 source tests plus two
-stylesheet tests) when `.integration.test.ts` files were excluded, plus passing TypeScript,
-ESLint, and the 57-page production webpack build. The
-catalog integration fixture was not provisioned because its test invokes
-disposable-database `db push` and this verification run excludes migrations. Read-only SQLite and
-generated-client inspection confirms the four scoped-evidence/check tables and
-`StorefrontProductCheck.supplierOptionsJson` already exist locally. No migration or `db push` was
-executed in this run. Admin UI currently shows 156 saved option flags across 8 products needing
-review, 33 of 34 products checked, and 3 temporary verification failures. Those saved UI totals are
-not a new full published-variant audit. Subsequent Delivery Checker browsing showed 34/34 checked
-with 3 requiring another check. In-app browser checks passed for product search, USA/Canada
-delivery filters, filter-preserving pagination, product-scoped issue details, and issue pages
-1/2/4 (1–50, 51–100, and 151–156). Only one issue disclosure stays open at once. There was no
-horizontal overflow at the actual 494px viewport; the browser did not apply requested viewport
-overrides, so specific mobile/tablet/desktop breakpoints were not verified in this run. Public
-variant selection, add-to-cart, quantity changes, USD 40 + 5 shipping = 45 cart totals, and checkout
-form rendering passed. An unverified product kept purchase controls disabled.
+### Migration and live-test boundary
 
-### Offline rounding and cancellation correction — verified 2026-10-27
+The PayPal ledger's 13-migration history was reported up to date in both development and production
+by read-only checks on 2026-10-27. This is dated evidence, not a new database check. One legitimately
+applied file had been lost and was restored:
 
-The earlier validation found EUR 42.25 preview versus EUR 42.24 canonical subtotal for USD 15.25 ×
-0.92345 × 3. The correction centralizes pure money conversion in
-`src/lib/shop/checkout/orderMoney.ts`: convert and round each unit before multiplying quantity,
-sum integer line amounts, and share the currency-specific shipping rule between preview and
-snapshot. Cart/checkout line displays and totals use verified server quote amounts, and the PayPal
-SDK takes its currency from that same quote, including FX-failure fallback. Supported-currency
-fallback and PayPal HUF/JPY/TWD precision stay aligned. The unused legacy pricing wrapper and its
-standalone precision helper, obsolete hydration export, redundant shipping-estimate route, and
-browser-side aggregate conversion/shipping round-trip are removed. The later offline cart update
-also removed the unused quantity validation action: edits save through shared cart commands,
-while checkout still verifies availability and prices. See [current cart behavior](../src/lib/cart/README.md).
+- `20260622190000_add_paypal_ledger_transaction_webhook_bindings` remains the original migration.
+- `20260622190331_add_paypal_ledger_transaction_webhook_bindings` repairs PostgreSQL's truncated
+  index name to Prisma's expected name. Its restored SQL SHA-256 is
+  `2356add3eeef5a0e2c45d179244f99c262c4658590beb55116243f0c7787df3e`.
 
-The admin caller previously waited for active shared reads after cancellation. The correction
-settles the waiter and closes the stream at cancellation/deadline, suppresses queued checks and
-late output, and handles late provider rejection. A shared supplier read can continue for another
-customer and cancellation does not become a supplier outage. Provider HTTP timeouts remain per
-read; this does not claim an aggregate deadline for every customer checkout lookup.
+Do not rewrite either applied migration, alter `_prisma_migrations`, reset a configured ledger or
+use `migrate resolve` for this repair. Later authorized deployment preparation must inspect the
+selected target's status first; an up-to-date target needs no deployment migration. Any genuinely
+new change needs exact SQL and target review. No migration is currently authorized.
 
-Offline verification passed: 244 repository tests, including six new preview/canonical-money
-regressions and eight new cancellation/stream-lifecycle regressions. Tests use local fixtures and
-a guard that rejects live `fetch` calls. Coverage includes EUR unit-before-quantity rounding,
-multi-line totals, USD addition, HUF/JPY/TWD shipping, existing supported-currency fallback,
-invalid/overflowing money, immediate waiter cancellation with another shared reader, late rejection
-handling, listener cleanup, the two-minute stream deadline with a pending audit, request/consumer
-cancellation, and partial audit counts. TypeScript, full ESLint, the 56-page production webpack
-build, formatting, and diff checks passed. The unused shipping route was removed from the build.
-The database-provisioning integration test stays excluded. Unrelated image-compression work is
-outside this commit's test set. The earlier browser/sandbox results above remain historical;
-this correction run creates no orders, calls no payment/fulfillment APIs, and runs no migrations
-or `db push`.
-
-Reproduce the offline repository suite after staging/committing the changes:
-
-```bash
-node --conditions=react-server --import tsx \
-  --import 'data:text/javascript,globalThis.fetch=async()=>{throw new Error("Offline verification forbids live fetch");}' \
-  --test $(git ls-files src scripts | rg '\.test\.ts$' | rg -v '\.integration\.test\.ts$')
-```
-
-Deployment remains gated. The apparent development history-name divergence was a lost legitimate
-migration file, not a replacement for the checked-in webhook-binding migration. Development has
-both `20260622190000_add_paypal_ledger_transaction_webhook_bindings` and the later
-`20260622190331_add_paypal_ledger_transaction_webhook_bindings` recorded successfully. The latter
-renames PostgreSQL's truncated `...paypalPaymentMode_isActiv` index to Prisma's expected
-`...paypalPaymentMode_isA_idx`; its exact SQL has been restored to this repository with SHA-256
-`2356add3eeef5a0e2c45d179244f99c262c4658590beb55116243f0c7787df3e`.
-
-Do not edit either applied migration, delete or rename `_prisma_migrations` rows, reset a configured
-ledger, or use `migrate resolve` for this repair. The restored 13-migration chain passed on
-disposable PostgreSQL. Read-only status on 2026-08-28 reported both development and production up to
-date. Fresh 2026-10-27 checks again report all 13 migrations applied in both targets. Start any
-future deployment preparation with target-selected
-`prisma migrate status --schema prisma/shop/paypal/paypalTXLedger.schema.prisma`. If it reports up
-to date, stop: there is no pending PayPal migration to deploy. A newly pending migration requires a
-review of its exact SQL and target before deployment; this checkpoint authorizes no migration.
-
-The offline correction is verified. Before any later payment E2E, review the configured targets.
-The last inspected local configuration uses
-development ledgers and PayPal sandbox, requires webhook signatures, selects `sandbox_ngrok` as
-webhook owner, disables the capture-route runner, enables the scanner, and sets provider push false.
-However, Django still targets `codexchristi.org` and Merchize is live. Sandbox capture can therefore
-trigger a real provider order through webhook/scanner processing even while push is disabled.
-Before the user's stop instruction, the current create-only smoke created sandbox PayPal order
-`5S9692836H3433644`. Read-only development-ledger verification found `intent_created`, snapshot
-version/hash agreement, USD 40.00 merchandise + 5.00 shipping = 45.00, and retained snapshot images.
-No authorization, capture, receipt, or fulfillment was performed. The user then confirmed that no
-staging/mock setup exists and instructed **do not perform order creation**. Do not create further
-PayPal or Django test intents/orders, authorize, capture, or invoke order/fulfillment recovery in
-this verification run. Full receipt/handoff/recovery testing requires controlled downstream targets
-and renewed direction to resume order creation. Deployed sandbox/E2E evidence must pass
-before production rollout or any P0.2 deployed release gate is checked. The user has now authorized
-P0.3's read-only trace in parallel with those pending checks. This does not close P0.2 or authorize
-orders, migrations, or a destination-policy change.
+The last recorded local configuration used development ledgers and PayPal sandbox, but live
+Django/Merchize downstream targets. Push disabled does not prevent creation of a provider order.
+Historical create-only checks stopped before authorization/capture and did not verify receipts or
+fulfillment. No staging/mock downstream setup was available when the user stopped order creation.
+Before resuming any live payment/order testing, establish controlled downstream targets, review the
+actual configuration and obtain renewed direction. No PayPal/Django intents or orders, payment
+attempts, fulfillment/recovery actions, emails, provider actions or migrations are authorized by the
+current source/document reviews. Keep deployed release gates unchecked.
 
 ### Remaining alpha work
 
-The completed P0.3 static trace includes checkout commit `85160428`; the source checkpoint is
-`eb9794b0`. Implemented controls still need deployed acceptance. Earlier tests/builds apply to
-their recorded source checkpoints.
-
-- Current code disables provider push when `MERCHIZE_FULFILLMENT_PUSH_ENABLED` is
-  absent or blank. Its final push guard runs after Django handoff/provider registration, so this
-  setting does not make sandbox capture safe under the no-order instruction. Deployment and
-  explicit configuration acceptance remain separate.
-- Current code includes inline order review and owner/grant checks for payment and confirmation
-  status. The [P0.4 checkpoint](#p04-make-final-order-acknowledgement-real) records the November 21
-  local fixes and offline checks. Live P0.4 acceptance and the full P0.5 emailed-access contract
-  remain open.
-- Only the preparing/push-verified customer email is implemented. The other five lifecycle messages
-  are not complete.
-- Most footer policy links are placeholders. The existing Shipping and POD policy overstates some
-  exclusions and needs jurisdiction-safe exception language.
-- The scheduled route does not persist a heartbeat, and it does not yet act as one bounded global
-  dispatcher for every pending customer/admin outbox row.
-- Lifecycle reconciliation performs too many per-order provider requests and lacks the documented
-  batch/state-aware request budget.
+- Complete the owner's [P0.6 gaps](#read-only-p06-gap-check--2026-11-25) without duplicating existing
+  country, artwork or push-verification changes in the shared working tree.
+- Check [P0.7](#p07-make-push-policy-fail-closed) against existing guards and deployment settings.
+  A disabled push flag does not make sandbox capture safe with live downstream targets.
+- Existing customer/admin notices and prepared lifecycle work need the P0.8–P0.10 coverage,
+  delivery and scheduling checks. Invalid-US correction notices already exist; do not describe
+  all events except preparing as unimplemented or build duplicate senders.
+- Review placeholder policy destinations and the Shipping/POD exception wording with the proper
+  owner. The tracking footer destination is already fixed.
+- Complete scheduler heartbeat/global dispatch and bounded state-aware lifecycle reconciliation
+  where the owning chat's latest implementation still lacks them.
+- Retain P0.2 deployed E2E, live P0.4 and full P0.5 acceptance as open. Native screen-reader/zoom
+  checks and full in-app receipt download remain pending; optional viewing-link activation does
+  not block the MVP.
 
 ---
 
@@ -626,8 +490,8 @@ The following remains the acceptance contract.
 
 ### P0.3 Document current destination behavior without changing it
 
-Status, 2026-10-27: **static read-only trace complete through `eb9794b0`; P0.2 deployed E2E pending**.
-The earlier `e69e694c`/`7b0e99b9` trace is reconciled with checkout commit `85160428`. This records
+Status: **static read-only trace complete through `eb9794b0`; P0.2 deployed E2E pending**.
+The trace includes checkout commit `85160428`. This records
 source behavior, not deployment acceptance or later edits. The trace made no application,
 configuration, dataset, provider-setting, order, or migration changes.
 
@@ -672,9 +536,10 @@ Commit `85160428` adds checks around the same destination/shipping rules:
   rejects changed proof, fingerprints selections/contact/address/quote, and binds retries to the
   original attempt. It stores `checkout-review-v1`, acknowledgement time, quote, and fingerprint
   in existing ledger JSON; owner and checkout surface are recorded alongside them.
-- A retry with an existing PayPal order preserves the original order and quote. This is deliberate
-  reuse, not fresh delivery proof: provider availability can change after the order was prepared.
-  The trace does not establish an expiry or re-quote contract for that interval.
+- A retry with an existing PayPal order preserves the original order and quote. Subsequent commit
+  `182b37d6` freshly checks the exact saved supplier identity and availability before unpaid resume
+  or authorization, without repricing the snapshot. It does not establish a fresh delivery quote
+  or resolve the separate quote-expiry/re-quote contract.
 - Current [access checks](../src/lib/shop/checkout/serverAccess.ts) also guard payment/status using
   session ownership or purpose-bound grants. These are P0.4/P0.5 controls, not evidence
   that either later phase or deployed payment E2E has passed.
@@ -731,60 +596,24 @@ These findings do not approve policy changes or waive P0.2. Payment E2E remains 
 controlled downstream fixtures/staging and renewed permission to create orders exist; migrations
 remain off-limits.
 
-#### Verification of this final static pass
+#### Verification and retained cleanup
 
-37 targeted offline tests passed with live `fetch` blocked: canonical snapshot sealing/no-tax
-shape, strict shipping, country-band precedence/conflicts, destination verdicts, shared money
-rounding/currency fallback, address normalization, review invalidation, and proof/attempt/grant
-helpers. These are local fixture/helper checks, not route, browser, database, or provider acceptance.
-No integration fixture, schema command, order creation, authorization/capture, or fulfillment was
-run. The prior build and UI results below were not repeated for checkout commit `85160428`.
+The recorded P0.3 pass covered 37 targeted offline checks with live fetch blocked: snapshot/no-tax
+shape, strict shipping, country-band conflicts, destination verdicts, currency/rounding, address
+normalization and review/proof/attempt helpers. These were fixture/helper checks, not deployed
+payment or provider acceptance. Later edits need only the affected source findings rechecked.
 
-#### Safe UI and source cleanup
-
-No checkout form was submitted, and no PayPal/Django order intent, authorization, capture, or
-migration was requested in this follow-up. Existing cart items/quantities were unchanged; the
-original USA selection was restored after country-picker checks. USD line totals 80 + 40 + 50
-matched subtotal 170, shipping 20, and total 190. A completed EUR quote was not established by this
-browser pass; EUR rounding is supported by the offline regressions, not a new browser acceptance
-claim.
-
-Delivery Checker showed progress after Refresh All. Stop Checks returned to paused results;
-Retry Remaining resumed checks, and the list returned to 34/34 checked with three needing another
-check. This verifies the controls, not successful delivery for every option.
-
-The recovery-demo seeder, four package commands, and obsolete admin-guide examples were removed
-without running them or deleting database rows. No demo files were staged at inspection. Genuine
-regression tests, required support modules, and performance reports remain. The ordinary storefront
-suite excludes its database-provisioning integration fixture. Shared money formatting reuses one
-formatter per currency; admin wording now says "option(s) cannot be delivered here" and "option(s)
-could not be checked." These small cleanups do not alter shipping or eligibility rules.
-
-Historical verification for the earlier UI/cleanup follow-up: 387 tracked offline regression tests passed with live `fetch`
-blocked, including the existing money and cancellation tests. The ordinary storefront selection
-also passed 96 tests without the database-provisioning fixture. Scoped ESLint, formatting, and diff
-checks passed. The final whole-workspace TypeScript check also passed after unrelated concurrent
-checkout-test edits settled. Those edits were not changed by this audit. No new production-build,
-deployment, or payment E2E acceptance is claimed by this follow-up.
-
-Current source cleanup — **verified 2026-10-27**: removed the unused email-only local
-verified-intent reuse helper and its parsing, timing, and store-import plumbing. Country-alias
-lookups now use one shared index while preserving the original first-match aliases. Recovery's
-fallback message uses plain retry wording. The ordinary
-`test:storefront` command excludes `*.integration.test.ts` from both storefront and catalog
-directories; the genuine `productDisplay.integration.test.ts` fixture is retained but was not run
-because it can invoke `db push`. The demo-file audit found no remaining demo files, and the Git
-index was empty at the start of this cleanup.
-
-121 offline tests passed with live `fetch` blocked, including two added checks for country-code/name
-compatibility, historical alias precedence, and invalid destinations. Focused ESLint, whole-workspace
-TypeScript, formatting, and local guide-link checks passed. Integration fixtures, orders, migrations,
-and provider calls were not run. P0.2 deployed E2E remains pending.
+Money/cancellation and Delivery Checker controls were verified in their recorded cleanup passes.
+The demo seeder, obsolete package/admin examples, unused shipping route and unused local reuse
+helper were removed. Country aliases share one index while preserving historical first-match
+behavior; money formatters are reused per currency. Genuine integration/regression fixtures remain,
+but ordinary storefront suites exclude database-provisioning integration tests. Do not restore the
+demo tooling or rerun completed UI checks as new P0.3 tasks. P0.2 deployed E2E remains pending.
 
 ### P0.4 Make final-order acknowledgement real
 
-Status, 2026-11-21: **local fixes and offline checks complete; live acceptance pending**.
-The P0.4 and state-picker changes are committed in `6e97392c`, based on `a90536f1`.
+Status: **local fixes and offline checks complete; live acceptance pending**.
+The P0.4 and state-picker changes are committed in `6e97392c`.
 This is not a deployment. P0.2 deployed E2E remains pending.
 Orders, payments, provider changes, and migrations remain off-limits during this verification.
 
@@ -814,50 +643,19 @@ The current local changes close these review gaps:
   authorization response may already represent a payment hold; this check does not claim to
   prevent that hold. Responses that normally omit shipping do not prove an address match.
 
-The country picker also uses its data source's Country type, removing a duplicate type that failed
-the current TypeScript check. Its country choices and filters are unchanged.
+Checkout Contact & delivery and the saved address editor share a searchable local U.S. state
+combobox. It displays full names, stores postal codes, recognizes older saved names/codes, retains
+existing territories/military regions, and keeps free text for other countries. Changing country
+clears the old state in both form and saved draft; autofill cannot import another country's state.
+Server validation uses the same normalization. Country coverage and payment/fulfillment behavior
+are unchanged.
 
-Checkout Contact & delivery and the saved shipping address editor now share a local U.S. state
-field. It uses a searchable combobox built from the existing Popover and Command components,
-with a dark, scrollable menu and keyboard controls. Users can search by state name or postal code.
-It displays full names and saves postal codes such as `CA`; existing saved names and codes load
-correctly. The local list retains all states, DC, and the existing postal territories/military
-regions. Other countries keep free text. Country changes clear the old state in both the form and
-the saved checkout draft, and profile autofill does not import a state from another country.
-Saved-address server validation applies the same normalization. These form changes do not alter
-payment, fulfillment, destination coverage, or shipping prices. Focused offline checks cover both
-real form components, legacy values, submitted codes, invalid U.S. entries, and country changes.
-The open menu was checked on the local test copy at port 3001 at 1280 × 720 and 390 × 844;
-it stayed within the screen. Name/code search and keyboard selection worked. No checkout or
-saved-address form was submitted during those browser checks. The subsequent
-[UI cleanup checkpoint](#ui-library-and-shared-component-cleanup--2026-11-21) records the corrected
-library pairing and shared-component changes.
-
-An earlier broader run passed 393 offline tests with live `fetch` blocked. Coverage includes real React
-rendering with sample data and an injected payment control; changed item facts, payment gating,
-saved review validation, renewed original review, retry races, address differences, and existing
-payment/receipt/recovery checks. The searchable combobox then passed 19 focused offline form/state
-tests, whole-workspace TypeScript, and scoped ESLint. Its checks include partial names, postal
-codes, no matches, Escape, keyboard choices, labels, and forwarded focus. No integration fixture
-or schema command was run.
-
-The in-app browser reached Contact & delivery with a populated cart at
-`http://localhost:3001/shop/checkout`. The `/en/shop/checkout` path returned 404; localhost's checked
-route is `/shop/checkout`. Full review interaction used offline sample data, not a live order.
-Responsive payment/review checks, real PayPal replies, and deployed payment-to-fulfillment behavior
-remain unverified. P0.2 deployed E2E and the live release checklist below stay unchecked.
-
-Commit verification, 2026-11-21: 425 offline checks passed in a separate copy containing only this
-chat's P0.4 and state-picker changes: 372 checkout, 37 canonical-snapshot, 12 shared-UI, and 4
-generated-CSS checks. Requests and sockets were blocked. The prepared copy used a frozen lockfile
-installation with setup scripts disabled. TypeScript, scoped lint, formatting, and diff checks
-also passed. Concurrent recovery, profile, fulfillment, and deployment changes were excluded.
-
-The final address comparison recognizes equivalent U.S. names and codes, including older saved
-values such as `California` and returned values such as `CA`. Different or missing states still
-stop the comparison. Six route tests also confirm that missing, malformed, or changed saved
-reviews stop authorization/capture with no payment calls or ledger writes. No real orders,
-provider actions, schema commands, or migrations ran during these checks.
+The isolated commit review passed 425 offline checks, including both real forms, legacy state
+values, country changes, review hash binding and route refusal of missing/malformed/changed reviews.
+Missing or different PayPal states stop address comparison; equivalent full names/postal codes
+match. The menu was checked at desktop/mobile sizes. Source formatting, lint and TypeScript passed.
+Live review/PayPal replies and deployed payment-to-fulfillment acceptance remain pending; no order
+or provider action is authorized by this record.
 
 Implementation references: [preview](../src/actions/shop/checkout/getOrderFinalDetails.ts),
 [review lines/hash](../src/lib/shop/checkout/checkoutReviewLines.ts),
@@ -896,450 +694,112 @@ attempts to pay without acknowledging or when PayPal returns a materially differ
 
 ### P0.5 Secure confirmation and cross-device recovery
 
-**MVP priority update — 2026-11-24:** the user prioritizes a convenient public order-tracking entry
-and an honest bulk-order coming-soon page. Follow the [tracking and bulk UX plan](SHOP_TRACKING_AND_BULK_UX_PLAN.md).
-Use the existing dark shop identity and shared shell; the user explicitly confirmed the dark theme.
-**Local tracking/bulk implementation — 2026-11-25:** after choosing Order desk and Parcel Studio
-and reviewing their wording, the user authorized implementing both with the existing dark theme,
-readable contrast and glass panels. Both public pages now exist locally, within the unchanged shop
-shell. Tracking supports account ownership or a browser/viewer-bound 30-minute email read grant,
-exact local/displayed references, full paid email history including completed orders, limited result
-pages, current-page filters, protected saved details and receipt access. It grants no payment or
-ownership-link permissions and leaves unresolved-only checkout recovery unchanged. Logout,
-account changes and expiry clear private access/state. No new schema or migrations were needed.
-48 focused offline tests, targeted ESLint, TypeScript and formatting passed. Actual component UI
-checks covered 44 Order desk and 12 Parcel Studio states at 320/390/768/1280, including contrast,
-blur, keyboard controls and reduced motion. In-app browser checks on port 3001 confirmed the shared
-shell, saved account list/details, guest data hiding and bulk controls. No email request, order,
-provider refresh, receipt download, migration or deployment was performed. Live guest email and
-deployed acceptance remain pending; the [page plan](SHOP_TRACKING_AND_BULK_UX_PLAN.md) owns the
-source paths, API/access details and verification limits. Keep existing navigation labels and
-shared components; no navbar/footer redesign was authorized.
-The panel follow-up removes the tracking preheading, compacts the counts/search/filter, and puts
-the order list in a bounded scroll area with the controls above and pagination below. It adds
-five-row pages with Previous/Next and Page N, preserves pages on refresh/detail return, and resets
-history when access changes. The desktop access panel sticks only when it fits the window;
-mobile and oversized panels remain in normal flow. Tracking-only ancestor overflow rules enable
-that behavior. Bulk blur now survives Next's CSS processing; colors and fallback are unchanged.
-The latest 54 focused offline tests include paging/access cases and the compiled-blur regression.
-These local refinements do not complete P0.2 deployed E2E, live P0.4 or full P0.5 acceptance.
-The footer/receipt/accessibility follow-up fixes only the tracking destination and focus after
-clearing access. An existing receipt passed a bounded read-only storage GET (HTTP 200, valid PDF);
-a cookie-free request to the local protected route received 403 with private/no-store caching.
-The in-app download controls stalled, so browser download completion remains unverified. Keyboard
-and narrow/short-window reflow checks passed. Native screen-reader checks remain pending by user
-choice after native app/browser access was denied; native zoom and physical-device checks are also
-unverified. No email, new order, provider mutation or migration was performed. P0.6 was not started.
-Reuse existing confirmation, account history, ownership, and email-code verification. Keep saved
-access state, replacement checks, and logout cleanup as narrow hardening work; review any required
-database change separately. The extra long-lived emailed shortcut and a separate shortcut-opening
-page are deferred from the MVP critical path. Previously approved 90-day/replacement behavior and
-committed offline code remain recorded for future use. Do not activate or expand them merely to
-build tracking. The earlier emailed-link target below is retained as deferred scope, not a new MVP
-blocker. Full P0.5 and existing live acceptance gates remain open.
+Status: **the local MVP paths are implemented; live guest-email and deployed acceptance remain
+open**. The approved Order desk and Parcel Studio pages are committed in `33066f66`, with panel
+refinements in `bdeb11e6` and footer/focus fixes in `5d6b060e`. The
+[tracking/bulk reference](SHOP_TRACKING_AND_BULK_UX_PLAN.md) owns their source/API details and the
+current verification record. Do not repeat the prototype, wording, footer, pagination or receipt
+storage work as pending implementation.
 
-Authenticated customer:
+#### Current MVP behavior
 
-- Require session `userId` to match the order owner.
-- Permit an emailed capability as a recovery path when session ownership is unavailable.
+- Confirmation/status responses use one customer-safe type, local order references, fixed UTC
+  record-update times and explicit `receiptReady`, `paymentSaved` and `paymentProgressed` flags.
+  Internal event/error fields and the Django payment-save identifier are not public status data.
+  A missing progress flag must not permit clearing an earlier checkout. Paid wording requires
+  completed-capture evidence; expected money is not evidence of payment.
+- Existing [checkout access](../src/lib/shop/checkout/checkoutProof.ts) retains its separate status
+  and payment modes, order/owner binding and 30-day maximum. The signed-in owner remains an
+  independent access path. Existing verified recovery/correction permissions are unchanged.
+  [Tracking access](../src/lib/shop/orderTracking/access.ts) is a separate read-only browser/viewer
+  grant, limited to 30 minutes or the earlier session expiry. It grants no payment, address-change,
+  order-claiming or cart/draft-cleanup authority. Details-only GETs remain free of those mutations.
+- Existing checkout-email recovery uses hashed, single-use ten-minute codes, a 60-second resend
+  cooldown, three active challenges and five attempts. A known reference can recover a paid
+  resolved order. Its email-only recovery list remains unresolved-only; the separate public
+  tracking reader supports full paid email history after verification. Names and references alone
+  do not establish ownership.
+- Receipt routes recheck access, return private/no-store responses, validate the stored receipt
+  reference and sign a 60-second download. Details-only confirmation reads make no ownership claim
+  or cart/draft changes. Account changes, expiry and logout clear the corresponding private state.
+- The preparing email's protected **View order** button remains available while the receipt is
+  pending. It uses the existing confirmation URL with `view=details`; it does not issue the optional
+  long-lived credential described below. Its local fix is implemented, not a task to repeat.
+- The new pages preserve the existing dark shell, navigation, contrast and glass panels. Bulk
+  enquiries remain an honest coming-soon page, with no sender or submission flow.
 
-Guest customer:
+Implementation sources: [public status mapping](../src/lib/shop/checkout/customerOrderStatus.ts),
+[confirmation view](../src/components/UI/Shop/Checkout/CheckoutConfirmationView.tsx),
+[access guard](../src/lib/shop/checkout/serverAccess.ts),
+[code recovery](../src/lib/shop/checkout/checkoutRecovery/recoveryChallenges.ts),
+[receipt route](../src/app/api/shop/orders/[orderToken]/receipt/route.ts), and
+[email templates](../src/lib/shop/email/templates.ts). Genuine response/access/receipt/UI regression
+checks remain in their source test files. Production, shipment and delivery wording must continue
+using verified saved lifecycle evidence rather than internal ledger completion.
 
-- Email a high-entropy, purpose-bound viewing capability after payment evidence is durable.
-- Do not place email, address, PayPal id, or provider id in the URL.
-- Approved lifetime: 90 days from issuance. Replacement invalidates the previous link and the
-  browser access it granted on every device (user decision, 2026-11-22).
-- Include purpose, `orderToken`, issued-at, expiry, and token version in the signature.
-- Store enough server state to rotate/revoke the capability.
-- When expired or absent, verify the checkout email with the existing OTP pattern and issue a new
-  viewing capability.
+#### Remaining acceptance
 
-All confirmation reads:
+Use the [feature verification record](SHOP_TRACKING_AND_BULK_UX_PLAN.md) for the completed 56 offline
+checks, existing-receipt storage retrieval and cookie-free receipt denial. Complete only later
+approved live guest-email/deployed checks, full browser receipt download and native accessibility
+checks. Receipt storage success does not establish browser download or email delivery. P0.2
+and live P0.4 remain open; no new order, provider action or migration is authorized.
 
-- return a customer-safe projection, not the raw ledger row;
-- mask contact/address fields by default;
-- never return raw `lastErrorMessage`;
-- distinguish payment received, fulfillment delayed, customer action required, preparing,
-  tracking, shipped, delivered, cancelled, and refunded;
-- keep all mutations behind OTP or authenticated step-up.
+#### Deferred viewing-link groundwork
 
-The status endpoint must reject requests without authenticated ownership or a valid viewing
-capability. Current guards are present; the full contract above remains subject to
-P0.5 acceptance.
+The optional emailed shortcut is **outside the MVP critical path and inactive**. Keep its tested
+core as recorded groundwork; no live route, browser opening page, database connection, delivery
+worker or durable access table has been activated. Existing protected confirmation/verification
+remains the MVP route. The approved rules must survive any later cleanup or activation:
 
-#### Read-only gap check — 2026-11-21
+- A link expires 90 days after issuance. Its derived browser access expires at the earlier of
+  30 days or the link's expiry. Visits, polling and delivery retries never extend either lifetime.
+  Replacement invalidates the old link and all browser access derived from it, across devices.
+- Issue only against trusted completed-capture evidence. Status-only access must never authorize
+  payment, checkout resumption, address correction, ownership linking or cart/draft cleanup.
+  Existing owner and email-code recovery remain separate when a viewing generation is disabled.
+- Protect purpose, local order, key/version, issued/expiry dates and a random 32-byte generation.
+  Store no contact, payment-provider or fulfillment-provider identifiers in the credential.
+  The core uses separate `checkout/order-view` and `checkout/order-view-browser` encryption purposes.
+- Each status/receipt read must check the current generation, dates, owner/viewer binding and
+  disabling state in durable storage. Missing storage fails closed; checking the link signature
+  alone is insufficient. Replacement and disabling both need fresh owner step-up or bound
+  checkout-email verification.
+- Keep one current access record per order in the existing PayPal ledger database. Its explicit
+  fields cover `orderToken`, owner binding, generation, format/key version, fixed issued/expiry dates
+  and disabling state. Initial insertion and replacements require atomic full-record comparison;
+  concurrent changes cannot leave two current generations or overwrite a later disabling.
+  Queue retries retain the intended generation and skip superseded work. The outbox, short-lived
+  code table and unrelated provider/review JSON are not access-storage substitutes.
+- The prepared exchange/renewal factory accepts bounded POST bodies only from the configured
+  trusted site origin. Host/forwarding headers and same-site sibling origins cannot establish
+  that trust. GET/HEAD cannot issue, renew, disable or claim access. Renewal consumes one
+  order/owner/viewer/generation-bound verification result. Success exposes only a fixed local
+  `view=details` URL, not credentials.
+- Derived cookies are distinct, host-only, HttpOnly and SameSite=Lax, with Secure/`__Host-` on HTTPS;
+  loopback HTTP is explicitly limited. Expiry comes from verified grant metadata, not a new
+  Max-Age. At most three viewing cookies remain. Current payment/proof/code grants are unchanged.
+- Prepared reads accept GET only, recheck the order/session/access record, reject callback cookies
+  and query strings, and return private/no-store/no-referrer/nosniff replies with fixed errors.
+  Existing owner/payment `verifyPayPal` behavior must remain outside this viewing-only path.
+- A future opening page must remove any URL-fragment credential before analytics/external content,
+  require an explicit safe exchange, and avoid credentials in logs, errors or email click tracking.
+  Fragment/email-client compatibility still needs acceptance; the current protected email button
+  carries no viewing credential.
 
-Status: **the initial source trace is complete; its first three fixes are implemented locally**.
-The full P0.5 contract is not complete. The initial audit baseline was `6e97392c` and changed guides
-only. The implementation checkpoint below records the later code changes. P0.2 deployed E2E and
-live P0.4 acceptance remain pending.
+Sources and durable regression checks:
+[core](../src/lib/shop/checkout/orderViewingAccess.ts) / [tests](../src/lib/shop/checkout/orderViewingAccess.test.ts),
+[request flow](../src/lib/shop/checkout/orderViewingFlow.ts) / [tests](../src/lib/shop/checkout/orderViewingFlow.test.ts),
+and [injected store](../src/lib/shop/checkout/orderViewingStore.ts) / [tests](../src/lib/shop/checkout/orderViewingStore.test.ts).
+The store has no generated-client or connection import. A future real delegate must select the
+complete record, preserve millisecond dates, reject malformed rows and support conditional writes;
+a type cast must not hide incompatibility.
 
-Already implemented:
-
-- [Access grants](../src/lib/shop/checkout/checkoutProof.ts) are encrypted, purpose-bound browser
-  cookies with a 30-day expiry. They check the exact order and owner; a status grant cannot pay.
-  The [access guard](../src/lib/shop/checkout/serverAccess.ts) also accepts the signed-in order
-  owner. [Logout](../src/lib/auth/logout-cookies.ts) clears checkout access, proof, and browser
-  cookies; guest access surviving actual logout is not a confirmed gap.
-- [Email recovery codes](../src/lib/shop/checkout/checkoutRecovery/recoveryChallenges.ts) are
-  hashed, single-use, valid for 10 minutes, and protected by a 60-second resend cooldown, three
-  active challenges, five attempts, and serialized updates. A known order reference plus its
-  verified checkout email can recover any order with completed capture evidence, including a
-  resolved order. [Email-only discovery](../src/lib/shop/checkout/checkoutRecovery/findEmailRecoveryCheckouts.ts)
-  returns unresolved orders. Do not describe all recovery as limited to unresolved orders.
-- [Verification](../src/app/api/shop/checkout/recovery/verify/route.ts) issues status access rather
-  than payment permission. For an account-owned order, a different signed-in viewer who proves
-  the checkout email receives access bound to that viewer; this does not transfer ownership.
-  [Guest-order linking](../src/lib/shop/orderHistory/guestLink.ts) is a separate explicit operation
-  requiring a fresh session and scoped code before conditionally claiming an unowned paid order.
-- [Receipt reads](../src/app/api/shop/orders/[orderToken]/receipt/route.ts) recheck access, use
-  private/no-store responses, validate the stored receipt reference, and sign a download lasting
-  60 seconds. They do not claim ownership or grant payment access. The confirmation page's
-  [`view=details`](../src/app/shop/checkout/confirmation/[orderToken]/page.tsx) path suppresses
-  ownership claims and cart/draft cleanup, and hides an earlier account's payload after switching
-  accounts.
-- The [status response](../src/app/api/paypal/tx-ledger/payments/[orderToken]/status/route.ts)
-  already lists its fields explicitly. It does not return a full ledger row, contact details, or
-  street address. Raw provider errors are replaced with fixed customer messages, and the paid
-  amount requires completed capture evidence. A missing response allowlist or exposed full
-  address is not an established bug.
-
-Gaps recorded before the local fixes below:
-
-1. The [preparing-email link](../src/lib/shop/email/templates.ts) is an ordinary protected
-   confirmation URL with `view=details`. It contains no contact details or provider identifier,
-   but it is not the proposed signed viewing credential. At the audit baseline it was omitted
-   when no receipt was available; the local email-button fix below removes that restriction.
-   Styled templates do not establish the full viewing-link contract or all six
-   P0.8 notification triggers.
-2. Browser grants have expiry but no issued-at field, viewing-token version, or implemented
-   per-order replacement/disable check. The [audited ledger schema](../prisma/shop/paypal/paypalTXLedger.schema.prisma)
-   has no dedicated viewing-token hash/version/revocation record. Its short-lived recovery-code
-   table and email-outbox payload are not an implemented durable viewing-link store. Storage
-   design remains open; this trace does not prove that a migration is necessary. At the initial
-   audit, 90 days was a recommendation. The user approved it on 2026-11-22 for the new shortcut;
-   existing 30-day access cookies are unchanged.
-3. At `6e97392c`, the status response included `lastEventType`, `error.code`, and
-   `djangoPaymentSaveCustomId`. The client used the Django value for the completed-order reference
-   and receipt-readiness inference. The local fixes replace those uses before removing the fields.
-   Contact/street fields remain omitted; a masked confirmation-details summary is a separate
-   page-detail choice rather than a repair for a proven address leak.
-4. The confirmation view covered payment, receipt, handoff, manual review, and refund outcomes,
-   but did not display the returned `updatedAt`. That record-update time is now displayed locally.
-   Full production/tracking/shipped/delivered/cancelled evidence remains P0.10 work. Internal
-   completion does not establish shipment or delivery.
-
-Implementation order and remaining scope, without orders or migrations:
-
-1. **Implemented locally:** [customer status mapping](../src/lib/shop/checkout/customerOrderStatus.ts)
-   and its consumers share one public response type. Internal event/error codes and the Django
-   payment-save ID no longer leave the status response. The existing local order reference and
-   explicit `receiptReady`, `paymentSaved`, and `paymentProgressed` flags replace their uses.
-   Progress or uncertain saved evidence does not prove payment. A separate-checkout choice requires
-   explicit `paymentProgressed: false`; missing flags cannot clear the earlier purchase.
-   For older browser clients, an intent with saved activity or uncertain evidence is returned
-   as public `pending`, so removed internal fields cannot make it appear untouched. The stored
-   ledger status and server payment/recovery decisions are unchanged.
-2. **Implemented locally:** [confirmation wording and update time](../src/components/UI/Shop/Checkout/CheckoutConfirmationView.tsx)
-   use saved facts and the local reference. “Last updated” is a fixed UTC record timestamp, omitted
-   without access/data or for invalid dates. Paid delays, manual review, refunds, and confirmed
-   internal processing have distinct wording. No production, shipment, or delivery is inferred.
-3. **Implemented locally:** existing response/receipt tests were extended, with focused rendered
-   view/page checks. They cover internal/nested field exclusion, valid paid evidence, missing
-   progress flags, expired/tampered/wrong-purpose/order receipt access, and an unpaid receipt.
-   The actual details page makes no ownership claim or cart/draft cleanup, and hides old paid
-   data immediately on account switch, including while the next response is pending.
-4. **Decisions approved; offline core and request flow implemented:** the [local viewing-link logic](#local-viewing-link-logic--2026-11-22)
-   implements the approved 90-day expiry and replacement rules. The [prepared request flow and
-   storage connection](#offline-link-opening-flow-and-storage-review--2026-11-23) add exchange,
-   verified renewal, read guards, and an injected persistence adapter without activating routes or
-   opening a database. Durable storage and live integration remain pending. The email-button fix
-   below still uses the existing protected link; it does not issue a credential or change
-   notification triggers. Do not repurpose provider-response JSON, review JSON, or email-outbox
-   payloads as access storage merely to avoid a migration.
-
-The other checkout chat's uncommitted optional `verifyPayPal`/`paypalRecoveryState` lookup and
-payment-resume work were inspected only to separate ownership. They are not P0.5 acceptance
-evidence. Coordinate any later shared status-route changes with that owner. Merchize readiness,
-full notification triggers, and full lifecycle evidence stay with P0.6–P0.10 and their owners.
-
-Initial audit verification: 34 existing proof, recovery-code/policy/summary, and guest-link tests passed with
-fetch, HTTP(S), sockets, TLS, and DNS blocked. They used in-memory or mocked dependencies. This is
-focused offline evidence, not live confirmation, email delivery, viewing-token revocation, or
-full P0.5 acceptance. No real emails, orders, payment/provider actions, schema commands, or
-migrations ran. That initial read-only pass edited no application code or other chats' work.
-
-#### Local customer-status implementation — 2026-11-21
-
-The first three fixes above were prepared against `6e97392c`. The status response is rebuilt from
-approved fields, including nested cart/error data; raw contact details, PayPal/Django identifiers,
-event names, and error codes are excluded. The cart variant keys needed for existing cart cleanup
-remain. Receipt readiness comes from checked download fields rather than
-the presence of a Django ID. Payment-received wording still requires completed capture evidence.
-No viewing-token, access-storage, database, authorization/capture, fulfillment, or notification-trigger
-change is included.
-
-Verification passed in an isolated copy containing only this chat's changes: 389 checkout checks,
-37 canonical-snapshot checks, 12 shared-UI checks, and 4 generated-CSS checks (442 total). Requests,
-sockets, TLS, HTTP(S), and DNS were blocked. The copy used a frozen-lockfile installation with
-setup scripts disabled. TypeScript, scoped ESLint, formatting, and diff checks passed. No real
-emails, orders, provider actions, schema commands, or migrations ran. No demo route or new test
-dependency was added.
-
-The optional PayPal recovery lookup and its state type remain the other chat's work. They were
-preserved in shared working files and excluded from this commit candidate and its acceptance
-claims. Changes to the shared status response, client mapper, and separate-checkout guard were
-prepared separately so those unfinished changes are not committed by this chat. Full P0.5,
-P0.2 deployed E2E, and live P0.4 acceptance remain pending.
-
-#### Local preparing-email button fix — 2026-11-21
-
-The [preparing-email template](../src/lib/shop/email/templates.ts) now always offers the existing
-protected confirmation URL with `view=details`. Its label is “View order” while the receipt is
-unavailable and “View order & receipt” when it is ready. Both HTML and plain text retain the
-notice that viewing may require access verification. The link contains only the encoded local
-order reference and the details-view option; it is not an emailed access credential.
-
-The change affects rendering only. Recipient selection, sending, notification triggers, payment
-evidence, receipt authorization, and order ownership stay with their existing callers. No new
-preview route, fixture file, dependency, or database field is added.
-
-Verification: 39 focused offline tests passed: 8 email-rendering tests and 31 existing proof,
-recovery, and guest-link tests. The new pending-receipt assertion fails against the old renderer
-and passes with the fix. Checks used an isolated source copy over `bed79421`, existing local
-dependencies, and existing generated type files copied read-only. TypeScript, scoped ESLint,
-source formatting, guide-link, and diff checks passed. Fetch, HTTP(S), sockets, TLS, and DNS were
-blocked for the tests. No emails, orders, provider actions, schema commands, or migrations ran.
-Full P0.5, P0.2 deployed E2E, and live P0.4 acceptance remain pending.
-
-#### Viewing-link access and storage proposal — 2026-11-21
-
-**Decisions approved on 2026-11-22:** use the shortcut, expire it 90 days after issuance, and
-invalidate the old link and its derived browser access on replacement. The local core below
-implements these rules offline. Durable storage, URL transport, and live integration remain
-proposed; current 30-day browser grants and the existing email button are unchanged. No schema or
-migration file is part of this work.
-
-Access rules:
-
-- Issue a viewing credential only after saved completed-capture evidence exists. A PayPal status
-  label, accepted handoff, or ready receipt alone does not prove payment. Receipt preparation or a
-  fulfillment delay must not prevent a paid customer from viewing status.
-- Protect purpose (`order-view`), local `orderToken`, issued-at, expiry, token-format version,
-  signing-key identifier, and a random generation identifier against alteration. Use at least
-  32 random bytes for the generation. Include no email, name, address, PayPal id, or provider id.
-  Reuse the existing server cryptography with a separate purpose if it meets this envelope/key
-  contract; a new token library is not required by this proposal. Signing secrets stay outside
-  the database and client bundle.
-- Grant status and authorized receipt viewing only. The credential must never authorize payment,
-  checkout resumption, address changes, order claiming, or cart/draft cleanup. Retain `view=details`
-  and the existing signed-in owner path. Binding a link-derived cookie to the current owner/viewer
-  must preserve account-switch and guest-linking protections. Anyone holding a forwarded link can
-  use its viewing permission until expiry or disabling; explain that in the future email copy.
-- Use the approved 90 days from issuance for the emailed credential. A cookie
-  derived from it should expire no later than the earlier of 30 days or the credential's expiry.
-  Page visits, polling, and delivery retries must not extend either lifetime.
-- Missing or expired access offers the existing checkout-email code flow. For a known paid order,
-  successful verification may issue a replacement even when fulfillment is resolved. Email-only
-  order discovery keeps its existing unresolved-order limit. No order details are returned before
-  access is verified.
-
-Recommended storage: one dedicated current viewing-access record per order in the **existing
-PayPal ledger database**, rather than a separate database or a provider JSON field. Proposed
-fields and their purpose:
-
-| Stored value                         | Purpose                                                           |
-| ------------------------------------ | ----------------------------------------------------------------- |
-| Unique `orderToken`                  | Bind one current record to the local order                        |
-| Random `generationId`                | Match the current link and its derived browser cookies            |
-| `formatVersion`, `keyId`             | Validate the expected envelope and select an allowed server key   |
-| `issuedAt`, `expiresAt`              | Enforce fixed dates independently of browser state                |
-| `ownerIdAtIssue`                     | Reject a stale binding after an order-owner change                |
-| `disabledAt`, fixed `disabledReason` | Stop access from this generation without deleting payment history |
-| `createdAt`, `updatedAt`             | Record when access state changed                                  |
-
-The generation identifier is not a usable credential without its valid cryptographic protection.
-The record need not store a raw emailed credential. Delivery work can reconstruct an envelope for
-the same stored generation and expiry; retries must not replace it or start a fresh lifetime.
-The email outbox may reference the intended generation, but it is not the access authority.
-Recovery-code rows remain short-lived code records. The current audited schema has no record with
-this contract; a dedicated model/columns change would require a later reviewed migration. Do not
-add or run one under the current restrictions, or hide the state in unrelated JSON to avoid it.
-
-Replacement and disabling:
-
-- One generation may be current per order. Multiple devices may use it until it expires. An
-  explicit renewal/replacement invalidates the previous generation on every device, as approved
-  on 2026-11-22.
-- Serialize initial issuance and replacement with a transaction or conditional update. Concurrent
-  requests must not leave two current generations. Tie replacement and queued delivery together
-  so a failed send can retry the intended generation, without holding a database transaction open
-  during sending. Skip a superseded generation before dispatch; an email already in flight may
-  still arrive later, but its old credential must fail the current-generation access check.
-- Check generation, dates, owner binding, and disabled state on **every status and receipt read**,
-  including reads made with a cookie derived from a link. Reject link-derived access if its
-  storage is unavailable; do not fall back to accepting the signature alone. Checking only the
-  emailed URL would leave previously issued cookies usable after replacement.
-- Keep link-derived viewing cookies distinguishable from current payment and email-code grants.
-  Disabling this link does not disable signed-in ownership or freeze future email-code recovery.
-  Freezing all recovery would be a separate policy, not an implied effect of link replacement.
-  Existing payment grants and current code-recovery behavior remain unchanged by this proposal.
-
-Proposed link opening: use a small same-origin landing page, preferably with the credential in the
-URL fragment so it is not sent in ordinary server request URLs. Require an explicit same-origin
-POST, with origin checks and no cross-origin access, to exchange it for a view-only HttpOnly cookie.
-Opening a GET must not consume, renew, replace, disable, or claim anything; email link scanners must
-not invalidate customer access. Remove the credential from browser history before loading analytics
-or external content, then open a fixed clean local details URL. Use private/no-store and no-referrer
-responses. Do not log the credential, expose it in errors, or put it through email click tracking.
-Fragment delivery and email-client compatibility still need acceptance checks before choosing the
-final transport. The ordinary protected button added above does not carry a credential.
-
-The local implementation below covers the credential rules with fake storage and blocked
-networking. Before connecting live routes or email delivery, review the durable adapter/storage
-change and settle the URL transport. Its integration must enforce the explicit POST, existing
-owner/email-code step-up, private responses, and generation checks at both status and receipt
-boundaries. Offline core checks do not prove those route or delivery guarantees. Real cross-device
-delivery/access and full P0.5 acceptance remain pending.
-
-#### Local viewing-link logic — 2026-11-22
-
-The [server-only core](../src/lib/shop/checkout/orderViewingAccess.ts) implements the approved
-shortcut rules without connecting a live route, email sender, or database. It uses the existing
-AES-GCM helpers with distinct `checkout/order-view` and `checkout/order-view-browser` purposes.
-Keys and storage are supplied explicitly; there is no automatic environment configuration or
-production in-memory fallback.
-
-- Initial issuance checks a trusted saved row with the shared completed-capture predicate. An
-  existing active record is reused for delivery retries with the same generation and fixed dates.
-  Expired, disabled, or owner-changed access requires explicit verified replacement.
-- Replacement and disabling require the caller to have completed fresh owner step-up or checkout
-  email-code verification. This core does not perform that verification. A viewing credential
-  alone is insufficient. The storage interface requires an atomic comparison of every access
-  record field; stale or concurrent changes must not be overwritten.
-- A link lasts exactly 90 days from issuance. Its browser credential lasts at most 30 days and
-  never beyond that link's expiry. Validation and retries do not extend either date. Protected
-  payloads contain only the required local order/access metadata; no contact or provider data.
-- Link and browser validation read the current record and check generation, dates, key/version,
-  disabled state, and order-owner binding. Browser validation also requires the exact current
-  viewer, including a guest's `null` viewer. Replacement or disabling rejects old links and old
-  browser credentials. Existing signed-in ownership remains a separate live access path.
-- Unknown/retired keys, altered credentials, malformed data, and failed storage deny access.
-  Retained keys can validate an existing generation; verified replacement uses the active key.
-  These functions return fixed failure values and do not log credentials or raw storage errors.
-
-Verification: the [25 new regression tests](../src/lib/shop/checkout/orderViewingAccess.test.ts)
-and 39 existing email/access/recovery/guest-link tests passed (64 total). They cover fixed expiry,
-late redemption, reads crossing expiry, owner/viewer changes, altered or malformed credentials,
-replacement of links and browser access, simultaneous issuance/replacement, a concurrent disabling,
-delivery retries, key changes, and missing/failed storage. The fake store exists only inside the
-test file; no production in-memory store or demo route was added.
-
-Checks ran in an isolated source copy over `c600176a` with only this chat's four files, existing
-local dependencies, and existing generated types copied read-only. Fetch, HTTP(S), sockets, TLS,
-and DNS were blocked. TypeScript, scoped ESLint, source formatting, guide-link, and diff checks
-passed. No setup/schema commands, emails, orders, provider actions, or migrations ran.
-
-The core is not yet used by status/receipt routes, a browser landing page, email-code renewal, or
-delivery workers. A durable adapter, reviewed storage change, safe URL exchange, cookie settings,
-and live email/device acceptance remain pending. Do not replace the current protected email button
-with this credential until those pieces exist. No emails, orders, or migrations are authorized.
-Full P0.5, P0.2 deployed E2E, and live P0.4 acceptance remain pending.
-
-#### Offline link-opening flow and storage review — 2026-11-23
-
-The [request-handler factory](../src/lib/shop/checkout/orderViewingFlow.ts) is implemented with
-explicitly supplied order/session readers, viewing logic, and a single-use verification consumer.
-It is not mounted under `src/app`; it opens no database, sends no email, and changes no existing
-checkout, confirmation page, status route, receipt route, or recovery route.
-
-Prepared request behavior:
-
-- Exchange and renewal accept POST only. GET/HEAD and other methods stop before body, session,
-  order, verification, or storage work. A trusted configured site origin is required; Host and
-  forwarding headers cannot authorize another site. Same-site sibling origins are also rejected.
-- Credentials arrive only in bounded JSON, never the request URL. Extra fields such as a browser
-  `verified` flag or redirect target are rejected. The shared bounded-body reader accepts an
-  optional trusted origin; existing callers keep their existing default checks.
-- A valid exchange sets a distinct host-only, HttpOnly, SameSite=Lax viewing cookie. HTTPS uses
-  Secure and the `__Host-` name prefix; HTTP is allowed only for explicitly configured loopback
-  development origins. Absolute expiry comes from the core's checked browser-grant metadata,
-  capped at 30 days and the link's expiry. It is not rebuilt from an untrusted token or extended
-  through Max-Age. Only three viewing cookies are retained; evicting an older browser entry does
-  not disable its emailed link. Legacy payment/access/proof cookies are not changed.
-- Success returns only a fixed local confirmation URL with `view=details`; it does not return the
-  emailed or browser credential in JSON. The future landing page must remove the URL fragment
-  before external content loads and submit only after the customer's explicit action. No browser
-  landing page, analytics integration, or fragment transport has been installed by this work.
-- Renewal requires a six-digit code and a trusted consumed verification result bound to the exact
-  paid order, owner, current viewer, and expected generation. The consumer must check the email
-  used at checkout or fresh owner verification and consume the proof once. This factory does not
-  implement that real consumer. A verified replacement is exchanged into browser access without
-  returning the new credential or enqueueing/sending an email.
-- The shared read guard accepts GET only, rechecks the trusted saved order/session and current
-  browser grant before invoking a customer-safe read callback, and changes no cookies. A reader
-  returning Set-Cookie is rejected. It can protect status responses and receipt signing when later
-  integrated; offline callback tests do not establish coverage of the current live endpoints.
-  Query strings are rejected, so existing owner/payment `verifyPayPal` behavior must stay separate
-  from this viewing-only path.
-- Responses are private/no-store, no-referrer, and nosniff. Missing, expired, altered, wrong-order,
-  or inaccessible order credentials receive the same access-required result. Raw exceptions and
-  credentials are not returned or logged. No access or business mutation is performed by GET.
-
-Storage connection prepared for review:
-
-The [injected adapter](../src/lib/shop/checkout/orderViewingStore.ts) maps integer milliseconds to
-Date values and back, explicitly selects the eight access fields, and rejects malformed data
-rather than treating it as a missing row. It imports no generated client or connection module.
-The future model delegate must provide `findUnique`, `createMany` with `skipDuplicates`, and
-`updateMany`; a full-record conditional update compares nullable owner/disabling fields and every
-generation, key/version, and date field. Only zero or one affected row is accepted. A change cannot
-move an access record to a different order. A stale replacement cannot overwrite a concurrent
-disabling or another replacement.
-
-Proposed database addition, **for review only**, in the existing PayPal ledger database:
-
-| Field                   | Proposed storage and rule                                                                       |
-| ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `orderToken`            | Primary/unique text key, one current access row per existing local order                        |
-| `ownerIdAtIssue`        | Nullable text; exact saved owner binding, not an account ownership mutation                     |
-| `generationId`          | Canonical base64url for 32 random bytes; identifies the current access version                  |
-| `formatVersion`         | Integer, initially 1                                                                            |
-| `keyId`                 | Text naming an allowed server key; never the secret itself                                      |
-| `issuedAt`, `expiresAt` | DateTime with millisecond precision; exactly 90 days apart                                      |
-| `disabledAt`            | Nullable DateTime with millisecond precision; null means not disabled                           |
-| Audit metadata          | `createdAt`, `updatedAt`, and a fixed disable reason may be added outside the credential fields |
-
-Review the actual generated model types, date precision, unique constraint, and foreign-key/delete
-behavior against existing order-retention rules before any schema work. The injected delegate is
-a contract proposal, not proof that an as-yet-uncreated Prisma model satisfies it. Do not use a type
-cast to hide an incompatibility. Initial issuance needs an atomic unique insert; later changes
-need one atomic update with all previous access fields, not a read followed by a blind update.
-The future delivery queue must reference the intended generation and skip superseded delivery
-work. Replacement and queued delivery must be coordinated without holding a transaction open
-during sending. No table, generated client, migration file, setup command, or connection is added.
-
-Verification: [23 request-flow tests](../src/lib/shop/checkout/orderViewingFlow.test.ts),
-[11 storage-adapter tests](../src/lib/shop/checkout/orderViewingStore.test.ts), and the existing
-64 viewing-core/email/access/recovery/guest-link tests passed (98 total). They cover origin and
-method rejection before private work, bounded chunked input, cookie flags/expiry/limits, private
-errors, single-use bound renewal, rejected old browser access, read callbacks, date conversion,
-and full-record conditional writes. A final rerun of the 23 request tests passed after strict test
-type fixes. Fake storage, sessions, verification, and customer-data/receipt callbacks are confined
-to tests. These results do not prove live endpoints, actual PostgreSQL atomicity, or generated
-Prisma model compatibility.
-
-Checks used an isolated source copy over `d566c566` containing only this chat's eight files,
-existing local dependencies, and existing generated types copied read-only. Fetch, HTTP(S),
-sockets, TLS, and DNS were blocked. TypeScript, scoped ESLint, source formatting, guide-link, and
-diff checks passed. No emails, orders, provider calls, schema/setup commands, or migrations ran.
-
-Before activation, complete the durable-model review, compile/test the real delegate, connect the
-real single-use verification consumer, integrate status/receipt boundaries, add viewing-cookie
-logout cleanup, build and check the landing page, and connect reviewed email delivery. Existing
-signed-in owner and payment access must retain their current behavior. Real browser, database,
-email/device, and full P0.5 acceptance remain pending, as do P0.2 deployed E2E and live P0.4 checks.
-No emails, orders, or migrations are authorized.
+Later activation would require durable-model review, real delegate compilation/atomicity checks,
+real single-use verification integration, status/receipt guards, viewing-cookie logout cleanup,
+opening-page and transport checks, and separately approved delivery. Do not prepare or run a
+migration merely because this offline adapter exists. The dated proposal and repeated intermediate
+test totals were consolidated here; Git and the regression files retain their implementation history.
 
 ### P0.6 Complete pre-push readiness and address policy
 
@@ -1372,9 +832,89 @@ Address correction sequence:
 8. Continue automatically for US `valid` or non-US `other`/`others`.
 9. A still-invalid US address requires master-admin mark-valid and release with reason.
 
+#### Read-only P0.6 gap check — 2026-11-25
+
+Status: **source review complete; P0.6 implementation and deployed acceptance remain incomplete**.
+This pass inspected the current code, its Git differences, existing test cases and the latest
+**Merchize fulfillment Ops -Core** chat checkpoint. The source checkpoint is `f3072110` plus
+uncommitted fulfillment/recovery changes. No application functions or tests were run. No emails,
+orders, provider requests, database commands or migrations were performed. Test cases mentioned
+below were read, not executed; implementation presence does not establish live acceptance.
+
+The policy table and correction sequence above remain the acceptance contract. This review does
+not change country coverage, prices, tax behavior, admin permissions or provider settings.
+
+**What is already in place**
+
+| Area | Source evidence and limit |
+| --- | --- |
+| Shared release checks | The [worker](../src/lib/paypal/txLedger/runPaidFulfillmentProcessing.ts) calls the [readiness reader](../src/lib/merchizeFulfillmentOps/runMerchizeProductionReadinessChecks.ts) before automatic/manual release. Its normal completion path requires a separate push-verification result. The early verified-state write described below still needs attention. |
+| Address comparison | [Address normalization/comparison](../src/lib/merchizeFulfillmentOps/addressCorrectionVerification.ts) checks line 1, line 2, city, state, postal code and country against the effective saved fulfillment address. [Correction](../src/lib/merchizeFulfillmentOps/applyMerchizeFulfillmentAddressCorrection.ts) updates buyer details and reads them back. Customer-correction retries avoid repeating the POST when the saved correction already matches; ordinary admin edits do not use that shortcut. |
+| Payment evidence stays separate | The [customer correction route](../src/app/api/shop/checkout/[orderToken]/correct-address/route.ts) verifies access and saves separate override/audit fields. It preserves the original shipping/payment snapshots. The worker rechecks readiness on the later recovery pass. |
+| Invalid-US customer action | The worker already queues admin and customer notices together for an invalid US address with exact read-back, no earlier correction and no release. The [customer outbox](../src/lib/paypal/txLedger/customerNotificationOutbox.ts) rechecks eligibility and limits automatic delivery attempts to three, with a 15-minute delay. No notices were sent by this review. |
+| Product/artwork blockers | The [classifier](../src/lib/merchizeFulfillmentOps/productionReadiness.ts) detects explicit unavailable/unmapped direct items and provider attention. [Artwork preparation](../src/lib/merchizeFulfillmentOps/catalogImportArtwork.ts) checks selected variants and artwork sources. Empty standalone upload fields alone do not prove missing artwork; an explicit no-artwork-required flag remains a valid exception. Missing-response and complete-item comparison gaps are separate below. |
+| Manual safeguards | [Admin actions](../src/app/admin/(dashboard)/shop/paid-order-recovery/actions.ts) require master-admin password confirmation, reason and audit for manual release/mark-valid exceptions. Release reruns the normal worker checks; mark-valid reads the saved address back and reruns readiness without pushing. Ordinary address editing currently has a different permission boundary, noted below. |
+| Disabled push and older orders | The committed push setting prevents automatic push when missing, blank or false, and rejects invalid values. Disabled outcomes are recorded as attention/skipped rather than completed. A usable provider date older than seven days requires manual release. Missing-date handling remains a gap. |
+| Some retries are bounded | [Provider indexing](../src/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOrder.ts) has 1.5/3-second local waits and escalation after four pending runs or ten minutes. The [customer correction grace](../src/lib/shop/checkout/customerAddressCorrection.ts) is five minutes for a still-invalid corrected US address. These bounds do not cover every readiness-pending case. |
+
+**Existing working edits belong to the fulfillment chat**
+
+Current uncommitted edits add country/status matching, stop undocumented `ignore`/`ignored`
+statuses from acting as approval, block missing address comparison, tighten explicit missing-artwork
+handling for mapped catalog items, and preserve unconfirmed push evidence. The readiness,
+push/verification, worker, admin and related test changes are prepared local work, not a deployed
+result. Do not implement these protections again or include those edits in this chat's changes.
+In particular, HEAD still has the broader catalog-artwork exemption and weaker country/read-back
+handling; do not describe the current working version as already committed.
+
+**Remaining gaps and smallest follow-ups**
+
+| Gap | Source finding | Owner and safe next step |
+| --- | --- | --- |
+| Failed/missing replies can look clear | `merchizeClient.ts:197–225` checks HTTP status and JSON parsing, but not the successful response's shape. The item reader can reduce missing/unfamiliar data to an empty list; `productionReadiness.ts:433–440` treats a failed attention body with no array as no attention. | **Merchize fulfillment Ops -Core:** add offline cases for failed, empty and unfamiliar replies, then require usable evidence before declaring a gate clear. This is a source-confirmed missing guard, not evidence that Merchize returned those replies or that a live release occurred. |
+| Readiness can save verification too early | Readiness's `getDataRecord` accepts nested data from a `success:false` body. Its push classifier can call that `already_pushed`; `runMerchizeProductionReadinessChecks.ts:254–257` then saves `pushVerifiedAt`. The newer dedicated [verification helper](../src/lib/merchizeFulfillmentOps/verifyMerchizeFulfillmentPush.ts) rejects failed responses. | **Fulfillment owner:** share strict release-evidence rules and add an offline failed-response readiness case. Normal worker verification does not remove this earlier saved-state inconsistency. |
+| Complete item matching is not established | Readiness receives an expected buyer address, but no expected order-item/SKU/quantity list. It detects explicit item failures rather than proving every saved order line has a matching provider line. | **Fulfillment owner, with the checkout snapshot owner:** test missing, extra and changed item lines against the existing canonical snapshot. Reuse trusted saved order data; keep this separate from the fresh-checkout option audit. |
+| Missing age evidence passes the age gate | `productionReadiness.ts:459–462` uses age zero when both provider dates are missing or invalid. The seven-day rule therefore has no age evidence in that case. | **Fulfillment owner:** add missing/invalid-date fixtures and define the blocked/manual-review result before treating the age check as passed. No new release window was selected here. |
+| Retry and escalation rules are incomplete | The worker's `!readinessCheck.ok` branch does not use its `retryable` flag. General pending checks return to `payment_saved`; the scanner's minimum row age is not a per-order readiness attempt limit or increasing delay. A continuing address `pending` result also bypasses the five-minute still-invalid correction grace. Unexpected processing errors save error state without a guaranteed admin outbox entry. | **Fulfillment/recovery owner:** complete the shared rules for retries, customer action and admin action already required by the Ops guide. Preserve the indexing and email-delivery limits that already exist; do not build another scheduler or sender. |
+| Mismatch intervention differs from the guide | The customer notice/form supports one invalid-US correction attempt. `customerAddressCorrection.ts:22–23` and its tests exclude provider/ledger mismatch; that currently goes to admin attention. The policy table above also promises customer action for mismatch. | **Fulfillment/recovery owner:** resolve the intended mismatch action and recipient before extending the existing flow. Preserve current country coverage and access rules; this review does not authorize a broader correction form. |
+| Corrected-receipt and admin feedback paths differ | Customer correction requires and retains the old receipt; the worker generates only a missing receipt. Admin correction refreshes the effective-address receipt. Also, `actions.ts:2173–2179` can say “Production readiness passed” when the readiness result has `ok:false`. | **Fulfillment/receipt owner:** settle which address the customer receipt should display, then add a narrow refresh checkpoint if needed without replaying payment or Django stages. Add an offline failed-readiness case and truthful admin feedback. |
+| Admin permission wording needs agreement | The correction sequence above names a master admin, while ordinary correction uses `shop.recovery.run`; master step-up is used for invalid-address/manual-release exceptions and local production access. | **Fulfillment/recovery owner:** reconcile the existing permission contract before changing roles. This source review neither broadens nor tightens access. |
+
+Existing tests cover explicit product failures, artwork exemptions/missing artwork, address
+normalization/read-back, safe correction retry, invalid-US notice eligibility, mismatch exclusion,
+five-minute grace, older-order release and push configuration. No searched cases established the
+failed/missing item or attention reply guards, complete item comparison, missing-date age handling,
+general readiness attempt limit, or admin failed-readiness message. These are coverage findings,
+not new test results. The newer independent push-verification test is also uncommitted work.
+
+**Ownership and next pass**
+
+The fulfillment chat already owns the provider adapter, readiness/push rules, provider-side address recovery and
+its current launch mapping/artwork audit. Its latest checkpoint reports fresh-checkout fixture
+rejections for the 57 unresolved options and distinguishes saved-attempt reuse. This review did not
+repeat that option audit or any provider requests. Changes to saved-attempt reuse remain with the
+checkout/fulfillment owners, rather than being folded into this P0.6 pass.
+
+Subsequent commit `182b37d6` adds an availability check before resuming an unpaid checkout through
+`requireSavedCheckoutAvailability`. That owner's committed fix is not an outstanding P0.6 task.
+The source audit above remains tied to its recorded checkpoint; deployed behavior was not checked.
+
+The smallest next implementation batch is offline coverage and narrow guards for failed/missing
+readiness evidence, consistent release verification and missing dates, owned by the fulfillment
+chat. Retry/escalation and correction/receipt decisions follow within that owner's existing work.
+This chat updates only the release/transfer/UX guides. It leaves the already-dirty Merchize Ops
+guide and all runtime code untouched. No implementation was dispatched to another chat.
+
+P0.6 remains open. P0.2 deployed E2E, live P0.4, full P0.5, native accessibility and full browser
+receipt download checks remain pending. Optional long-lived viewing links, broad search and bulk
+enquiries remain deferred. Completing this static trace does not clear any live release gate.
+
 ### P0.7 Make push policy fail closed
 
-Change `MERCHIZE_FULFILLMENT_PUSH_ENABLED` behavior:
+The existing guards already refuse automatic push for missing/blank/false settings and reject
+invalid values. Assess the remaining acceptance contract before changing that implementation;
+missing settings are currently recorded as disabled rather than a distinct configuration error.
+The target contract for `MERCHIZE_FULFILLMENT_PUSH_ENABLED` remains:
 
 - `true`: eligible orders may push.
 - `false`: registration/readiness may run, push is paused, admin is notified.
