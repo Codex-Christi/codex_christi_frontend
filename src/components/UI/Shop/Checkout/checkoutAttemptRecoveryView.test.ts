@@ -272,7 +272,7 @@ test('PayPal cancellation returns focus after provider controls unmount without 
         import { CheckoutRecoveryFocusContext } from './src/components/UI/Shop/Checkout/checkoutRecoveryFocus';
         import { beginCheckoutAttempt } from '@/stores/shop_stores/checkoutStore/paypalIntentStore';
 
-        async function verifyCancellation(initialStage, prepareFreshAttempt = false) {
+        async function verifyCancellation(initialStage, prepareFreshAttempt = false, cleanupScenario = 'immediate') {
           globalThis.fetch = async () => assert.fail('Cancellation focus tests cannot contact checkout services');
           const dom = new JSDOM('<!doctype html><html><body><button id="outside">Another action</button><div id="app"></div></body></html>', { url: 'https://checkout.example.test' });
           globalThis.window = dom.window;
@@ -280,19 +280,24 @@ test('PayPal cancellation returns focus after provider controls unmount without 
           globalThis.HTMLElement = dom.window.HTMLElement;
           globalThis.IS_REACT_ACT_ENVIRONMENT = true;
           let pageHasFocus = true;
+          let pageVisibility = 'visible';
           document.hasFocus = () => pageHasFocus;
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => pageVisibility });
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => pageVisibility === 'hidden' });
           let frameId = 0;
           const frames = new Map();
           window.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId; };
           window.cancelAnimationFrame = id => frames.delete(id);
           globalThis.requestAnimationFrame = window.requestAnimationFrame;
           globalThis.cancelAnimationFrame = window.cancelAnimationFrame;
-          const flushFocus = async () => {
-            await act(async () => {
-              const pending = [...frames.values()];
-              frames.clear();
-              for (const callback of pending) callback(0);
-            });
+          const flushFocus = async (count = 1) => {
+            for (let index = 0; index < count; index++) {
+              await act(async () => {
+                const pending = [...frames.values()];
+                frames.clear();
+                for (const callback of pending) callback(0);
+              });
+            }
           };
           const listeners = new Set();
           const attempt = { attemptId: 'fixture-attempt', inputKey: 'fixture-input', orderToken: 'fixture-order', paypalOrderId: 'fixture-paypal' };
@@ -392,10 +397,114 @@ test('PayPal cancellation returns focus after provider controls unmount without 
             let provider = container.querySelector('[data-provider-control]');
             provider.focus();
             assert.equal(document.activeElement, provider);
+            const target = statusButton();
+            const nativeFocus = target.focus.bind(target);
+            let overlay = null;
+            let focusAttempts = 0;
+            if (cleanupScenario === 'late-cleanup' || cleanupScenario === 'overlay-pending') {
+              overlay = document.createElement('div');
+              overlay.setAttribute('data-provider-overlay', '');
+              document.body.appendChild(overlay);
+            }
+            if (cleanupScenario.startsWith('iframe-')) {
+              overlay = document.createElement('iframe');
+              overlay.setAttribute('title', 'Disposable provider overlay');
+              document.body.appendChild(overlay);
+              overlay.focus();
+            }
+            if (cleanupScenario === 'overlay-pending') {
+              target.focus = (...args) => {
+                focusAttempts++;
+                nativeFocus(...args);
+                if (overlay.isConnected) queueMicrotask(() => target.blur());
+              };
+            }
+            if (cleanupScenario === 'disabled-target') target.disabled = true;
+            if (['hidden-visible', 'return-tab', 'intentional-pointer', 'intentional-keyboard'].includes(cleanupScenario)) pageVisibility = 'hidden';
+            if (['visible-embedded', 'hidden-visible', 'return-tab', 'intentional-pointer', 'intentional-keyboard'].includes(cleanupScenario)) pageHasFocus = false;
             await click(provider);
             assert.equal(provider.isConnected, false, 'Cancellation removes the focused provider control');
             assert.equal(consent.checked, false, 'Cancellation clears the order acknowledgement');
             assert.equal(container.querySelector('[data-provider-control]'), null, 'Payment must stay closed until the customer acknowledges the review again');
+            if (cleanupScenario !== 'immediate') {
+              if (cleanupScenario === 'visible-embedded') {
+                assert.equal(document.hasFocus(), false);
+                assert.ok(document.activeElement === target, 'A visible embedded page can restore its DOM focus while the host app has OS focus');
+              } else if (cleanupScenario === 'late-cleanup') {
+                assert.ok(document.activeElement === target, 'The first focus attempt succeeds before delayed provider cleanup');
+                await act(async () => { target.blur(); overlay.remove(); });
+                assert.ok(document.activeElement === document.body, 'Late provider cleanup drops focus back to BODY');
+                await flushFocus(3);
+                assert.ok(document.activeElement === target, 'Focus returns after delayed provider cleanup removes it');
+              } else if (cleanupScenario === 'overlay-pending') {
+                assert.ok(focusAttempts > 0, 'The page reports focus while the provider overlay is still cleaning up');
+                assert.ok(document.activeElement === document.body, 'Pending provider cleanup undoes the first successful focus');
+                await act(async () => { overlay.remove(); target.focus = nativeFocus; });
+                await flushFocus(3);
+                assert.ok(document.activeElement === target, 'A transient focus success cannot finish recovery before provider cleanup');
+              } else if (cleanupScenario.startsWith('iframe-')) {
+                assert.ok(document.activeElement === overlay, 'A focused provider iframe keeps focus until its cleanup finishes');
+                if (cleanupScenario === 'iframe-modifiers') {
+                  for (const name of ['Shift', 'Control', 'Alt', 'Meta']) {
+                    const key = new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+                    await act(async () => overlay.dispatchEvent(key));
+                    assert.equal(key.defaultPrevented, false, name + ' alone keeps its normal behavior');
+                    assert.ok(document.activeElement === overlay, name + ' alone leaves provider focus intact during cleanup');
+                  }
+                } else if (cleanupScenario === 'iframe-tab' || cleanupScenario === 'iframe-action') {
+                  const key = new window.KeyboardEvent('keydown', { key: cleanupScenario === 'iframe-tab' ? 'Tab' : 'Enter', bubbles: true, cancelable: true });
+                  await act(async () => overlay.dispatchEvent(key));
+                  assert.equal(key.defaultPrevented, false, 'A deliberate key while the provider owns focus keeps its normal behavior');
+                }
+                await act(async () => overlay.remove());
+                await flushFocus(3);
+                if (cleanupScenario === 'iframe-tab' || cleanupScenario === 'iframe-action') {
+                  assert.ok(document.activeElement === document.body, 'A deliberate Tab or action key ends automatic focus recovery');
+                } else {
+                  assert.ok(document.activeElement === target, 'Removing the provider iframe restores focus after modifier-only keys without a window-focus event');
+                }
+              } else if (cleanupScenario === 'hidden-visible') {
+                assert.ok(document.activeElement === document.body);
+                pageVisibility = 'visible';
+                pageHasFocus = true;
+                await act(async () => document.dispatchEvent(new window.Event('visibilitychange')));
+                await flushFocus(3);
+                assert.ok(document.activeElement === target, 'Visibility returning must recover focus without another window-focus event');
+              } else if (cleanupScenario === 'return-tab') {
+                assert.ok(document.activeElement === document.body);
+                pageHasFocus = true;
+                pageVisibility = 'visible';
+                const key = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+                await act(async () => document.body.dispatchEvent(key));
+                await flushFocus(3);
+                assert.ok(document.activeElement === target, 'The first returning Tab lands on the payment status action');
+                assert.equal(key.defaultPrevented, true, 'A recovered Tab cannot continue native traversal past the status action');
+              } else if (cleanupScenario === 'disabled-target') {
+                assert.ok(document.activeElement === document.body, 'A disabled status action cannot receive focus yet');
+                await act(async () => { target.disabled = false; });
+                await flushFocus(3);
+                assert.ok(document.activeElement === target, 'A temporarily disabled target must receive focus when it becomes available');
+              } else {
+                pageHasFocus = true;
+                pageVisibility = 'visible';
+                if (cleanupScenario === 'intentional-pointer') {
+                  await act(async () => outside.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true })));
+                }
+                outside.focus();
+                const key = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+                if (cleanupScenario === 'intentional-keyboard') {
+                  await act(async () => outside.dispatchEvent(key));
+                  assert.equal(key.defaultPrevented, false, 'Tab from a deliberately focused control keeps its normal behavior');
+                }
+                await act(async () => window.dispatchEvent(new window.Event('focus')));
+                await flushFocus(3);
+                assert.ok(document.activeElement === outside, 'Focus recovery must not override deliberate navigation to another control');
+              }
+              assertSavedAttempt();
+              assert.equal(fixture.cancels, 1);
+              assert.equal(fixture.unexpectedCalls, 0, 'Delayed focus recovery cannot start checkout or payment requests');
+              return;
+            }
             assert.equal(document.activeElement, statusButton(), 'Focus returns to the available payment status action');
             assert.equal(statusButton().disabled, false);
             assert.match(container.querySelector('[role="alert"]').textContent, /PayPal window was closed/);
@@ -413,11 +522,13 @@ test('PayPal cancellation returns focus after provider controls unmount without 
             provider = container.querySelector('[data-provider-control]');
             provider.focus();
             pageHasFocus = false;
+            pageVisibility = 'hidden';
             await click(provider);
             assert.equal(provider.isConnected, false);
             assert.equal(consent.checked, false);
             assert.equal(document.activeElement, document.body, 'Focus waits while the provider window still has browser focus');
             pageHasFocus = true;
+            pageVisibility = 'visible';
             await act(async () => window.dispatchEvent(new window.Event('focus')));
             await flushFocus();
             assert.equal(document.activeElement, statusButton(), 'Each explicit cancellation returns focus even when the stage does not change');
@@ -474,6 +585,15 @@ test('PayPal cancellation returns focus after provider controls unmount without 
           await verifyCancellation('paypal_window_opened');
           await verifyCancellation('paypal_cancelled');
           await verifyCancellation('paypal_window_opened', true);
+          const cleanupFailures = [];
+          for (const scenario of ['visible-embedded', 'late-cleanup', 'overlay-pending', 'iframe-pending', 'iframe-modifiers', 'iframe-tab', 'iframe-action', 'hidden-visible', 'return-tab', 'disabled-target', 'intentional-pointer', 'intentional-keyboard']) {
+            try {
+              await verifyCancellation('paypal_cancelled', false, scenario);
+            } catch (error) {
+              cleanupFailures.push(scenario + ': ' + error.message);
+            }
+          }
+          assert.deepEqual(cleanupFailures, [], 'Every delayed-cleanup focus scenario must pass');
           console.log('PayPal cancellation focus checks passed');
         })().catch(error => { console.error(error); process.exitCode = 1; });
       `,
