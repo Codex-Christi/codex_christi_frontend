@@ -26,6 +26,25 @@ const authorized = () =>
   });
 const captured = () => Response.json({ status: 'COMPLETED' });
 
+test('unavailable saved items are explained without attempting to capture payment', async () => {
+  const attempt = setup('unavailable-items');
+  let requests = 0;
+  await assert.rejects(
+    finalizePayPalAttempt(attempt, attempt.paypalOrderId!, {
+      request: async () => {
+        requests++;
+        return Response.json({ code: 'CHECKOUT_ITEMS_UNAVAILABLE' }, { status: 409 });
+      },
+      onCompleted: () => assert.fail('Unavailable items must not complete payment'),
+    }),
+    (error: unknown) =>
+      error instanceof PayPalCheckoutError &&
+      error.code === 'CHECKOUT_ITEMS_UNAVAILABLE' &&
+      /Return to your cart/.test(error.message),
+  );
+  assert.equal(requests, 1);
+});
+
 test('a returned-address rejection asks for review and never dispatches capture', async () => {
   const attempt = setup('address-review');
   let requests = 0;

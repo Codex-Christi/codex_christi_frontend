@@ -24,6 +24,8 @@ async function responseFailure(response: Response, fallback: string) {
   const failure = readCheckoutSetupFailure(await response.json().catch(() => null));
   if (
     failure.code === 'PAYPAL_REVIEW_ADDRESS_CHANGED' ||
+    failure.code === 'CHECKOUT_ITEMS_UNAVAILABLE' ||
+    failure.code === 'CHECKOUT_AVAILABILITY_UNVERIFIED' ||
     failure.code === 'CHECKOUT_REVIEW_REQUIRED' ||
     failure.code === 'CHECKOUT_REVIEW_CHANGED'
   )

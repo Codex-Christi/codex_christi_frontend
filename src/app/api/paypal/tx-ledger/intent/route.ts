@@ -22,6 +22,8 @@ import {
 } from '@/lib/shop/checkout/checkoutProof';
 import { writeCheckoutEmailProof } from '@/lib/shop/checkout/serverEmailProofCookies';
 import { grantCheckoutAccess, requireCheckoutAccess } from '@/lib/shop/checkout/serverAccess';
+import { requireResumablePayPalCheckout } from '@/lib/shop/checkout/paypalCheckoutRecoveryServer';
+import { requireSavedCheckoutAvailability } from '@/lib/shop/checkout/savedCheckoutAvailability';
 import {
   checkoutEmail,
   checkoutString,
@@ -275,7 +277,10 @@ export async function POST(req: Request) {
       }
       if (authenticatedUserId && (await cookies()).has(checkoutGrantCookieName(orderToken)))
         await requireCheckoutAccess(existing, true, req);
-      if (existing.paypalOrderId) return respond(existing.paypalOrderId);
+      if (existing.paypalOrderId) {
+        await requireResumablePayPalCheckout(existing, existingSnapshot, req.signal);
+        return respond(existing.paypalOrderId);
+      }
       if (
         existing.status === PAYPAL_LEDGER_STATUS.INTENT_CREATING &&
         existing.updatedAt.getTime() > Date.now() - 90_000
@@ -295,6 +300,7 @@ export async function POST(req: Request) {
           409,
           'CHECKOUT_ATTEMPT_PENDING',
         );
+      await requireSavedCheckoutAvailability(existingSnapshot, req.signal);
       const claimVersion = new Date();
       const claim = await paypalTxLedger.paypalIntent.updateMany({
         where: {

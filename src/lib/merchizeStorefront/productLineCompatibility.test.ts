@@ -9,6 +9,7 @@ import {
   type CurrentProductLinePreset,
   type StorefrontVariant,
 } from './productLineCompatibility';
+import type { ClothingSizeValue } from './productTypes';
 
 function storefrontVariant(overrides: Partial<StorefrontVariant> = {}): StorefrontVariant {
   return {
@@ -82,6 +83,65 @@ test('proves a storefront variant only through an exact current product line and
     color: 'chalkymint',
     label: 'christi',
   });
+});
+
+test('maps the six 6014 Blues Spruce sizes to Blue Spruce without fuzzy matching', () => {
+  const title = 'Long Sleeve T-shirt Comfort Colors 6014 (Made in US)';
+  const sizes = ['S', 'M', 'L', 'XL', '2XL', '3XL'] as const;
+  const options = (size: string, color: string) => [
+    { attribute_type: 'size', value: size },
+    { attribute_type: 'color', value: color },
+  ];
+  const supplierVariants = sizes.map((size, i) => ({
+    _id: `fixture-supplier-${i}`,
+    sku: `6014US000BSPAA0${i + 1}`,
+    options: options(size, 'Blue Spruce'),
+  }));
+  const preset = currentPreset(supplierVariants, { sku: '6014US', title });
+  const variant = (size: ClothingSizeValue, productLine = title) =>
+    storefrontVariant({
+      options: [
+        { name: productLine, value: productLine, attribute: { name: 'Product', value_type: 'product' } },
+        {
+          name: size,
+          value: size,
+          slug: size.toLowerCase() as Lowercase<ClothingSizeValue>,
+          attribute: { name: 'Size', value_type: 'size' },
+        },
+        { name: 'Blues Spruce', value: 'Blues Spruce', attribute: { name: 'Color', value_type: 'color' } },
+      ],
+    });
+  sizes.forEach((size, i) => {
+    const result = matchStorefrontVariantToCurrentPresets(variant(size), [preset]);
+    assert.equal(result.status, 'available');
+    assert.equal(result.supplierSku, `6014US000BSPAA0${i + 1}`);
+    assert.equal(result.selectedOptions.color, 'bluesspruce');
+  });
+  assert.equal(matchStorefrontVariantToCurrentPresets(variant('XS'), [preset]).status, 'unavailable');
+  assert.equal(
+    matchStorefrontVariantToCurrentPresets(variant('M'), [{ ...preset, sku: 'OTHER' }]).status,
+    'unavailable',
+  );
+  assert.equal(
+    matchStorefrontVariantToCurrentPresets(variant('M', 'Another product'), [
+      { ...preset, title: 'Another product' },
+    ]).status,
+    'unavailable',
+  );
+  const duplicate = { _id: 'other-variant', sku: 'other-sku', options: options('M', 'Blue Spruce') };
+  assert.equal(
+    matchStorefrontVariantToCurrentPresets(variant('M'), [
+      { ...preset, variants: [...supplierVariants, duplicate] },
+    ]).reasonCode,
+    'CURRENT_PRESET_MATCH_AMBIGUOUS',
+  );
+  const exact = { ...duplicate, options: options('M', 'Blues Spruce') };
+  assert.equal(
+    matchStorefrontVariantToCurrentPresets(variant('M'), [
+      { ...preset, variants: [...supplierVariants, exact] },
+    ]).supplierSku,
+    exact.sku,
+  );
 });
 
 test('does not accept an option match from a fuzzy product-line search result', () => {

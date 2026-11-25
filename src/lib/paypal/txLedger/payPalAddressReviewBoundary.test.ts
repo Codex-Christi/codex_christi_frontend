@@ -14,6 +14,7 @@ import { finalizeCanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/canon
 import { checkoutGrantCookieName, createCheckoutGrant } from '@/lib/shop/checkout/checkoutProof';
 import type { PrismaClient } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
 import { canonicalReviewItemsHash } from '@/lib/shop/checkout/checkoutReviewLines';
+import { mockPayPalCheckoutLookup, mockSavedCheckoutCatalog } from '@/lib/shop/checkout/paypalCheckoutRecoveryTestSupport';
 
 function preserveTestState(t: TestContext) {
   const previousClient = global.__paypalTxLedger__;
@@ -153,6 +154,44 @@ test('the capture route stops a changed PayPal address before any provider captu
   assert.equal((await response.json()).error.code, 'PAYPAL_REVIEW_ADDRESS_CHANGED');
   assert.equal(provider.mock.callCount(), 0);
   assert.equal(network.mock.callCount(), 0);
+});
+
+test('an already-open PayPal popup cannot authorize when a saved variant no longer matches', async (t) => {
+  preserveTestState(t);
+  const row = canonicalIntent();
+  row.djangoOrderIntentVerifyPayload = {
+    verified: true,
+    review: {
+      version: 'checkout-review-v2',
+      acknowledgedAt: '2026-11-21T00:00:00.000Z',
+      canonicalSnapshotHash: row.canonicalOrderSnapshot.hash,
+      itemsHash: canonicalReviewItemsHash(row.canonicalOrderSnapshot),
+      requestFingerprint: 'a'.repeat(64),
+      quote: { currency: 'USD', subtotal: 20, shipping: 5, total: 25 },
+    },
+  };
+  const unpaid = {
+    ...row,
+    status: 'intent_created',
+    paypalAuthorizationId: null,
+    authorizePayload: null,
+  };
+  const paypal = mockPayPalCheckoutLookup(t, unpaid);
+  const merchize = mockSavedCheckoutCatalog(t, row.canonicalOrderSnapshot.lines[0]);
+  global.__paypalTxLedger__ = {
+    paypalIntent: {
+      findUnique: async () => unpaid,
+      updateMany: async () => assert.fail('A rejected availability check must not mutate the ledger'),
+    },
+  } as unknown as PrismaClient;
+  for (const scenario of ['unmapped', 'retired', 'changed', 'unverified'] as const) {
+    merchize.setScenario(scenario);
+    const response = await runRoute(unpaid, 'authorize');
+    assert.equal(response.status, scenario === 'unverified' ? 503 : 409);
+    assert.equal((await response.json()).code, scenario === 'unverified'
+      ? 'CHECKOUT_AVAILABILITY_UNVERIFIED' : 'CHECKOUT_ITEMS_UNAVAILABLE');
+  }
+  assert.equal(paypal.lookup.mock.callCount(), 0);
 });
 
 for (const stage of ['authorize', 'capture'] as const) {

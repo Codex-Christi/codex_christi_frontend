@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { OrderStatus } from '@paypal/paypal-server-sdk';
 import { NextRequest } from 'next/server';
 import { createRequestStoreForAPI } from 'next/dist/server/async-storage/request-store';
 import {
@@ -17,10 +18,21 @@ import {
   GET as resume,
   POST as acknowledge,
 } from '@/app/api/shop/checkout/[orderToken]/resume/route';
-import { checkoutAddressHash, checkoutGrantCookieName, createCheckoutGrant } from './checkoutProof';
+import { POST as createOrResumeIntent } from '@/app/api/paypal/tx-ledger/intent/route';
+import {
+  CHECKOUT_BROWSER_COOKIE,
+  checkoutAddressHash,
+  checkoutAttemptToken,
+  checkoutGrantCookieName,
+  createCheckoutGrant,
+  emailProofCookieName,
+  sealCheckoutValue,
+} from './checkoutProof';
 import { toOriginalCheckout, type OriginalCheckoutRow } from './originalCheckoutServer';
 import { CheckoutRequestError } from './serverRequest';
-import { requireSavedCheckoutReview } from './checkoutReview';
+import { checkoutInputFingerprint, requireSavedCheckoutReview } from './checkoutReview';
+import { canonicalReviewItemsHash } from './checkoutReviewLines';
+import { mockPayPalCheckoutLookup, mockSavedCheckoutCatalog } from './paypalCheckoutRecoveryTestSupport';
 
 function originalCheckoutRow(): OriginalCheckoutRow {
   const snapshot = finalizeCanonicalOrderSnapshot({
@@ -277,8 +289,10 @@ function inRequest(
   orderToken = 'original-order',
   body?: unknown,
   origin = 'http://localhost:3001',
+  handler?: (request: Request) => Promise<Response>,
 ) {
-  const req = new NextRequest(`http://localhost:3001/next-api/shop/checkout/${orderToken}/resume`, {
+  const path = handler ? 'paypal/tx-ledger/intent' : `shop/checkout/${orderToken}/resume`;
+  const req = new NextRequest(`http://localhost:3001/next-api/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       cookie,
@@ -298,7 +312,7 @@ function inRequest(
   );
   return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
     workUnitAsyncStorage.run(store, () =>
-      (body === undefined ? resume : acknowledge)(req, {
+      handler ? handler(req) : (body === undefined ? resume : acknowledge)(req, {
         params: Promise.resolve({ orderToken }),
       }),
     ),
@@ -361,7 +375,7 @@ test('resume requires payment ownership and never claims, creates, reprices or c
   assert.equal(network.mock.callCount(), 0);
 });
 
-test('renewed original-purchase review saves only matching evidence with payment access', async (t) => {
+test('renewed review requires payment access, unpaid PayPal state and current availability', async (t) => {
   const previousClient = global.__paypalTxLedger__;
   const previousSecret = process.env.SESSION_SECRET;
   const previousEnvironment = process.env.NODE_ENV;
@@ -374,8 +388,10 @@ test('renewed original-purchase review saves only matching evidence with payment
     if (previousEnvironment === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV');
     else Reflect.set(process.env, 'NODE_ENV', previousEnvironment);
   });
-  const network = t.mock.method(globalThis, 'fetch', async () => assert.fail('No provider call'));
   let row = originalCheckoutRow();
+  const provider = mockPayPalCheckoutLookup(t, row);
+  const originalSnapshot = parseCanonicalOrderSnapshotFromLedger(row).snapshot!;
+  const merchize = mockSavedCheckoutCatalog(t, originalSnapshot.lines[0]);
   const writes: Array<{ where: Record<string, unknown>; data: Record<string, unknown> }> = [];
   let savedCount = 1;
   global.__paypalTxLedger__ = {
@@ -405,6 +421,30 @@ test('renewed original-purchase review saves only matching evidence with payment
     403,
   );
   assert.equal(writes.length, 0);
+  assert.equal(provider.lookup.mock.callCount(), 0);
+  for (const [providerResult, expected] of [
+    [{ ...provider.order, status: OrderStatus.Approved }, 409],
+    [{ ...provider.order, status: OrderStatus.Voided }, 409],
+    [new Error('Internal provider details'), 503],
+  ] as const) {
+    provider.setResult(providerResult);
+    const blocked = await inRequest(cookie, row.orderToken, body);
+    assert.equal(blocked.status, expected);
+    const payload = await blocked.json();
+    assert.equal(payload.code, 'PAYPAL_CHECKOUT_NOT_RESUMABLE');
+    assert.doesNotMatch(JSON.stringify(payload), /Internal provider details|PAYPAL-ORIGINAL/);
+  }
+  assert.equal(writes.length, 0);
+  provider.setResult(provider.order);
+  assert.equal(merchize.fetch.mock.callCount(), 0, 'Progressed or uncertain payment must not recheck the catalog');
+  for (const scenario of ['retired', 'unmapped', 'changed'] as const) {
+    merchize.setScenario(scenario);
+    const blocked = await inRequest(cookie, row.orderToken, body);
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).code, 'CHECKOUT_ITEMS_UNAVAILABLE');
+  }
+  assert.equal(writes.length, 0);
+  merchize.setScenario('available');
   const result = await inRequest(cookie, row.orderToken, body);
   assert.equal(result.status, 200);
   assert.equal(result.headers.get('cache-control'), 'private, no-store');
@@ -443,6 +483,7 @@ test('renewed original-purchase review saves only matching evidence with payment
   assert.match(saved.review.requestFingerprint, /^[a-f0-9]{64}$/u);
   assert.ok(Number.isFinite(Date.parse(saved.review.acknowledgedAt)));
   assert.deepEqual(saved.review.quote, reviewed.quote);
+  assert.equal(saved.review.canonicalSnapshotHash, originalSnapshot.hash);
   requireSavedCheckoutReview(parseCanonicalOrderSnapshotFromLedger(row).snapshot, saved);
   row = { ...row, djangoOrderIntentVerifyPayload: null };
   assert.equal((await inRequest(cookie, row.orderToken, body)).status, 200);
@@ -454,9 +495,93 @@ test('renewed original-purchase review saves only matching evidence with payment
   const changed = await inRequest(cookie, row.orderToken, body);
   assert.equal(changed.status, 409);
   assert.equal((await changed.json()).code, 'CHECKOUT_REVIEW_CHANGED');
+  merchize.setScenario('unverified');
+  const writeCount = writes.length;
+  const uncertain = await inRequest(cookie, row.orderToken, body);
+  assert.equal(uncertain.status, 503);
+  assert.equal((await uncertain.json()).code, 'CHECKOUT_AVAILABILITY_UNVERIFIED');
+  merchize.setScenario('missing-sku');
+  const missingSku = await inRequest(cookie, row.orderToken, body);
+  assert.equal(missingSku.status, 503);
+  assert.equal((await missingSku.json()).code, 'CHECKOUT_AVAILABILITY_UNVERIFIED');
+  assert.equal(writes.length, writeCount);
   row = { ...row, capturePayload: { status: 'COMPLETED' } };
   const countBefore = writes.length;
   assert.equal((await inRequest(cookie, row.orderToken, body)).status, 409);
   assert.equal(writes.length, countBefore);
-  assert.equal(network.mock.callCount(), 0);
+  assert.equal(provider.lookup.mock.callCount(), 11);
+});
+
+test('an existing intent cannot return or recreate a PayPal order for an unavailable variant', async (t) => {
+  const previousClient = global.__paypalTxLedger__;
+  const previousSecret = process.env.SESSION_SECRET;
+  process.env.SESSION_SECRET = 'original-checkout-test-secret-of-at-least-32-bytes';
+  t.after(() => {
+    global.__paypalTxLedger__ = previousClient;
+    if (previousSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = previousSecret;
+  });
+  let row = originalCheckoutRow();
+  const original = toOriginalCheckout(row);
+  const snapshot = parseCanonicalOrderSnapshotFromLedger(row).snapshot!;
+  const selections = snapshot.lines.map(({ productId, variantId, quantity }) => ({
+    productId, variantId, quantity,
+  }));
+  const attemptId = '01234567-89ab-4def-8abc-0123456789ab';
+  const proof = {
+    browserId: 'fixture-browser',
+    email: row.customerEmail!,
+    intentUuid: row.djangoOrderIntentUuid!,
+    orderId: row.djangoOrderIntentOrderId!,
+    addressHash: checkoutAddressHash(row.shippingSnapshot),
+    ownerId: null,
+    verified: true,
+  };
+  const cookie = [
+    `${CHECKOUT_BROWSER_COOKIE}=${sealCheckoutValue(proof.browserId, 'browser', 60)}`,
+    `${emailProofCookieName(proof.intentUuid)}=${sealCheckoutValue(proof, 'email-proof', 60)}`,
+  ].join('; ');
+  const requestFingerprint = checkoutInputFingerprint({
+    selections, ...original.customer, quote: original.quote, address: row.shippingSnapshot,
+  });
+  const review = { acknowledged: true, quote: original.quote, itemsHash: canonicalReviewItemsHash(snapshot) };
+  row = {
+    ...row,
+    orderToken: checkoutAttemptToken(attemptId, proof),
+    djangoOrderIntentPayload: { proof, requestFingerprint, paymentSource: 'paypal' },
+    djangoOrderIntentVerifyPayload: {
+      verified: true,
+      review: {
+        ...review,
+        version: 'checkout-review-v2',
+        acknowledgedAt: '2026-11-21T00:00:00.000Z',
+        canonicalSnapshotHash: snapshot.hash,
+        requestFingerprint,
+      },
+    },
+  };
+  const paypal = mockPayPalCheckoutLookup(t, row);
+  const merchize = mockSavedCheckoutCatalog(t, snapshot.lines[0]);
+  merchize.setScenario('unmapped');
+  global.__paypalTxLedger__ = {
+    paypalIntent: {
+      findUnique: async ({ where }: { where: { orderToken: string } }) => {
+        assert.equal(where.orderToken, row.orderToken);
+        return row;
+      },
+      updateMany: async () => assert.fail('Rejected intent must not claim or modify a saved order'),
+      create: async () => assert.fail('Rejected intent must not create a ledger row'),
+    },
+  } as unknown as PrismaClient;
+  const body = {
+    selections, customer: original.customer, delivery_address: row.shippingSnapshot,
+    djangoOrderIntentUuid: proof.intentUuid, attemptId, review, paymentSource: 'paypal',
+  };
+  for (const hasProviderOrder of [true, false]) {
+    if (!hasProviderOrder) row = { ...row, paypalOrderId: null, status: 'error' };
+    const response = await inRequest(cookie, row.orderToken, body, undefined, createOrResumeIntent);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'CHECKOUT_ITEMS_UNAVAILABLE');
+  }
+  assert.equal(paypal.lookup.mock.callCount(), 1);
 });

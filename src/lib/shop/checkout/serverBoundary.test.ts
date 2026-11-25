@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import type { PrismaClient as FulfillmentPrismaClient } from '@/lib/prisma/shop/merchizeFulfillmentOps/generated/merchizeFulfillmentOps/client';
 import { NextRequest } from 'next/server';
 import { createRequestStoreForAPI } from 'next/dist/server/async-storage/request-store';
 import {
@@ -9,6 +8,7 @@ import {
 } from 'next/dist/server/app-render/work-async-storage.external';
 import { workUnitAsyncStorage } from 'next/dist/server/app-render/work-unit-async-storage.external';
 import type { PrismaClient } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
+import type { PrismaClient as FulfillmentPrismaClient } from '@/lib/prisma/shop/merchizeFulfillmentOps/generated/merchizeFulfillmentOps/client';
 import { POST as intent } from '@/app/api/paypal/tx-ledger/intent/route';
 import { POST as claim } from '@/app/api/shop/checkout/claim/route';
 import { GET as status } from '@/app/api/paypal/tx-ledger/payments/[orderToken]/status/route';
@@ -29,6 +29,7 @@ import { checkoutInputFingerprint } from './checkoutReview';
 import { finalizeCanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/canonicalize';
 import { canonicalReviewItemsHash, CHECKOUT_REVIEW_VERSION } from './checkoutReviewLines';
 import { buildAuthSessionCookies } from '@/lib/session/session-cookies';
+import { mockPayPalCheckoutLookup, mockSavedCheckoutCatalog } from './paypalCheckoutRecoveryTestSupport';
 
 const address = {
   shipping_address_line_1: '12 Main Road',
@@ -131,6 +132,8 @@ function savedReviewedCheckout(proof: CheckoutEmailProof) {
     userId: null,
     customerEmail: body.customer.email,
     paypalOrderId: 'PAYPAL-EXISTING',
+    status: 'intent_created',
+    retryCount: 0,
     canonicalOrderSnapshot: snapshot,
     canonicalOrderSnapshotVersion: snapshot.version,
     canonicalOrderSnapshotHash: snapshot.hash,
@@ -315,14 +318,18 @@ test('a same-price item mismatch blocks both provider-order reuse and unfinished
   }
 });
 
-test('v2 retries require the saved item review and reuse the exact existing order without side effects', async (t) => {
+test('v2 retries require the saved review and current availability, then reuse the exact order', async (t) => {
   const { proof, proofCookies } = setup(t);
   const row = savedReviewedCheckout(proof);
   const effects = forbidCheckoutEffects(t, row);
+  const provider = mockPayPalCheckoutLookup(t, row);
+  const catalog = mockSavedCheckoutCatalog(t, row.canonicalOrderSnapshot.lines[0]);
   const missing = request(body, proofCookies);
   const blocked = await inRequest(missing, () => intent(missing));
   assert.equal(blocked.status, 409);
   assert.equal((await blocked.json()).code, 'CHECKOUT_REVIEW_REQUIRED');
+  assert.equal(provider.lookup.mock.callCount(), 0);
+  assert.equal(catalog.fetch.mock.callCount(), 0);
   const req = request(
     {
       ...body,
@@ -333,8 +340,21 @@ test('v2 retries require the saved item review and reuse the exact existing orde
   const response = await inRequest(req, () => intent(req));
   assert.equal(response.status, 200);
   assert.equal((await response.json()).data.paypalOrderId, row.paypalOrderId);
+  assert.equal(provider.lookup.mock.callCount(), 1);
+  provider.setResult(new Error('PayPal unavailable'));
+  const uncertain = request(
+    {
+      ...body,
+      review: { ...body.review, itemsHash: row.djangoOrderIntentVerifyPayload.review.itemsHash },
+    },
+    proofCookies,
+  );
+  const retry = await inRequest(uncertain, () => intent(uncertain));
+  assert.equal(retry.status, 503);
+  assert.equal((await retry.json()).code, 'PAYPAL_CHECKOUT_NOT_RESUMABLE');
   assert.equal(effects.writes(), 0);
   assert.equal(effects.network.mock.callCount(), 0);
+  assert.deepEqual(catalog.reads, ['product', 'variants', 'preset', 'catalog']);
 });
 
 test('canonical purchases without saved acknowledgement cannot bypass review on an intent retry', async (t) => {
@@ -352,6 +372,7 @@ test('canonical purchases without saved acknowledgement cannot bypass review on 
 test('a complete v1 acknowledgement preserves its bound purchase without a new item hash', async (t) => {
   const { proof, proofCookies } = setup(t);
   const row = savedReviewedCheckout(proof);
+  mockPayPalCheckoutLookup(t, row);
   const { itemsHash, canonicalSnapshotHash, ...review } = row.djangoOrderIntentVerifyPayload.review;
   assert.ok(itemsHash && canonicalSnapshotHash);
   const effects = forbidCheckoutEffects(t, {
@@ -361,21 +382,25 @@ test('a complete v1 acknowledgement preserves its bound purchase without a new i
       review: { ...review, version: 'checkout-review-v1' },
     },
   });
+  const catalog = mockSavedCheckoutCatalog(t, row.canonicalOrderSnapshot.lines[0]);
   const req = request(body, proofCookies);
   const response = await inRequest(req, () => intent(req));
   assert.equal(response.status, 200);
   assert.equal((await response.json()).data.paypalOrderId, row.paypalOrderId);
   assert.equal(effects.writes(), 0);
   assert.equal(effects.network.mock.callCount(), 0);
+  assert.equal(catalog.fetch.mock.callCount(), 4);
 });
 
-test('a lost intent response reuses its immutable provider order and rejects changed selections', async (t) => {
+test('a legacy attempt without saved supplier identities cannot resume or change its selections', async (t) => {
   const { proof, proofCookies } = setup(t);
   const row = {
     orderToken: checkoutAttemptToken(body.attemptId, proof),
     userId: null,
     customerEmail: body.customer.email,
     paypalOrderId: 'PAYPAL-EXISTING',
+    status: 'intent_created',
+    retryCount: 0,
     canonicalOrderSnapshot: null,
     canonicalOrderSnapshotVersion: null,
     canonicalOrderSnapshotHash: null,
@@ -389,6 +414,7 @@ test('a lost intent response reuses its immutable provider order and rejects cha
       }),
     },
   };
+  const provider = mockPayPalCheckoutLookup(t, row);
   global.__paypalTxLedger__ = {
     paypalIntent: { findUnique: async () => row },
   } as unknown as PrismaClient;
@@ -397,12 +423,9 @@ test('a lost intent response reuses its immutable provider order and rejects cha
   });
   const req = request(body, proofCookies);
   const response = await inRequest(req, () => intent(req));
-  assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).data, {
-    orderToken: row.orderToken,
-    paypalOrderId: 'PAYPAL-EXISTING',
-  });
-  assert.match(response.headers.get('set-cookie') ?? '', /HttpOnly/u);
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'CHECKOUT_REVIEW_REQUIRED');
+  assert.equal(response.headers.get('set-cookie'), null);
   const changed = request(
     { ...body, selections: [{ ...body.selections[0], quantity: 3 }] },
     proofCookies,
@@ -411,6 +434,7 @@ test('a lost intent response reuses its immutable provider order and rejects cha
   assert.equal(rejected.status, 409);
   assert.equal((await rejected.json()).code, 'CHECKOUT_ATTEMPT_CHANGED');
   assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(provider.lookup.mock.callCount(), 1);
 });
 
 test('the Django proxy issues HttpOnly evidence only from a verified successful upstream response', async (t) => {
@@ -455,28 +479,16 @@ test('an account email proof cannot authorize a payment after logout or another 
 
 test('a guest email proof is bound to the signed-in owner when an existing payment attempt is resumed', async (t) => {
   const { proof, proofCookies } = setup(t);
-  const row = {
-    orderToken: checkoutAttemptToken(body.attemptId, proof),
-    userId: 'alice',
-    customerEmail: body.customer.email,
-    paypalOrderId: 'PAYPAL-EXISTING',
-    canonicalOrderSnapshot: null,
-    canonicalOrderSnapshotVersion: null,
-    canonicalOrderSnapshotHash: null,
-    djangoOrderIntentPayload: {
-      requestFingerprint: checkoutInputFingerprint({
-        selections: body.selections,
-        email: body.customer.email,
-        name: body.customer.name,
-        address,
-        quote,
-      }),
-    },
-  };
+  const row = { ...savedReviewedCheckout(proof), userId: 'alice' };
+  mockPayPalCheckoutLookup(t, row);
+  mockSavedCheckoutCatalog(t, row.canonicalOrderSnapshot.lines[0]);
   global.__paypalTxLedger__ = {
     paypalIntent: { findUnique: async () => row },
   } as unknown as PrismaClient;
-  const req = request(body, `${await accountCookie('alice')}; ${proofCookies}`);
+  const req = request({
+    ...body,
+    review: { ...body.review, itemsHash: row.djangoOrderIntentVerifyPayload.review.itemsHash },
+  }, `${await accountCookie('alice')}; ${proofCookies}`);
   const response = await inRequest(req, () => intent(req));
   assert.equal(response.status, 200);
   const bound = openCheckoutValue<CheckoutEmailProof>(

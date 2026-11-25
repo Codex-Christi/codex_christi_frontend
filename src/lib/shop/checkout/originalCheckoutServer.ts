@@ -21,6 +21,10 @@ import { requireCheckoutAccess } from './serverAccess';
 import { checkoutEmail, checkoutString, CheckoutRequestError, record } from './serverRequest';
 import { CHECKOUT_REVIEW_VERSION, canonicalReviewItemsHash } from './checkoutReviewLines';
 import { checkoutInputFingerprint } from './checkoutReview';
+import {
+  isUnprogressedCheckoutPayment,
+  requireResumablePayPalCheckout,
+} from './paypalCheckoutRecoveryServer';
 
 const originalCheckoutSelect = {
   orderToken: true,
@@ -73,34 +77,6 @@ export type OriginalCheckoutRow = Prisma.PaypalIntentGetPayload<{
   select: typeof originalCheckoutSelect;
 }>;
 
-const progressedFields = [
-  'paypalAuthorizationId',
-  'authorizePayload',
-  'capturePayload',
-  'lastErrorCode',
-  'lastErrorMessage',
-  'receiptLink',
-  'receiptFile',
-  'djangoPaymentSaveCustomId',
-  'djangoPaymentSaveResponsePayload',
-  'merchizeFulfillmentRequestPayload',
-  'merchizeFulfillmentResponsePayload',
-  'merchizeFulfillmentProcessingId',
-  'merchizeProviderOrderId',
-  'merchizeProviderOrderCode',
-  'fulfillmentAddressOverride',
-  'fulfillmentAddressOverrideReason',
-  'fulfillmentAddressOverriddenBy',
-  'fulfillmentAddressOverriddenAt',
-  'processingTriggerSource',
-  'processingTriggerDetail',
-  'processingTriggeredAt',
-  'processingCompletedAt',
-  'postProcessingLockId',
-  'postProcessingLockedAt',
-  'postProcessingLockExpiresAt',
-] as const;
-
 function reviewRequired(): never {
   throw new CheckoutRequestError(
     'This checkout needs a payment status check before it can continue.',
@@ -135,16 +111,10 @@ function imageUrl(value: string) {
   }
 }
 
-/** No catalog fallback: resuming payment uses only the already-created order's sealed truth. */
+/** Display the saved order without repricing it or checking live availability. */
 export function toOriginalCheckout(row: OriginalCheckoutRow): OriginalCheckout {
   try {
-    if (
-      row.status !== PAYPAL_LEDGER_STATUS.INTENT_CREATED ||
-      row.retryCount !== 0 ||
-      progressedFields.some((field) => row[field] != null) ||
-      (row.lastEventType && row.lastEventType !== 'CHECKOUT.ORDER.CREATED')
-    )
-      reviewRequired();
+    if (!isUnprogressedCheckoutPayment(row)) reviewRequired();
     const parsed = parseCanonicalOrderSnapshotFromLedger(row);
     if (!parsed.snapshot) reviewRequired();
     const snapshot = parsed.snapshot;
@@ -268,6 +238,7 @@ export async function acknowledgeOriginalCheckout(
       'CHECKOUT_REVIEW_CHANGED',
     );
   const snapshot = parseCanonicalOrderSnapshotFromLedger(row).snapshot!;
+  await requireResumablePayPalCheckout(row, snapshot, request.signal);
   const session = await getServerSessionState();
   const saved = record(row.djangoOrderIntentVerifyPayload) ?? {};
   const review = {

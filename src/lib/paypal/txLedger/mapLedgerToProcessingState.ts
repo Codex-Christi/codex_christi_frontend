@@ -1,5 +1,8 @@
 import type { CustomerOrderStatus } from '@/lib/shop/checkout/customerOrderStatus';
 
+export type PayPalCheckoutRecoveryState =
+  'resumable' | 'progressed' | 'closed_unpaid' | 'uncertain';
+
 export type PayPalTxPaymentStatusResponse = Pick<CustomerOrderStatus, 'orderToken' | 'status'> &
   Partial<Omit<CustomerOrderStatus, 'orderToken' | 'status'>>;
 

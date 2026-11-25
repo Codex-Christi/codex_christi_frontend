@@ -6,6 +6,7 @@ import {
 } from '@/lib/shop/checkout/serverRequest';
 import { requireCheckoutAccess } from '@/lib/shop/checkout/serverAccess';
 import { requireSavedCheckoutReview } from '@/lib/shop/checkout/checkoutReview';
+import { requireSavedCheckoutAvailability } from '@/lib/shop/checkout/savedCheckoutAvailability';
 import { parseCanonicalOrderSnapshotFromLedger } from '@/lib/paypal/orderSnapshot/canonicalize';
 // POST /api/paypal/authorize
 import { randomUUID } from 'crypto';
@@ -252,10 +253,9 @@ export async function POST(req: Request) {
       });
     }
 
-    requireSavedCheckoutReview(
-      parseCanonicalOrderSnapshotFromLedger(intent).snapshot,
-      intent.djangoOrderIntentVerifyPayload,
-    );
+    const { snapshot } = parseCanonicalOrderSnapshotFromLedger(intent);
+    requireSavedCheckoutReview(snapshot, intent.djangoOrderIntentVerifyPayload);
+    await requireSavedCheckoutAvailability(snapshot, req.signal);
     const orders = new OrdersController(getPayPalClient());
     const { result } = await orders.authorizeOrder({
       id: orderID,
