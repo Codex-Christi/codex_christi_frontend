@@ -261,9 +261,21 @@ const ProductDetails = async ({ params }: PageProps) => {
     fallbackImageUrl: getPublishedShopProductPreview(productID)?.imagePath,
   });
   const firstImageUrl = resolveProductImageUrl(initialImageUrls[0]);
-  const clientProductMetaData = {
-    ...productMetaData,
+  // Keep supplier-only fields out of the client payload.
+  const clientProductMetaData: BasicProductInterface['data'] = {
+    _id: productMetaData._id,
+    title,
     description: '',
+    image: productMetaData.image,
+    retail_price: productMetaData.retail_price,
+    slug: productMetaData.slug,
+    no_need_artworks: productMetaData.no_need_artworks,
+    is_active: productMetaData.is_active,
+    is_deleted: productMetaData.is_deleted,
+    is_private: productMetaData.is_private,
+    is_taken_down: productMetaData.is_taken_down,
+    approval_status: productMetaData.approval_status,
+    status: productMetaData.status,
   };
   const trimmedDescription = extractProductMetaDescriptionFromHtml(description, title);
 
