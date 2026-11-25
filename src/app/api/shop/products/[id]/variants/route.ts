@@ -1,10 +1,12 @@
 // app/api/shop/products/[id]/variants/route.ts
 import { verifyProductForDestination } from '@/lib/merchizeStorefront/productDestinationVerification';
+import { createSharedBrowseVariantCheck } from '@/lib/merchizeStorefront/sharedBrowseVariantCheck';
 import { normalizeCountryToIso3 } from '@/lib/utils/shop/checkout/normalizeCountryToIso3';
 import { merchizeErrorStatus } from '@/lib/merchizeStorefront/providerErrors';
 import { NextResponse } from 'next/server';
 
 type Params = Promise<{ id: string }>;
+const verifyBrowseProductForDestination = createSharedBrowseVariantCheck(verifyProductForDestination);
 
 export async function GET(req: Request, ctx: { params: Params }) {
   const { id } = await ctx.params; // ✅ await params
@@ -18,7 +20,7 @@ export async function GET(req: Request, ctx: { params: Params }) {
 
   try {
     req.signal.throwIfAborted();
-    const result = await verifyProductForDestination(id, country, { signal: req.signal });
+    const result = await verifyBrowseProductForDestination(id, country, { signal: req.signal });
     req.signal.throwIfAborted();
     const verificationIncomplete = result.check.unverifiedCount > 0;
 
