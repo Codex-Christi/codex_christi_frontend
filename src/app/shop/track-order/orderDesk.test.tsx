@@ -513,3 +513,54 @@ test('cleared access, a new owner and denied paging all start the next access at
     assert.equal(hasTitle('Paged fixture 1'),true);
   `);
 });
+
+test('the initial guest lookup does not move focus into the email field', async () => {
+  await checkOrderDesk(`
+    const outside=document.createElement('button');
+    outside.textContent='Existing page control';document.body.append(outside);outside.focus();
+    assert.ok(document.activeElement===outside);
+    await mount();
+    assert.ok(document.querySelector('#tracking-email'));
+    assert.ok(document.activeElement===outside,'Opening tracking must not steal initial focus');
+    assert.notEqual(document.activeElement,document.querySelector('#tracking-email'));
+  `);
+});
+
+test('keyboard clearing email or account access returns focus after successful or failed deletion', async () => {
+  for (const access of ['email', 'account'] as const) {
+    for (const failed of [false, true]) {
+      await checkOrderDesk(`
+        const access=${JSON.stringify(access)};
+        const failed=${failed};
+        const pending=deferred();
+        request=async call=>call.method==='DELETE'?pending.promise:response(list([order()],access));
+        if(access==='account')await setAccount('owner-a');
+        await mount();
+        const label=access==='account'?'Find a guest order':'Verify another email';
+        const control=buttonNamed(label);assert.ok(control,'Missing '+label);
+        await act(async()=>{
+          control.focus();assert.ok(document.activeElement===control);
+          control.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));
+          // JSDOM does not synthesize a native button click from Enter; detail 0 represents keyboard activation.
+          control.dispatchEvent(new window.MouseEvent('click',{bubbles:true,cancelable:true,detail:0}));
+          control.dispatchEvent(new window.KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true}));
+          await settle();
+        });
+        const email=document.querySelector('#tracking-email');assert.ok(email);
+        assert.notEqual(document.activeElement,email,'Wait for the access-clearing request before focusing its disabled field');
+        assert.doesNotMatch(document.body.textContent,/Private fixture tee/);
+        await act(async()=>{
+          pending.resolve(failed
+            ?response({ok:false,message:'Order access could not be cleared. Please try again.'},503)
+            :response({ok:true}));
+          await settle();
+        });
+        assert.equal(email.matches(':disabled'),false,'The email field is enabled after the request settles');
+        assert.ok(document.activeElement===email,label+' returns focus after '+(failed?'failed':'successful')+' DELETE');
+        assert.equal(email.value,'');assert.equal(document.querySelector('#tracking-reference').value,'');
+        assert.equal(calls.filter(call=>call.method==='DELETE').length,1);
+        if(failed)assert.match(document.querySelector('[role="alert"]').textContent,/could not be cleared/);
+      `);
+    }
+  }
+});

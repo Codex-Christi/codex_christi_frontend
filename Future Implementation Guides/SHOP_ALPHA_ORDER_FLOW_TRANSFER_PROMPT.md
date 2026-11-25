@@ -37,6 +37,13 @@ The bulk blur fix preserves the standard declaration in Next's compiled CSS, wit
 Earlier checks covered 44 tracking/12 bulk rendered states and targeted lint/type/format checks.
 In-app browser checks confirmed the real shared shell and saved account/guest UI. Keep the
 current navigation and shared components; flag only genuine meaning/factual errors.
+The footer tracking destination now uses the existing shop link, and access reset restores keyboard
+focus to the email field. An existing receipt passed a bounded read-only storage check (HTTP 200,
+valid PDF); a cookie-free local request was refused with 403. The in-app download controls stalled,
+so complete browser download remains unverified. Native screen-reader checks stay pending by the
+user's choice; native zoom and physical-device checks are also unverified. Keep these limits distinct
+from the passing offline, keyboard and reflow checks in the page plan. No email, order or migration
+was performed, and P0.6 was not started by this follow-up.
 Reuse existing confirmation/history and verification. Keep
 saved-access/replacement/logout hardening narrow. The extra emailed shortcut and separate opening
 page are deferred from the MVP critical path; keep their prior code and approved rules recorded,

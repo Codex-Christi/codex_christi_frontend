@@ -159,6 +159,41 @@ limit while heading, filter and pagination coordinates stayed unchanged. The acc
 page now computes and paints 18px blur. Live-email and deployed acceptance remain pending.
 No emails, orders, provider changes or migrations are part of these checks.
 
+### Footer, receipt and accessibility follow-up — 2026-11-25
+
+- The footer's tracking destination now uses the existing shop link component: `/shop/track-order`
+  on localhost and `/track-order` on the shop host. Keyboard navigation from the bulk page reached
+  the local tracking page. Other chats' footer label/About edits remain separate.
+- Clearing order access now moves focus to the newly enabled email field after the request ends,
+  including when clearing fails. Initial page loading does not move focus to that field. Two
+  offline tests cover both access-change buttons and preserve the previous focus on initial load.
+- An existing signed-in purchase displayed its saved details and receipt action. The in-app
+  download controls stalled, so browser download completion is not claimed. A bounded read-only
+  check selected only that purchase's saved receipt fields, used the existing validator/signer,
+  and retrieved a valid 4,648-byte PDF with HTTP 200. No receipt was generated or changed; no
+  signed URL, storage key or customer details were recorded, and no PDF was saved to disk.
+- A fresh HTTP request without login cookies received 403 from the same local receipt route,
+  with private/no-store caching and no redirect. This is real receipt-access/storage evidence,
+  separate from offline fixtures; it does not prove guest email delivery or deployed acceptance.
+- Live keyboard checks covered access reset, email-to-order-number Tab order, the missing-reference
+  control, bulk disclosure Enter, pause/resume Space, and the footer link. Disclosure focus stayed
+  on its button. Live reflow at 640×400 and 320×640 had no horizontal overflow, unnamed main-page
+  buttons/links, or missing scroll area. These checks do not establish native zoom or speech.
+- Native Codex access was blocked and Brave access was denied by the computer-use tool. The user
+  chose to keep native screen-reader checks pending. Actual VoiceOver speech, native 200% zoom,
+  physical-device checks and full browser receipt download remain unverified. Do not mark them
+  passed from the accessibility tree or responsive screenshots. An enlarged-text fixture could not
+  be opened because the browser URL policy blocks local files; it was removed without bypassing
+  that restriction. No enlarged-text result is claimed.
+
+All 56 focused offline tests passed, including the 15 tracking UI tests and both new focus
+regressions. TypeScript and targeted ESLint passed. The edited footer blocks introduce no formatting
+differences; three pre-existing SVG wrapping differences were left unchanged.
+
+The local changes do not send email, create orders, change provider state or run migrations.
+P0.2 deployed E2E, live P0.4 and full P0.5 acceptance remain pending. P0.6 was not started in this
+follow-up; only the first three authorized tasks were handled.
+
 Source observations include other chats' current working changes. They are findings, not a claim
 that those changes are committed, deployed, or owned by this chat.
 
@@ -541,9 +576,10 @@ Evidence is saved with the prototypes in this chat's visualization directory: `q
 `qa/check-prototypes.mjs`, `qa/copy-review.txt`, and the desktop/mobile screenshots. The two fragments
 contain no fetch, XHR, or WebSocket operations and load no real customer records.
 
-The selected pages and scoped tracking reader are implemented locally. Remaining acceptance work
-is live email verification, a protected receipt check and deployed/browser accessibility checks
-under later authorization; no order creation or migration is authorized. Broad all-pages search,
+The selected pages and scoped tracking reader are implemented locally. Saved receipt retrieval and
+unauthenticated denial are checked as recorded in section 2. Remaining acceptance work is live email
+verification, full browser receipt download and native/deployed accessibility checks under later
+authorization; no order creation or migration is authorized. Broad all-pages search,
 custom bulk enquiries and the optional long-lived shortcut remain outside this implementation.
 Existing live release gates remain pending. The old prototype tests above are historical design
 evidence; section 2 owns the actual application verification record.

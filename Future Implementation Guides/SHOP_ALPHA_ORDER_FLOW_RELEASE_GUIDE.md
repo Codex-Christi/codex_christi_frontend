@@ -923,6 +923,13 @@ mobile and oversized panels remain in normal flow. Tracking-only ancestor overfl
 that behavior. Bulk blur now survives Next's CSS processing; colors and fallback are unchanged.
 The latest 54 focused offline tests include paging/access cases and the compiled-blur regression.
 These local refinements do not complete P0.2 deployed E2E, live P0.4 or full P0.5 acceptance.
+The footer/receipt/accessibility follow-up fixes only the tracking destination and focus after
+clearing access. An existing receipt passed a bounded read-only storage GET (HTTP 200, valid PDF);
+a cookie-free request to the local protected route received 403 with private/no-store caching.
+The in-app download controls stalled, so browser download completion remains unverified. Keyboard
+and narrow/short-window reflow checks passed. Native screen-reader checks remain pending by user
+choice after native app/browser access was denied; native zoom and physical-device checks are also
+unverified. No email, new order, provider mutation or migration was performed. P0.6 was not started.
 Reuse existing confirmation, account history, ownership, and email-code verification. Keep saved
 access state, replacement checks, and logout cleanup as narrow hardening work; review any required
 database change separately. The extra long-lived emailed shortcut and a separate shortcut-opening

@@ -39,6 +39,8 @@ function OrderDeskContent({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<OrderFilter>('all');
   const codeInput = useRef<HTMLInputElement>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
+  const focusAfterClear = useRef(false);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
   const accessPanel = useRef<HTMLElement>(null);
   const orderList = useRef<HTMLDivElement>(null);
@@ -48,8 +50,13 @@ function OrderDeskContent({
   const shown = filterOrders(orders, query, filter);
 
   useEffect(() => {
-    if (desk.phase === 'code' && !desk.busy) codeInput.current?.focus();
-  }, [desk.phase, desk.busy]);
+    if (desk.busy) return;
+    if (desk.phase === 'code') codeInput.current?.focus();
+    else if (focusAfterClear.current && !verified) {
+      emailInput.current?.focus();
+      focusAfterClear.current = false;
+    }
+  }, [desk.phase, desk.busy, verified]);
   useEffect(() => {
     if (verified && !desk.detail && !desk.busy) resultsHeading.current?.focus();
   }, [verified, desk.detail, desk.busy]);
@@ -87,6 +94,7 @@ function OrderDeskContent({
   }
 
   function clearAccess() {
+    focusAfterClear.current = true;
     setEmail('');
     setReference('');
     setCode('');
@@ -205,6 +213,7 @@ function OrderDeskContent({
                         Email used at checkout
                         <input
                           id='tracking-email'
+                          ref={emailInput}
                           name='email'
                           type='email'
                           autoComplete='email'
