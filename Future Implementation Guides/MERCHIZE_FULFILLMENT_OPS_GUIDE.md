@@ -1484,6 +1484,23 @@ The urgent email tests use mock mail, database clients, and provider responses. 
 accepted handoff, a confirmed address issue, a race with the scheduled sender, a deferred retry,
 and an unknown response that must not be resent.
 
+##### Saved package progress in Paid Order Recovery
+
+**Package progress comparison, November 25, 2026:** The screenshot package matched one
+development ledger row and one package name in both saved external responses. In Pacific time,
+import, supplier cost payment, and production began on November 24. The pending shipment
+and delivery estimates matched November 30 and December 17. The package steps contained
+`expected_days: 4` and `expected_days: 13`, respectively. The tracking response included carrier
+and label information but did not confirm transit.
+
+Paid Order Recovery now shows these saved package milestones and forecasts separately from
+actual dates. Package tracking is attached only for a unique name match within the scoped
+order. Hold and cancellation hide estimates, and a passed date is marked as a past estimate.
+No buyer view gets the supplier cost or business-day estimates from this panel. The saved
+supplier country was blank and the screenshot's elapsed business-day counter and detailed
+carrier scans were not established. A redacted seller response is only needed to assess those
+additional admin fields, not to display the verified timeline.
+
 ##### Read-only follow-up: release not confirmed
 
 The development ledgers matched the $40 sandbox capture, accepted Django handoff, and one

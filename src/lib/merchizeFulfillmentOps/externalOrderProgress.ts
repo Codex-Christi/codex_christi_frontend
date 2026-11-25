@@ -8,12 +8,20 @@ export type ExternalOrderProgressReference = {
 
 const customerMilestones = ['delivered', 'shipment_started', 'in_production'] as const;
 
+export function providerTimestamp(value: unknown) {
+  return typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) &&
+    Number.isFinite(Date.parse(value))
+    ? new Date(value).toISOString()
+    : null;
+}
+
 export function knownMerchizeOrderCode(reference: ExternalOrderProgressReference) {
   const code = reference.merchizeOrderCode;
   return code && code !== reference.merchizeExternalOrderNumber ? code : null;
 }
 
-export function readExternalOrderProgress(
+export function matchExternalOrderProgress(
   payload: unknown,
   reference: ExternalOrderProgressReference,
 ) {
@@ -28,8 +36,15 @@ export function readExternalOrderProgress(
         (!reference.merchizeIdentifier || row.identifier === reference.merchizeIdentifier) &&
         (!code || row.code === code),
     );
-  const progress = matches[0]?.order_progress;
-  if (matches.length !== 1 || !Array.isArray(progress) || !progress.length) return null;
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function readExternalOrderProgress(
+  payload: unknown,
+  reference: ExternalOrderProgressReference,
+) {
+  const progress = matchExternalOrderProgress(payload, reference)?.order_progress;
+  if (!Array.isArray(progress) || !progress.length) return null;
 
   const events = progress.map(object);
   if (events.some((event) => typeof event?.event !== 'string' || typeof event.status !== 'string'))
@@ -50,4 +65,10 @@ export function readExternalOrderProgress(
     completedAt,
     status: pending ? `${pending.event}:${pending.status}`.slice(0, 100) : 'done',
   };
+}
+
+export function uniqueProgressEvent(events: unknown, name: string) {
+  if (!Array.isArray(events)) return null;
+  const matching = events.map(object).filter((event) => event?.event === name);
+  return matching.length === 1 ? matching[0] : null;
 }

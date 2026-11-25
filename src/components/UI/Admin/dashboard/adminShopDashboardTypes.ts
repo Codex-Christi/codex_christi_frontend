@@ -131,6 +131,7 @@ export type MerchizeReadinessBlockerSummary = {
 };
 
 export type MerchizeFulfillmentOpsAdminSummary = {
+  providerTimeline?: import('@/lib/merchizeFulfillmentOps/adminProviderTimeline').AdminProviderTimeline;
   syncStatus: string;
   productionGateStatus: string | null;
   readinessStatus: string | null;

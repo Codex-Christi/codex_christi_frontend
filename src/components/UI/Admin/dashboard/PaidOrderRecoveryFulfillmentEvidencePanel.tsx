@@ -32,6 +32,7 @@ import { cn } from '@/lib/utils';
 import { getMerchizeReleaseReview } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import { getAdminGlassPanelClassName } from './AdminGlassPanel';
 import type { MerchizeFulfillmentOpsAdminSummary } from './adminShopDashboardTypes';
+import PaidOrderProviderTimeline from './PaidOrderProviderTimeline';
 
 type EvidenceTone = 'good' | 'pending' | 'blocked' | 'neutral';
 
@@ -670,6 +671,8 @@ export default function PaidOrderRecoveryFulfillmentEvidencePanel({
               />
             ))}
           </div>
+
+          {summary.providerTimeline && <PaidOrderProviderTimeline timeline={summary.providerTimeline} />}
 
           <div className='border-t border-white/10'>
             <div className='px-4 py-2.5 sm:px-5'>

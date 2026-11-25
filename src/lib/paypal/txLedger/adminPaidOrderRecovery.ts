@@ -31,6 +31,7 @@ import {
 } from '@/lib/merchizeFulfillmentOps/status';
 import { isMerchizeLookupPendingProviderProcessingError } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { safeLogErrorMessage } from '@/lib/merchizeFulfillmentOps/redaction';
+import { projectAdminProviderTimeline } from '@/lib/merchizeFulfillmentOps/adminProviderTimeline';
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import { getMerchizeFulfillmentRetryEligibility } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import { resolvePaidOrderRecoveryIssue } from '@/lib/paypal/txLedger/recoveryIssuePrecedence';
@@ -599,6 +600,8 @@ function mapMerchizeFulfillmentOpsSummary(row: {
   syncStatus: string;
   productionGateStatus: string | null;
   merchizeExternalOrderNumber: string;
+  merchizeIdentifier: string | null;
+  merchizeOrderCode: string | null;
   merchizeOrderId: string | null;
   merchizeStatus: string | null;
   addressReviewStatus: string | null;
@@ -627,7 +630,14 @@ function mapMerchizeFulfillmentOpsSummary(row: {
   lastSyncErrorCode: string | null;
   lastSyncErrorMessage: string | null;
   merchizeProductionReadinessPayload: unknown;
-}): MerchizeFulfillmentOpsAdminSummary {
+  merchizeSendToFulfillmentPayload: unknown;
+  merchizeFulfillmentCostPayload: unknown;
+  merchizeProgressPayload: unknown;
+  merchizeTrackingPayload: unknown;
+  merchizeHistoryPayload: unknown;
+  heldAt: Date | null;
+  duplicateDetectedAt: Date | null;
+}, hasMultipleMatches: boolean): MerchizeFulfillmentOpsAdminSummary {
   const readiness = getStoredReadinessSummary(row.merchizeProductionReadinessPayload);
 
   return {
@@ -673,6 +683,10 @@ function mapMerchizeFulfillmentOpsSummary(row: {
     lastTicketSyncAt: row.lastTicketSyncAt ? formatLongDate(row.lastTicketSyncAt) : null,
     lastSyncErrorCode: row.lastSyncErrorCode,
     lastSyncErrorMessage: row.lastSyncErrorMessage,
+    providerTimeline: projectAdminProviderTimeline({
+      ...row,
+      suppressPackages: hasMultipleMatches || Boolean(row.duplicateDetectedAt),
+    }),
   };
 }
 
@@ -692,6 +706,8 @@ async function getMerchizeFulfillmentOpsSummaries(orderTokens: string[]) {
         syncStatus: true,
         productionGateStatus: true,
         merchizeExternalOrderNumber: true,
+        merchizeIdentifier: true,
+        merchizeOrderCode: true,
         merchizeOrderId: true,
         merchizeStatus: true,
         addressReviewStatus: true,
@@ -720,12 +736,23 @@ async function getMerchizeFulfillmentOpsSummaries(orderTokens: string[]) {
         lastSyncErrorCode: true,
         lastSyncErrorMessage: true,
         merchizeProductionReadinessPayload: true,
+        merchizeSendToFulfillmentPayload: true,
+        merchizeFulfillmentCostPayload: true,
+        merchizeProgressPayload: true,
+        merchizeTrackingPayload: true,
+        merchizeHistoryPayload: true,
+        heldAt: true,
+        duplicateDetectedAt: true,
       },
     });
 
+    const counts = new Map<string, number>();
+    for (const { orderToken } of rows) {
+      counts.set(orderToken, (counts.get(orderToken) ?? 0) + 1);
+    }
     for (const row of rows) {
       if (!summaries.has(row.orderToken)) {
-        summaries.set(row.orderToken, mapMerchizeFulfillmentOpsSummary(row));
+        summaries.set(row.orderToken, mapMerchizeFulfillmentOpsSummary(row, counts.get(row.orderToken) !== 1));
       }
     }
   } catch (error) {
