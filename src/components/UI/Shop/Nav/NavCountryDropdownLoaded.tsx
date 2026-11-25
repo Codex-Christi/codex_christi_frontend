@@ -1,28 +1,45 @@
 'use client';
 
-import CountryDropdown from '@/components/UI/Shop/Index/CountryDropDownClientFloating';
+import type { ComponentType, ReactNode } from 'react';
+import type { FloatingDropdownProps } from '@/components/UI/Shop/Index/CountryDropDownClientFloating';
+import { CircleFlag } from 'react-circle-flags';
+import { useCurrencyCookie } from '@/lib/utils/shop/globalFXProductPrice/currencyCookieStore';
+import { getStorefrontCountryIdentity } from '@/lib/utils/shop/geo/storefrontCountryIndex';
 import { getDefaultISO3 } from '@/lib/utils/shop/geo/getDefaultISO3.client';
 
+export function NavCountryFlag({ fallback }: { fallback: ReactNode }) {
+  const iso3 = useCurrencyCookie((state) => state.iso3);
+  const country = getStorefrontCountryIdentity(iso3 || 'USA');
+  return country ? (
+    <CircleFlag countryCode={country.alpha2.toLowerCase()} height={20} title={country.name} />
+  ) : (
+    fallback
+  );
+}
+
 export default function NavCountryDropdownLoaded({
+  Picker,
+  triggerClassName,
   initiallyOpen = false,
   onCountryChange,
 }: {
+  Picker: ComponentType<FloatingDropdownProps>;
+  triggerClassName: string;
   initiallyOpen?: boolean;
   onCountryChange?: () => void;
 }) {
   const defaultISO3 = getDefaultISO3();
 
   return (
-    <CountryDropdown
+    <Picker
       triggerLabel='Choose storefront country'
       onCountryChange={onCountryChange}
       initialIso3={defaultISO3}
       initiallyOpen={initiallyOpen}
       slim
-      chevronClassName='ml-2 shrink-0 opacity-100 size-[1.5rem] text-white'
+      chevronClassName='ml-0 size-5 shrink-0 opacity-100 text-white'
       classNames={{
-        trigger: ` hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-white/20 bg-black/60 text-white whitespace-nowrap
-            hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60`,
+        trigger: triggerClassName,
       }}
     />
   );
