@@ -52,6 +52,7 @@ import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/l
 import { isMerchizeLookupPendingProviderProcessingError } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { CODEX_CHRISTI_FULFILLMENT_IDENTIFIER } from '@/lib/merchizeFulfillmentOps/fulfillmentIdentifier';
 import { applyMerchizeFulfillmentAddressCorrection } from '@/lib/merchizeFulfillmentOps/applyMerchizeFulfillmentAddressCorrection';
+import { getAddressCorrectionFeedback } from '@/lib/merchizeFulfillmentOps/addressCorrectionFeedback';
 import { markMerchizeFulfillmentAddressValid } from '@/lib/merchizeFulfillmentOps/markMerchizeFulfillmentAddressValid';
 import { getMerchizeBuyerAddressExpectationFromLedger } from '@/lib/merchizeFulfillmentOps/addressCorrectionVerification';
 import {
@@ -2146,12 +2147,10 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
 
     return {
       ok: true,
-      tone: readiness?.ok && !readiness.readiness.ready ? 'warning' : 'success',
-      message: providerCorrection.providerUpdated
-        ? readiness?.ok && !readiness.readiness.ready
-          ? `Merchize and the receipt were updated. The order remains blocked: ${readiness.readiness.primaryBlocker?.message ?? 'readiness checks are incomplete.'}`
-          : 'Merchize and the corrected receipt were updated. Production readiness passed.'
-        : 'Address correction and receipt were saved for the initial provider import.',
+      ...getAddressCorrectionFeedback({
+        providerUpdated: providerCorrection.providerUpdated,
+        readiness,
+      }),
     };
   } catch (error) {
     return {

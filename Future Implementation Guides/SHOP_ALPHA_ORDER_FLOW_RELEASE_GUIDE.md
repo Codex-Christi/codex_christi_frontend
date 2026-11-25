@@ -864,8 +864,8 @@ statuses from acting as approval, block missing address comparison, tighten expl
 handling for mapped catalog items, and preserve unconfirmed push evidence. The readiness,
 push/verification, worker, admin and related test changes are prepared local work, not a deployed
 result. Do not implement these protections again or include those edits in this chat's changes.
-In particular, HEAD still has the broader catalog-artwork exemption and weaker country/read-back
-handling; do not describe the current working version as already committed.
+At the recorded source checkpoint, HEAD still had the broader catalog-artwork exemption and weaker
+country/read-back handling. Check later commits before describing that work as committed.
 
 **Remaining gaps and smallest follow-ups**
 
@@ -877,15 +877,32 @@ handling; do not describe the current working version as already committed.
 | Missing age evidence passes the age gate | `productionReadiness.ts:459–462` uses age zero when both provider dates are missing or invalid. The seven-day rule therefore has no age evidence in that case. | **Fulfillment owner:** add missing/invalid-date fixtures and define the blocked/manual-review result before treating the age check as passed. No new release window was selected here. |
 | Retry and escalation rules are incomplete | The worker's `!readinessCheck.ok` branch does not use its `retryable` flag. General pending checks return to `payment_saved`; the scanner's minimum row age is not a per-order readiness attempt limit or increasing delay. A continuing address `pending` result also bypasses the five-minute still-invalid correction grace. Unexpected processing errors save error state without a guaranteed admin outbox entry. | **Fulfillment/recovery owner:** complete the shared rules for retries, customer action and admin action already required by the Ops guide. Preserve the indexing and email-delivery limits that already exist; do not build another scheduler or sender. |
 | Mismatch intervention differs from the guide | The customer notice/form supports one invalid-US correction attempt. `customerAddressCorrection.ts:22–23` and its tests exclude provider/ledger mismatch; that currently goes to admin attention. The policy table above also promises customer action for mismatch. | **Fulfillment/recovery owner:** resolve the intended mismatch action and recipient before extending the existing flow. Preserve current country coverage and access rules; this review does not authorize a broader correction form. |
-| Corrected-receipt and admin feedback paths differ | Customer correction requires and retains the old receipt; the worker generates only a missing receipt. Admin correction refreshes the effective-address receipt. Also, `actions.ts:2173–2179` can say “Production readiness passed” when the readiness result has `ok:false`. | **Fulfillment/receipt owner:** settle which address the customer receipt should display, then add a narrow refresh checkpoint if needed without replaying payment or Django stages. Add an offline failed-readiness case and truthful admin feedback. |
+| Corrected-receipt paths differ | Customer correction requires and retains the old receipt; the worker generates only a missing receipt. Admin correction refreshes the effective-address receipt. | **Fulfillment/receipt owner:** settle which address the customer receipt should display, then add a narrow refresh checkpoint if needed without replaying payment or Django stages. |
 | Admin permission wording needs agreement | The correction sequence above names a master admin, while ordinary correction uses `shop.recovery.run`; master step-up is used for invalid-address/manual-release exceptions and local production access. | **Fulfillment/recovery owner:** reconcile the existing permission contract before changing roles. This source review neither broadens nor tightens access. |
 
-Existing tests cover explicit product failures, artwork exemptions/missing artwork, address
-normalization/read-back, safe correction retry, invalid-US notice eligibility, mismatch exclusion,
-five-minute grace, older-order release and push configuration. No searched cases established the
+At the source-review checkpoint, existing tests covered explicit product failures, artwork exemptions
+and missing artwork, address normalization/read-back, safe correction retry, invalid-US notice
+eligibility, mismatch exclusion, five-minute grace, older-order release and push configuration.
+No searched cases established the
 failed/missing item or attention reply guards, complete item comparison, missing-date age handling,
-general readiness attempt limit, or admin failed-readiness message. These are coverage findings,
-not new test results. The newer independent push-verification test is also uncommitted work.
+or general readiness attempt limit. Those are source-review coverage findings, not new test results.
+
+**Admin address feedback — completed locally**
+
+The [feedback helper](../src/lib/merchizeFulfillmentOps/addressCorrectionFeedback.ts) now keeps a saved
+address correction separate from production readiness. A failed or missing check returns a warning:
+the correction and receipt were updated, but readiness could not be confirmed. It points to the
+existing **Refresh Merchize state** action. Only a successful, ready result says readiness passed;
+it does not claim production release. Initial-import feedback and blocked-order reasons remain.
+Permissions, correction/receipt processing and release rules are unchanged.
+
+All seven [offline regression tests](../src/lib/merchizeFulfillmentOps/addressCorrectionFeedback.test.ts)
+passed, including the real form's warning message, closing and refresh behavior with a mocked server
+action, captured toast calls and blocked network access. TypeScript, scoped ESLint and formatting checks passed.
+The test is included in `test:checkout`. Vale/Harper copy review flagged only the correct name
+“Merchize”; its spelling was retained. These checks did not verify the live screen. The admin action
+was not submitted: it would change provider and saved order data. This local fix does not clear
+deployed acceptance.
 
 **Ownership and next pass**
 
@@ -902,8 +919,12 @@ The source audit above remains tied to its recorded checkpoint; deployed behavio
 The smallest next implementation batch is offline coverage and narrow guards for failed/missing
 readiness evidence, consistent release verification and missing dates, owned by the fulfillment
 chat. Retry/escalation and correction/receipt decisions follow within that owner's existing work.
-This chat updates only the release/transfer/UX guides. It leaves the already-dirty Merchize Ops
-guide and all runtime code untouched. No implementation was dispatched to another chat.
+The user authorized this chat's feedback fix separately from the earlier guide-only source review.
+**Merchize fulfillment Ops -Core** confirmed the shared-file boundary: this chat owns the feedback
+helper/test, its `test:checkout` entry, and only the import/final response in
+`savePaidOrderFulfillmentAddressOverrideAction`. The remaining Ops-owned findings were forwarded to
+that chat for offline code, tests and guide work. Its existing runtime edits and Ops guide remain
+outside this chat's commit. No emails, orders, provider actions or migrations are authorized.
 
 P0.6 remains open. P0.2 deployed E2E, live P0.4, full P0.5, native accessibility and full browser
 receipt download checks remain pending. Optional long-lived viewing links, broad search and bulk

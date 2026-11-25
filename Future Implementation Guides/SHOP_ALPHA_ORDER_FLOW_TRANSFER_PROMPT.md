@@ -46,8 +46,11 @@ Prior tests and builds prove only their recorded source checkpoint, not deployme
   fixes are complete. An existing receipt passed a bounded read-only PDF retrieval check and unauthenticated
   access was refused; the browser's full download flow remains unverified. Do not repeat completed checks
   as new implementation tasks.
-- P0.6's read-only source review is complete; implementation and deployed acceptance remain open.
-  The review changed guides only and ran no application functions, tests or live operations.
+- P0.6's read-only source review is complete; the phase and deployed acceptance remain open. The
+  later admin-feedback fix is complete locally: failed/missing readiness checks warn after a saved
+  correction; only a successful ready check reports readiness passed. Seven offline tests passed,
+  including the real form with a mocked action, captured toast calls and blocked network access.
+  TypeScript, scoped lint and formatting passed. No live admin action was submitted.
 
 ## Current limits and pending acceptance
 
@@ -144,12 +147,15 @@ presence, a prepared local edit, a committed change and deployed acceptance are 
 | Readiness retries/escalation are incomplete | Respect retryability and bound retries; preserve existing indexing, correction-grace and email-attempt limits. |
 | Mismatch action differs from the guide | Agree on recipient/action before broadening one-attempt invalid-US self-service or country coverage. |
 | Customer correction retains the old receipt | Settle the intended receipt address and add a narrow checkpoint if needed, without payment/Django replay. |
-| Admin feedback can claim readiness passed after failure | Add an offline failure case and truthful feedback. |
 | Address-edit role wording differs from the contract | Reconcile `shop.recovery.run` with master-admin wording; retain password/reason/audit safeguards for invalid-address/manual-release exceptions. |
 
 Start with the fulfillment owner's offline failed/missing-evidence, release-verification and date
-guards. Keep retry/escalation and correction/receipt decisions in that owner's existing work. This
-handoff dispatches no implementation and changes no permissions or provider settings.
+guards. Keep retry/escalation and correction/receipt decisions in that owner's existing work. The
+user-authorized handoff sent these findings to **Merchize fulfillment Ops -Core** for offline work.
+It confirmed that this chat owns only the feedback helper/test, its `test:checkout` entry and the
+import/final response in `savePaidOrderFulfillmentAddressOverrideAction`. Do not include the Ops
+chat's other edits or guide in this chat's commit. Permissions, provider settings and the live-action
+limits above remain unchanged.
 
 After P0.6, follow the release guide for remaining push-setting gaps, notification triggers, bounded
 scheduled/lifecycle processing, approved policy text and staged acceptance. Do not jump to P1 webhooks.
