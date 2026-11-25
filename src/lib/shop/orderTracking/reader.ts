@@ -20,7 +20,7 @@ import { CheckoutRequestError } from '@/lib/shop/checkout/serverRequest';
 import { receiptObjectKey } from '@/lib/shop/orderHistory/receiptReference';
 import type { TrackingOrder, TrackingScope } from './types';
 
-export const TRACKING_PAGE_SIZE = 20;
+export const TRACKING_PAGE_SIZE = 5;
 export const trackingOrderSelect = {
   ...historyListOrderSelect,
   customerEmail: true,

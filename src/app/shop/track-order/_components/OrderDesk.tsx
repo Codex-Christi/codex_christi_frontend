@@ -40,6 +40,8 @@ function OrderDeskContent({
   const [filter, setFilter] = useState<OrderFilter>('all');
   const codeInput = useRef<HTMLInputElement>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const accessPanel = useRef<HTMLElement>(null);
+  const orderList = useRef<HTMLDivElement>(null);
   const access = desk.snapshot?.access ?? 'none';
   const orders = desk.snapshot?.orders ?? [];
   const verified = access !== 'none';
@@ -51,6 +53,32 @@ function OrderDeskContent({
   useEffect(() => {
     if (verified && !desk.detail && !desk.busy) resultsHeading.current?.focus();
   }, [verified, desk.detail, desk.busy]);
+  useEffect(() => {
+    const panel = accessPanel.current;
+    if (!panel) return;
+    const measure = () => {
+      panel.dataset.stickyFit = String(
+        panel.getBoundingClientRect().height <= window.innerHeight - 48,
+      );
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(panel);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+  useEffect(() => {
+    if (orderList.current) orderList.current.scrollTop = 0;
+  }, [desk.pageNumber, query, filter]);
+
+  function changePage(direction: 'next' | 'previous') {
+    setQuery('');
+    setFilter('all');
+    void (direction === 'next' ? desk.nextPage() : desk.previousPage());
+  }
 
   function readList(cursor: string | null = null, account = false) {
     setQuery('');
@@ -80,11 +108,14 @@ function OrderDeskContent({
   return (
     <main className={styles.page}>
       <header className={styles.heading}>
-        <p className={styles.kicker}>Your order, in one place</p>
         <h1>Track your orders.</h1>
       </header>
       <div className={styles.grid}>
-        <aside className={styles.panel} aria-label='Order access'>
+        <aside
+          ref={accessPanel}
+          className={`${styles.panel} ${styles.accessPanel}`}
+          aria-label='Order access'
+        >
           <div className={styles.accessChoices} aria-label='Choose how to find an order'>
             <button type='button' aria-pressed={access !== 'account'} onClick={clearAccess}>
               Guest order
@@ -270,7 +301,7 @@ function OrderDeskContent({
         </aside>
 
         <section
-          className={`${styles.panel} ${styles.workspace}`}
+          className={`${styles.panel} ${styles.workspace} ${verified && !desk.detail ? styles.listWorkspace : ''}`}
           aria-label='Order status'
           aria-busy={desk.busy}
         >
@@ -338,7 +369,7 @@ function OrderDeskContent({
                     id='tracking-search'
                     type='search'
                     maxLength={200}
-                    placeholder='Name, order number, item or total'
+                    placeholder='Search…'
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                   />
@@ -358,7 +389,17 @@ function OrderDeskContent({
                   </select>
                 </label>
               </div>
-              <div aria-live='polite'>
+              <p className={styles.resultsCount} role='status'>
+                {shown.length} {shown.length === 1 ? 'order' : 'orders'} shown on this page.
+              </p>
+              <div
+                key={desk.pageNumber}
+                ref={orderList}
+                className={styles.resultsScroll}
+                role='region'
+                aria-label='Orders on this page'
+                tabIndex={0}
+              >
                 {shown.length ? (
                   <ul className={styles.orderList}>
                     {shown.map((order) => (
@@ -395,12 +436,16 @@ function OrderDeskContent({
                     <h3>
                       {orders.length
                         ? 'No orders match those details.'
-                        : 'No orders found with this access.'}
+                        : desk.pageNumber > 1 || desk.snapshot?.nextCursor
+                          ? 'No orders on this page.'
+                          : 'No orders found with this access.'}
                     </h3>
                     <p className={styles.muted}>
                       {orders.length
                         ? 'Check the order number, or clear your search and filters.'
-                        : 'Check the email and order number, or try another email used at checkout.'}
+                        : desk.pageNumber > 1 || desk.snapshot?.nextCursor
+                          ? 'Try another page to see more saved orders.'
+                          : 'Check the email and order number, or try another email used at checkout.'}
                     </p>
                     {orders.length > 0 && (
                       <button
@@ -420,20 +465,23 @@ function OrderDeskContent({
               <nav className={styles.pagination} aria-label='Order result pages'>
                 <button
                   type='button'
-                  className={styles.textButton}
-                  onClick={() => readList(null, access === 'account')}
+                  className={styles.secondary}
+                  disabled={!desk.hasPreviousPage}
+                  onClick={() => changePage('previous')}
                 >
-                  First page
+                  <ArrowLeft size={16} aria-hidden='true' /> Previous page
                 </button>
-                {desk.snapshot?.nextCursor && (
-                  <button
-                    type='button'
-                    className={styles.secondary}
-                    onClick={() => readList(desk.snapshot!.nextCursor, access === 'account')}
-                  >
-                    Next page <ArrowRight size={16} aria-hidden='true' />
-                  </button>
-                )}
+                <span className={styles.pageNumber} aria-live='polite'>
+                  Page {desk.pageNumber}
+                </span>
+                <button
+                  type='button'
+                  className={styles.secondary}
+                  disabled={!desk.snapshot?.nextCursor}
+                  onClick={() => changePage('next')}
+                >
+                  Next page <ArrowRight size={16} aria-hidden='true' />
+                </button>
               </nav>
             </>
           )}

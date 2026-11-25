@@ -17,11 +17,11 @@
 .heading {
   margin-bottom: 30px;
 }
-.kicker {
-  color: var(--blue);
-  font-size: 12px;
-  margin-bottom: 10px;
-  letter-spacing: 0.05em;
+/* Clip horizontal artwork without creating a scroll container above the sticky panel. */
+:global(body):has(.page),
+:global([data-comets-page]):has(.page) {
+  overflow-x: clip !important;
+  overflow-y: visible !important;
 }
 .page h1,
 .page h2,
@@ -67,6 +67,46 @@
 .workspace {
   min-height: 500px;
 }
+.listWorkspace {
+  display: flex;
+  flex-direction: column;
+  height: clamp(36rem, calc(100dvh - 3rem), 60rem);
+}
+.listWorkspace > :not(.resultsScroll) {
+  flex-shrink: 0;
+}
+.listWorkspace h2 {
+  font-size: 18px;
+}
+.resultsScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #7c9bbd #131e2d;
+  padding: 0 8px;
+  margin: 0 -8px;
+  scroll-padding-block: 8px;
+}
+.resultsCount {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+@media (min-width: 1024px) {
+  .accessPanel[data-sticky-fit='true'] {
+    position: sticky;
+    top: 24px;
+    align-self: start;
+  }
+}
 .page button,
 .page input,
 .page select {
@@ -81,7 +121,7 @@
   opacity: 0.65;
   cursor: not-allowed;
 }
-.page :is(button, a, input, select, summary, h2[tabindex]):focus-visible {
+.page :is(button, a, input, select, summary, h2[tabindex], .resultsScroll):focus-visible {
   outline: 3px solid #99cfff;
   outline-offset: 4px;
 }
@@ -292,34 +332,45 @@
   gap: 16px;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
 }
 .counts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  padding: 10px 0 22px;
-  margin-bottom: 20px;
+  gap: 12px;
+  padding: 8px 0 14px;
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
 .counts > div {
   display: flex;
-  flex-direction: column-reverse;
-  gap: 6px;
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
 }
 .counts dd {
-  font-size: 27px;
+  font-size: 22px;
   font-variant-numeric: tabular-nums;
 }
 .counts dt {
   font-size: 12px;
   color: var(--muted);
+  line-height: 1.5;
 }
 .filters {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(130px, 1fr);
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
+}
+.filters label {
+  gap: 6px;
+  font-size: 12px;
+}
+.filters :is(input, select) {
+  min-height: 44px;
+  padding-block: 8px;
 }
 .orderList {
   list-style: none;
@@ -389,11 +440,21 @@
 .pagination {
   display: flex;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 16px;
+  align-items: center;
+  gap: 10px;
   border-top: 1px solid var(--line);
-  padding-top: 18px;
-  margin-top: 10px;
+  padding-top: 12px;
+  margin-top: 8px;
+}
+.pagination button {
+  font-size: 12px;
+  padding: 8px 10px;
+  gap: 6px;
+}
+.pageNumber {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 .detail {
   display: grid;
@@ -551,6 +612,19 @@
   .workspace {
     min-height: 350px;
   }
+  .listWorkspace {
+    height: max(32rem, calc(100dvh - 2rem));
+  }
+  .listWorkspace .sectionHeading {
+    margin-bottom: 6px;
+  }
+  .counts {
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+  }
+  .counts dd {
+    font-size: 20px;
+  }
   .empty {
     min-height: 300px;
   }
@@ -566,9 +640,27 @@
   .panel {
     padding: 18px;
   }
-  .filters,
   .orderRow {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
+    gap: 10px;
+  }
+  .filters :is(input, select) {
+    padding-inline: 8px;
+  }
+  .counts > div {
+    flex-direction: column-reverse;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .pagination button {
+    padding: 8px;
+    gap: 4px;
+  }
+  .pagination svg {
+    display: none;
   }
   .rowRight {
     align-items: flex-start;
@@ -595,6 +687,16 @@
   }
   .counts {
     gap: 9px;
+  }
+}
+/* Short windows and enlarged text need space for readable rows as well as the controls. */
+@media (max-height: 600px) {
+  .listWorkspace {
+    height: auto;
+  }
+  .resultsScroll {
+    flex: none;
+    max-height: 60dvh;
   }
 }
 @media (prefers-reduced-motion: reduce) {

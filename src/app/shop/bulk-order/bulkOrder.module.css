@@ -60,8 +60,9 @@
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .panel {
     background: #101925c7;
-    backdrop-filter: blur(18px);
+    /* Keep the standard declaration last so Next's CSS transform retains it. */
     -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
   }
 }
 

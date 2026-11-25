@@ -18,6 +18,12 @@ async function checkOrderDesk(contents: string) {
         globalThis.document = dom.window.document;
         for (const name of ['HTMLElement','HTMLInputElement','HTMLSelectElement','HTMLFormElement','Element','Node','Event','CustomEvent'])
           globalThis[name] = dom.window[name];
+        globalThis.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
+        dom.window.ResizeObserver=globalThis.ResizeObserver;
+        dom.window.matchMedia=media=>({media,matches:false,addEventListener(){},removeEventListener(){},addListener(){},removeListener(){}});
+        dom.window.HTMLElement.prototype.scrollIntoView=()=>{};
+        globalThis.requestAnimationFrame=dom.window.requestAnimationFrame.bind(dom.window);
+        globalThis.cancelAnimationFrame=dom.window.cancelAnimationFrame.bind(dom.window);
         Object.defineProperty(globalThis, 'navigator', {value:dom.window.navigator, configurable:true});
         globalThis.IS_REACT_ACT_ENVIRONMENT = true;
         const React = require('react');
@@ -48,6 +54,17 @@ async function checkOrderDesk(contents: string) {
         const detail = (order,extra={}) => ({
           ok:true,expiresAt:Date.now()+600000,order,updates:[],unavailable:false,...extra,
         });
+        const pagedOrders=Array.from({length:13},(_,index)=>order('paged-'+(index+1),'Paged fixture '+(index+1)));
+        const pageList=(number,access='email',extra={})=>list(pagedOrders.slice((number-1)*5,number*5),access,{
+          nextCursor:number===1?'cursor-two':number===2?'cursor-three':null,...extra,
+        });
+        const pageFor=call=>{
+          const cursor=call.url.searchParams.get('cursor');
+          if(cursor===null)return 1;
+          if(cursor==='cursor-two')return 2;
+          if(cursor==='cursor-three')return 3;
+          assert.fail('Unexpected page cursor: '+cursor);
+        };
         let request = async () => response(none);
         globalThis.fetch = async (input,init={}) => {
           const url = new URL(String(input),'https://shop.example.test');
@@ -61,8 +78,9 @@ async function checkOrderDesk(contents: string) {
         };
         const settle = () => new Promise(resolve=>setTimeout(resolve,10));
         const mount = async () => act(async()=>{root.render(<OrderDesk />);await settle();});
+        const buttonNamed=label=>[...document.querySelectorAll('button')].find(button=>button.textContent.trim()===label||button.getAttribute('aria-label')===label);
         const click = async label => {
-          const element=[...document.querySelectorAll('button')].find(button=>button.textContent.trim()===label);
+          const element=buttonNamed(label);
           assert.ok(element,'Missing button: '+label);
           await act(async()=>{element.click();await settle();});
         };
@@ -86,6 +104,13 @@ async function checkOrderDesk(contents: string) {
           useAuthStore.setState({accountOwnerId:user,status:user?'authenticated':'anonymous',isAuthenticated:Boolean(user),expiresAt:user?Date.now()+600000:null});
           await settle();
         });
+        const pageNav=()=>document.querySelector('nav[aria-label="Order result pages"]');
+        const hasTitle=title=>[...document.querySelectorAll('strong')].some(element=>element.textContent===title);
+        const expectPage=number=>{
+          assert.ok(pageNav(),'Missing order page navigation');
+          assert.ok(pageNav().textContent.includes('Page '+number),'Expected page '+number+': '+pageNav().textContent);
+          assert.doesNotMatch(pageNav().textContent,/Page\\s+\\d+\\s+of\\s+\\d+/i,'Do not invent a total page count');
+        };
         async function verify(){
           ${contents}
           await act(async()=>{root.unmount();await settle();});
@@ -180,15 +205,25 @@ test('guest lookup keeps orders private until verification and includes complete
     assert.match(document.body.textContent,/Private fixture tee/);
     assert.match(document.body.textContent,/Completed fixture hoodie/);
     assert.match(document.body.textContent,/On this page/);
+    const countStatus=[...document.querySelectorAll('[role="status"]')].find(element=>element.textContent.endsWith('shown on this page.'));
+    assert.ok(countStatus,'Search results have a concise screen-reader status');
+    assert.equal(countStatus.textContent,'2 orders shown on this page.');
+    const results=document.querySelector('[aria-label="Orders on this page"]');
+    assert.ok(results);assert.equal(results.contains(countStatus),false);
+    assert.equal(results.closest('[aria-live]'),null,'The entire result list is not a live announcement');
     await fill('tracking-search','Another Buyer');
     assert.doesNotMatch(document.body.textContent,/Private fixture tee/);
     assert.match(document.body.textContent,/Completed fixture hoodie/);
+    assert.ok(countStatus.isConnected,'The status stays mounted while search results change');
+    assert.equal(countStatus.textContent,'1 order shown on this page.');
     await fill('tracking-search','completed fixture');
     assert.doesNotMatch(document.body.textContent,/Private fixture tee/);
     assert.match(document.body.textContent,/Completed fixture hoodie/);
     await fill('tracking-search','no-such-item');
     assert.match(document.body.textContent,/No orders match those details/);
+    assert.equal(countStatus.textContent,'0 orders shown on this page.');
     await click('Clear filters');
+    assert.equal(countStatus.textContent,'2 orders shown on this page.');
     await open('Private fixture tee');
     assert.match(document.body.textContent,/Quantity: 1/);
     assert.match(document.body.textContent,/No tracking information yet/);
@@ -339,5 +374,142 @@ test('a shorter detail deadline ends access before the original list deadline', 
     assert.equal([...document.querySelectorAll('a')].some(link=>link.textContent.includes('View receipt')),false);
     assert.match(document.body.textContent,/Your access has ended/);
     assert.ok(document.querySelector('#tracking-email'));
+  `);
+});
+
+test('five-row account pages preserve scope, refresh and detail return while controls stay outside the list', async () => {
+  await checkOrderDesk(`
+    request=async call=>{
+      if(calls.length>1)assert.equal(call.url.searchParams.get('access'),'account','Every account navigation read keeps its scope');
+      if(call.url.pathname!==endpoint){
+        const selected=pagedOrders.find(item=>call.url.pathname===endpoint+'/'+item.orderToken);
+        assert.ok(selected,'Unexpected order detail');return response(detail(selected));
+      }
+      return response(pageList(pageFor(call),'account'));
+    };
+    await setAccount('owner-a');await mount();expectPage(1);
+    assert.equal(buttonNamed('Previous page').disabled,true);
+    assert.equal(buttonNamed('Next page').disabled,false);
+    const region=document.querySelector('[aria-label="Orders on this page"]');
+    assert.ok(region,'Order results have a named region');
+    assert.ok(region.tagName==='SECTION'||region.getAttribute('role')==='region');
+    assert.equal(region.tabIndex,0,'The bounded list can receive keyboard focus');
+    assert.equal([...region.querySelectorAll('button')].filter(button=>button.textContent.includes('Paged fixture')).length,5);
+    for(const control of [document.querySelector('h2[tabindex="-1"]'),document.querySelector('dl'),document.querySelector('#tracking-search'),document.querySelector('#tracking-filter'),pageNav()]){
+      assert.ok(control);assert.equal(region.contains(control),false,'Page controls stay outside the scrolling results');
+    }
+    await click('Next page');expectPage(2);
+    assert.equal(calls.at(-1).url.searchParams.get('cursor'),'cursor-two');
+    assert.equal(calls.at(-1).url.searchParams.get('access'),'account');
+    assert.equal(hasTitle('Paged fixture 1'),false);assert.equal(hasTitle('Paged fixture 6'),true);
+    await open('Paged fixture 6');
+    assert.equal(calls.at(-1).url.searchParams.get('access'),'account');
+    const beforeBack=calls.length;await click('Back to orders');expectPage(2);
+    assert.equal(calls.length,beforeBack,'Returning to the list preserves the loaded page');
+    await click('Refresh saved orders');expectPage(2);
+    assert.equal(calls.at(-1).url.searchParams.get('cursor'),'cursor-two');
+    assert.equal(calls.at(-1).url.searchParams.get('access'),'account');
+    await click('Next page');expectPage(3);
+    assert.equal(hasTitle('Paged fixture 11'),true);assert.equal(hasTitle('Paged fixture 6'),false);
+    assert.equal(buttonNamed('Next page').disabled,true);
+    assert.equal(buttonNamed('Previous page').disabled,false);
+    await click('Previous page');expectPage(2);
+    assert.equal(calls.at(-1).url.searchParams.get('cursor'),'cursor-two');
+    await click('Previous page');expectPage(1);
+    assert.equal(calls.at(-1).url.searchParams.get('cursor'),null);
+    assert.equal(buttonNamed('Previous page').disabled,true);
+    assert.equal(window.location.search,'','Cursor state is not written into the browser URL');
+  `);
+});
+
+test('a failed next-page read preserves the current page and retries without skipping a page', async () => {
+  await checkOrderDesk(`
+    let failures=2;
+    request=async call=>{
+      const number=pageFor(call);
+      if(number===2&&failures-->0)return response({ok:false,message:'Saved orders could not load. Try again.'},503);
+      return response(pageList(number));
+    };
+    await mount();expectPage(1);
+    for(let attempt=0;attempt<2;attempt++){
+      await click('Next page');expectPage(1);
+      assert.equal(hasTitle('Paged fixture 1'),true);assert.equal(hasTitle('Paged fixture 6'),false);
+      assert.match(document.querySelector('[role="alert"]').textContent,/could not load/);
+    }
+    await click('Next page');expectPage(2);
+    assert.equal(hasTitle('Paged fixture 6'),true);
+    await click('Previous page');expectPage(1);
+    assert.equal(buttonNamed('Previous page').disabled,true,'Failed reads do not add cursor history');
+  `);
+});
+
+test('a changed viewer during navigation clears both old and newly returned private orders', async () => {
+  await checkOrderDesk(`
+    let grant='email:original-grant';
+    request=async call=>{
+      if(call.url.pathname.endsWith('/request'))return response({ok:true,retryAfter:60});
+      if(call.url.pathname.endsWith('/verify')){
+        grant='email:new-grant';return response(pageList(1,'email',{viewerKey:grant}));
+      }
+      const number=pageFor(call);
+      return response(pageList(number,'email',{viewerKey:number===3?'email:unexpected-viewer':grant}));
+    };
+    await mount();await click('Next page');expectPage(2);
+    await click('Next page');
+    assert.equal(pageNav(),null);
+    assert.equal(hasTitle('Paged fixture 6'),false);assert.equal(hasTitle('Paged fixture 11'),false);
+    assert.match(document.body.textContent,/Order access changed\. Verify your email or sign in again\./);
+    await fill('tracking-email','buyer@example.test');await click('I don’t have the order number');await submit();
+    await fill('tracking-code','123456');await submit();expectPage(1);
+    assert.equal(buttonNamed('Previous page').disabled,true);
+    assert.equal(hasTitle('Paged fixture 1'),true);
+  `);
+});
+
+test('an empty guest page can continue to a later readable page without claiming history is empty', async () => {
+  await checkOrderDesk(`
+    request=async call=>response(pageFor(call)===1
+      ?list([],'email',{nextCursor:'cursor-two'})
+      :list([order('later-order','Readable later purchase')]));
+    await mount();expectPage(1);
+    assert.match(document.body.textContent,/No orders on this page\./);
+    assert.doesNotMatch(document.body.textContent,/No orders found with this access/);
+    assert.equal(buttonNamed('Next page').disabled,false);
+    await click('Next page');expectPage(2);
+    assert.equal(hasTitle('Readable later purchase'),true);
+    assert.equal(buttonNamed('Next page').disabled,true);
+    await click('Previous page');expectPage(1);
+    assert.match(document.body.textContent,/No orders on this page\./);
+  `);
+});
+
+test('cleared access, a new owner and denied paging all start the next access at page one', async () => {
+  await checkOrderDesk(`
+    let scope='account';let denied=false;
+    request=async call=>{
+      if(call.method==='DELETE')return response({ok:true});
+      if(call.url.pathname.endsWith('/request'))return response({ok:true,retryAfter:60});
+      if(call.url.pathname.endsWith('/verify')){
+        scope='email';return response(pageList(1,'email',{viewerKey:'email:after-denial'}));
+      }
+      const number=pageFor(call);
+      if(number===3&&denied)return response({ok:false,message:'Verify your email or sign in again.'},403);
+      return response(pageList(number,scope,{viewerKey:scope==='account'?'account:'+useAuthStore.getState().accountOwnerId:'email:after-denial'}));
+    };
+    await setAccount('owner-a');await mount();await click('Next page');expectPage(2);
+    await click('Guest order');assert.equal(pageNav(),null);
+    await click('Your account');expectPage(1);
+    assert.equal(buttonNamed('Previous page').disabled,true);
+    await click('Next page');expectPage(2);
+    await setAccount('owner-b');expectPage(1);
+    assert.equal(calls.at(-1).url.searchParams.get('cursor'),null);
+    assert.equal(buttonNamed('Previous page').disabled,true);
+    await click('Next page');expectPage(2);denied=true;
+    await click('Next page');assert.equal(pageNav(),null);
+    assert.equal(hasTitle('Paged fixture 6'),false);
+    await fill('tracking-email','buyer@example.test');await click('I don’t have the order number');await submit();
+    await fill('tracking-code','123456');await submit();expectPage(1);
+    assert.equal(buttonNamed('Previous page').disabled,true);
+    assert.equal(hasTitle('Paged fixture 1'),true);
   `);
 });

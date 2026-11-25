@@ -27,11 +27,15 @@ The user selected **Order desk** and **Parcel Studio**, refined their wording, t
 authorized implementing both on 2026-11-25. `/shop/track-order` and `/shop/bulk-order` now exist
 locally with dark glass panels and solid fallbacks inside the unchanged shop shell. Tracking has
 owner-scoped account reads, exact/full verified-email purchase history including completed orders,
-limited result pages, labelled current-page filters, protected details/receipts, expiry and logout
+five-row result pages with Previous/Next and Page N, labelled current-page filters, protected details/receipts, expiry and logout
 cleanup. Its browser/viewer-bound read grant lasts 30 minutes or less than the active session and
 confers no payment or ownership-link authority. The older unresolved-only recovery is unchanged.
-48 focused offline tests, targeted lint/type/format checks and 44 tracking/12 bulk rendered states
-passed. In-app browser checks confirmed the real shared shell and saved account/guest UI. Keep the
+The latest panel follow-up passes 54 focused offline tests. It removes the tracking preheading,
+compacts the controls, bounds scrolling to the order list, and keeps page controls outside that
+scroll area. The desktop access panel sticks only when it fits; mobile remains in normal flow.
+The bulk blur fix preserves the standard declaration in Next's compiled CSS, with a regression test.
+Earlier checks covered 44 tracking/12 bulk rendered states and targeted lint/type/format checks.
+In-app browser checks confirmed the real shared shell and saved account/guest UI. Keep the
 current navigation and shared components; flag only genuine meaning/factual errors.
 Reuse existing confirmation/history and verification. Keep
 saved-access/replacement/logout hardening narrow. The extra emailed shortcut and separate opening

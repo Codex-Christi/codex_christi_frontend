@@ -42,7 +42,7 @@ layout, fonts, comets, header, subnav and footer; their design and wording are u
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | [Shop subnav](../src/components/UI/Shop/ShopSubNav/subNavLinks.ts)                              | Existing Track order(s) and Bulk order(s) destinations                                                  | Tracking and bulk pages now resolve; the future contact page remains absent                    |
 | [Domain routing](../src/lib/auth/domain-routing.ts)                                             | `/shop` app paths become root paths on the shop host                                                    | Tracking is now an allowed sign-in return path; hostile/foreign paths remain rejected          |
-| [Account history reader](../src/lib/shop/orderHistory/reader.ts)                                | Fresh session, `userId` ownership, limited result pages and sort                                        | New tracking reader shares safe purchase projections; UI filters only the current 20-row page  |
+| [Account history reader](../src/lib/shop/orderHistory/reader.ts)                                | Fresh session, `userId` ownership, limited result pages and sort                                        | New tracking reader shares safe purchase projections; UI filters only the current five-row page |
 | [History model](../src/lib/shop/orderHistory/model.ts)                                          | Saved items, captured money, receipt availability, customer references                                  | Tracking now resolves local and displayed references within verified scope                     |
 | [History detail page](../src/app/shop/account-overview/order-history/[orderToken]/page.tsx)     | Order detail, receipt, items, saved delivery updates, status link                                       | Public Order desk uses the same saved purchase model; account history remains available        |
 | [Confirmation page](../src/app/shop/checkout/confirmation/[orderToken]/page.tsx)                | Existing protected status and `view=details` behavior                                                   | Preserve no ownership claim/cart cleanup and account-switch data clearing                      |
@@ -63,7 +63,7 @@ addresses, provider responses, receipt storage links and payment-save identifier
   order number. The email-only path includes completed paid purchases. The older unresolved-only
   recovery helper remains unchanged and is not used as general tracking history.
 - Exact lookup matches the local token or displayed reference inside the verified email scope.
-  Ambiguous references are rejected. Reads use at most 21 rows for a 20-row page and two rows for
+  Ambiguous references are rejected. Reads use at most six rows for a five-row page and two rows for
   an exact match. Names, items/options, dates and paid totals filter only the authorized current
   page, which the UI states explicitly. It does not add a global people/order search.
 - The existing OTP store and mail utility serve explicit code requests. Requesting a code does
@@ -101,7 +101,7 @@ exposes package details only after verified release. This keeps the change indep
 chats' unfinished history refactors. Unused historical-update placeholders were removed from the
 tracking response; the rendered order facts and package view are unchanged.
 
-Verification: 48 focused offline tests passed across the new backend/UI/bulk/auth boundaries and
+Initial verification: 48 focused offline tests passed across the new backend/UI/bulk/auth boundaries and
 affected existing auth checks. Targeted ESLint, TypeScript and formatting passed. The ordinary
 checkout test command now includes the new regression folders. In-app browser checks on port 3001
 confirmed the real shared shell, account list/saved details at desktop and 390px, guest data hiding,
@@ -115,7 +115,8 @@ widths, including long names/references, wrong codes, empty/search states, priva
 packages, unavailable updates and keyboard flow. A narrow item-row issue was corrected so long
 titles retain a readable column and prices sit below them. Its primary button contrast was 5.97:1;
 secondary text was at least 5.41:1 and links 4.95:1 against the conservative bright-backdrop check.
-Computed blur was 16px for tracking and 18px for bulk. Screenshots, synthetic request logs and
+The isolated render reported blur of 16px for tracking and 18px for bulk; the served bulk CSS needed
+the follow-up correction below. Screenshots, synthetic request logs and
 results are in `/private/tmp/codex-order-desk-actual-review/` and `/private/tmp/codex-bulk-actual-review/`.
 
 The rendered Order desk copy also passed a contextual language review. Vale/Harper reported only
@@ -123,6 +124,40 @@ the synthetic buyers' surnames and “Track package” beside the following pack
 were reviewed as proper names and separate controls/sections, not rewritten blindly. The existing
 shop wording and the approved Parcel Studio copy were checked in the rendered pages. Shared
 footer placeholder links remain a separate follow-up; the existing secondary-nav page links work.
+
+### Panel and pagination follow-up — 2026-11-25
+
+- Removed the extra line above “Track your orders.” The results heading, counts and spacing are
+  smaller; mobile search text stays 16px and actions retain 44px tap targets.
+- The heading, current-page counts, search and filter sit above a bounded, keyboard-scrollable
+  order list. Previous/Next and Page N sit below it. On ordinary mobile and desktop heights, the
+  panel fits the viewport with room for the list. Short windows use a taller page layout with the
+  list capped at 60% of viewport height, keeping the controls and rows reachable.
+- Five orders appear per page. Cursor history stays in browser memory, changes only after a
+  successful read and preserves the page on refresh/detail return. Failed reads keep the prior
+  page. New verification, changed access/account, expiry or denied access clears the old history.
+  Refreshing or revisiting a page uses its fresh next cursor. An empty intermediate guest page
+  offers further pages without claiming that all purchase history is empty.
+- At desktop widths, the access panel sticks 24px from the top only while its full height fits
+  the window. Expanded help and short windows can return it to normal flow; mobile is always in
+  normal flow. A tracking-only overflow correction lets viewport sticking work without changing
+  the navigation or overflow behavior on other pages.
+- Fixed real bulk blur: Next's CSS processing removed the standard declaration when the prefixed
+  declaration appeared last. Putting the standard declaration last preserves both. The served
+  page now shows blurred comets; panel colors, tint and the dark fallback are unchanged. A test
+  runs the installed CSS compiler so the same failure is caught offline.
+
+The follow-up passes 54 focused offline tests, including five new paging/access/structure checks
+and the compiled-blur regression. The search test also checks a short screen-reader result count
+without announcing every row. TypeScript, targeted ESLint, formatting and the copy review pass;
+the copy check's repeated “page” finding concerns separate pagination labels.
+In-app checks at 320/390/768/1280px confirmed no horizontal overflow, readable 16px mobile input
+text, compact controls, working page navigation, and a bounded list. At 390×844 the list receives
+478px of the 810px panel. Desktop keyboard scrolling changed the list offset from 0 to its 202px
+limit while heading, filter and pagination coordinates stayed unchanged. The access panel stuck
+24px from the top and returned to normal flow when the window became too short. The real bulk
+page now computes and paints 18px blur. Live-email and deployed acceptance remain pending.
+No emails, orders, provider changes or migrations are part of these checks.
 
 Source observations include other chats' current working changes. They are findings, not a claim
 that those changes are committed, deployed, or owned by this chat.

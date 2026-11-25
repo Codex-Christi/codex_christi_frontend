@@ -915,6 +915,14 @@ provider refresh, receipt download, migration or deployment was performed. Live 
 deployed acceptance remain pending; the [page plan](SHOP_TRACKING_AND_BULK_UX_PLAN.md) owns the
 source paths, API/access details and verification limits. Keep existing navigation labels and
 shared components; no navbar/footer redesign was authorized.
+The panel follow-up removes the tracking preheading, compacts the counts/search/filter, and puts
+the order list in a bounded scroll area with the controls above and pagination below. It adds
+five-row pages with Previous/Next and Page N, preserves pages on refresh/detail return, and resets
+history when access changes. The desktop access panel sticks only when it fits the window;
+mobile and oversized panels remain in normal flow. Tracking-only ancestor overflow rules enable
+that behavior. Bulk blur now survives Next's CSS processing; colors and fallback are unchanged.
+The latest 54 focused offline tests include paging/access cases and the compiled-blur regression.
+These local refinements do not complete P0.2 deployed E2E, live P0.4 or full P0.5 acceptance.
 Reuse existing confirmation, account history, ownership, and email-code verification. Keep saved
 access state, replacement checks, and logout cleanup as narrow hardening work; review any required
 database change separately. The extra long-lived emailed shortcut and a separate shortcut-opening

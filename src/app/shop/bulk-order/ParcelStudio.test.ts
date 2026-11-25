@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { build } from 'esbuild';
+import { loadBindings } from 'next/dist/build/swc';
+
+test('Next keeps standard backdrop blur in the compiled glass-panel CSS', async () => {
+  const source = await readFile(new URL('./bulkOrder.module.css', import.meta.url));
+  const bindings = await loadBindings();
+  const compiled = bindings.css.lightning.transform({
+    filename: 'bulkOrder.module.css',
+    code: source,
+    minify: false,
+    targets: { chrome: 120 << 16, safari: 15 << 16 },
+  });
+  assert.match(Buffer.from(compiled.code).toString(), /^\s*backdrop-filter:\s*blur\(18px\);/m);
+});
 
 test('bulk page keeps enquiries closed while its local controls work', async () => {
   const bundle = await build({

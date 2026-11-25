@@ -119,18 +119,18 @@ test('list reads remain bounded and cursor pagination cannot replace the owner/e
   const reader = createTrackingReader({
     rows: async (query) => {
       queries.push(query);
-      return Array.from({ length: 21 }, (_, i) => row(i + 1));
+      return Array.from({ length: TRACKING_PAGE_SIZE + 1 }, (_, i) => row(i + 1));
     },
     milestones: async () => new Map(),
   });
   const result = await reader.list(email);
-  assert.equal(result.orders.length, 20);
+  assert.equal(result.orders.length, TRACKING_PAGE_SIZE);
   assert.ok(result.nextCursor);
   await reader.list(email, result.nextCursor);
   assert.deepEqual((queries[1].where.AND as Prisma.PaypalIntentWhereInput[])[0], {
     customerEmail: { equals: email.email, mode: 'insensitive' },
   });
-  assert.equal(queries[1].take, 21);
+  assert.equal(queries[1].take, TRACKING_PAGE_SIZE + 1);
   await assert.rejects(() => reader.list(email, 'malformed'), /order page is invalid/);
   assert.equal(queries.length, 2, 'invalid cursor causes no database read');
 });

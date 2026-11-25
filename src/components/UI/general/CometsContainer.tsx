@@ -11,8 +11,13 @@ interface CometsContainerInterface {
 
 const CometsContainer: FC<CometsContainerInterface> = (props) => {
   // Props
-  const { children, className, cometClassName, cometMotion = 'animated', variant = 'page' } =
-    props || {};
+  const {
+    children,
+    className,
+    cometClassName,
+    cometMotion = 'animated',
+    variant = 'page',
+  } = props || {};
   const hasChildren = Boolean(children);
   const animatedCometFieldClassName =
     'absolute -left-1/2 -top-1/2 h-[200%] min-h-dvh w-[200%] bg-[url("/media/img/home/comets_mobile.svg")] bg-repeat animate-ltr-linear-infinite !ease-linear motion-reduce:animate-none md:bg-[url("/media/img/home/comets_tablet.svg")] lg:bg-[url("/media/img/home/comets_ desktop.svg")]';
@@ -35,6 +40,7 @@ const CometsContainer: FC<CometsContainerInterface> = (props) => {
   // Main JSX
   return (
     <div
+      data-comets-page={hasChildren ? '' : undefined}
       className={cn(
         hasChildren
           ? 'relative min-h-dvh overflow-x-hidden'
