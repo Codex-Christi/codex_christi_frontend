@@ -834,15 +834,34 @@ Address correction sequence:
 
 #### Read-only P0.6 gap check — 2026-11-25
 
-Status: **source review complete; P0.6 implementation and deployed acceptance remain incomplete**.
-This pass inspected the current code, its Git differences, existing test cases and the latest
-**Merchize fulfillment Ops -Core** chat checkpoint. The source checkpoint is `f3072110` plus
-uncommitted fulfillment/recovery changes. No application functions or tests were run. No emails,
-orders, provider requests, database commands or migrations were performed. Test cases mentioned
-below were read, not executed; implementation presence does not establish live acceptance.
+Status: **offline review complete; P0.6 implementation and deployed acceptance remain incomplete**.
+The reviewed committed checkpoint is `f40495ed`, including Ops commits `2c879767` and `1098f792`
+and this chat's admin-feedback fix `95eb400f`. Working-tree fulfillment/recovery changes were
+reviewed separately. The latest **Merchize fulfillment Ops -Core** checkpoint also identifies
+incomplete provider replies as an open release-safety gap.
+
+Nine focused timeline tests passed against an isolated copy of the committed source, with network
+access blocked. Readiness/retry/correction cases below were inspected, not executed. Only guides
+were changed in this review. No emails, orders, provider actions, database commands or migrations
+were performed. Offline results do not establish deployed acceptance.
 
 The policy table and correction sequence above remain the acceptance contract. This review does
 not change country coverage, prices, tax behavior, admin permissions or provider settings.
+
+**Completed Ops changes reviewed**
+
+| Commit | What works locally | Limit |
+| --- | --- | --- |
+| `2c879767` | Paid Order Recovery projects saved provider dates, known history labels and matched package progress through the [admin timeline](../src/lib/merchizeFulfillmentOps/adminProviderTimeline.ts). Pending events and estimates do not become completed events; conflicting or duplicate package references are suppressed. | This reads saved evidence. It does not fix the readiness classifier or prove a real production release. |
+| `1098f792` | Account Order History and Order desk share [buyer shipment progress](../src/components/UI/Shop/GlobalShopComponents/BuyerShipmentProgress.tsx). Tracking numbers are visible without an accordion. The [delivery timeline](../src/lib/shop/orderHistory/deliveryTimeline.ts) shows confirmed production, shipment and delivery milestones when their evidence is present. It keeps estimates separate and excludes supplier payment/import details. Saved reads retain account/email access checks and require release evidence before exposing packages. | No page-load provider call was added. Full deployed access, release and tracking acceptance remain pending. |
+
+All five [admin timeline tests](../src/lib/merchizeFulfillmentOps/adminProviderTimeline.test.ts)
+and four [buyer timeline tests](../src/lib/shop/orderHistory/deliveryTimeline.test.ts) passed in
+that committed-source copy. They cover pending timestamps, matched order/package references,
+duplicates, holds, unsafe fields and incomplete delivery. Ops separately recorded 61 tests and a
+TypeScript check against its staged snapshot before `1098f792`; this review did not repeat that
+larger suite. No new rendered checks were run. These timeline checks do not cover the readiness
+gaps below.
 
 **What is already in place**
 
@@ -857,35 +876,36 @@ not change country coverage, prices, tax behavior, admin permissions or provider
 | Disabled push and older orders | The committed push setting prevents automatic push when missing, blank or false, and rejects invalid values. Disabled outcomes are recorded as attention/skipped rather than completed. A usable provider date older than seven days requires manual release. Missing-date handling remains a gap. |
 | Some retries are bounded | [Provider indexing](../src/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOrder.ts) has 1.5/3-second local waits and escalation after four pending runs or ten minutes. The [customer correction grace](../src/lib/shop/checkout/customerAddressCorrection.ts) is five minutes for a still-invalid corrected US address. These bounds do not cover every readiness-pending case. |
 
-**Existing working edits belong to the fulfillment chat**
+**Uncommitted protections remain with Ops**
 
 Current uncommitted edits add country/status matching, stop undocumented `ignore`/`ignored`
 statuses from acting as approval, block missing address comparison, tighten explicit missing-artwork
 handling for mapped catalog items, and preserve unconfirmed push evidence. The readiness,
 push/verification, worker, admin and related test changes are prepared local work, not a deployed
-result. Do not implement these protections again or include those edits in this chat's changes.
-At the recorded source checkpoint, HEAD still had the broader catalog-artwork exemption and weaker
-country/read-back handling. Check later commits before describing that work as committed.
+result. They are still outside the committed checkpoint above. Do not implement these protections
+again or include those edits in this chat's changes. Check their final committed form and focused
+tests before treating them as completed.
 
 **Remaining gaps and smallest follow-ups**
 
 | Gap | Source finding | Owner and safe next step |
 | --- | --- | --- |
 | Failed/missing replies can look clear | `merchizeClient.ts:197–225` checks HTTP status and JSON parsing, but not the successful response's shape. The item reader can reduce missing/unfamiliar data to an empty list; `productionReadiness.ts:433–440` treats a failed attention body with no array as no attention. | **Merchize fulfillment Ops -Core:** add offline cases for failed, empty and unfamiliar replies, then require usable evidence before declaring a gate clear. This is a source-confirmed missing guard, not evidence that Merchize returned those replies or that a live release occurred. |
-| Readiness can save verification too early | Readiness's `getDataRecord` accepts nested data from a `success:false` body. Its push classifier can call that `already_pushed`; `runMerchizeProductionReadinessChecks.ts:254–257` then saves `pushVerifiedAt`. The newer dedicated [verification helper](../src/lib/merchizeFulfillmentOps/verifyMerchizeFulfillmentPush.ts) rejects failed responses. | **Fulfillment owner:** share strict release-evidence rules and add an offline failed-response readiness case. Normal worker verification does not remove this earlier saved-state inconsistency. |
+| Readiness can save verification too early | Readiness's `getDataRecord` accepts nested data from a `success:false` body. Its push classifier can call that `already_pushed`; `runMerchizeProductionReadinessChecks.ts:254–257` then saves `pushVerifiedAt`. The working-tree [verification helper](../src/lib/merchizeFulfillmentOps/verifyMerchizeFulfillmentPush.ts) rejects failed responses, but that guard is uncommitted and its focused test is untracked. Readiness still uses different rules. | **Fulfillment owner:** share strict release-evidence rules and add an offline failed-response readiness case. The separate verifier does not remove the earlier saved-state inconsistency. |
 | Complete item matching is not established | Readiness receives an expected buyer address, but no expected order-item/SKU/quantity list. It detects explicit item failures rather than proving every saved order line has a matching provider line. | **Fulfillment owner, with the checkout snapshot owner:** test missing, extra and changed item lines against the existing canonical snapshot. Reuse trusted saved order data; keep this separate from the fresh-checkout option audit. |
 | Missing age evidence passes the age gate | `productionReadiness.ts:459–462` uses age zero when both provider dates are missing or invalid. The seven-day rule therefore has no age evidence in that case. | **Fulfillment owner:** add missing/invalid-date fixtures and define the blocked/manual-review result before treating the age check as passed. No new release window was selected here. |
-| Retry and escalation rules are incomplete | The worker's `!readinessCheck.ok` branch does not use its `retryable` flag. General pending checks return to `payment_saved`; the scanner's minimum row age is not a per-order readiness attempt limit or increasing delay. A continuing address `pending` result also bypasses the five-minute still-invalid correction grace. Unexpected processing errors save error state without a guaranteed admin outbox entry. | **Fulfillment/recovery owner:** complete the shared rules for retries, customer action and admin action already required by the Ops guide. Preserve the indexing and email-delivery limits that already exist; do not build another scheduler or sender. |
+| Retry and escalation rules are incomplete | The worker's `!readinessCheck.ok` branch does not use its `retryable` flag. General pending checks return to `payment_saved`; the scanner's minimum row age is not a per-order readiness attempt limit or increasing delay. A continuing address `pending` result also bypasses the five-minute still-invalid correction grace. The scanner already queues generic recovery alerts; the worker's unexpected-error catch saves error state and throws without its own failure-specific admin outbox entry. | **Fulfillment/recovery owner:** complete the shared retry/stop/escalation rules. Preserve existing indexing, correction-grace and email limits and the scanner's alerts. Its uncommitted eligibility changes add no general readiness retry ceiling. Do not build another scheduler or sender. |
 | Mismatch intervention differs from the guide | The customer notice/form supports one invalid-US correction attempt. `customerAddressCorrection.ts:22–23` and its tests exclude provider/ledger mismatch; that currently goes to admin attention. The policy table above also promises customer action for mismatch. | **Fulfillment/recovery owner:** resolve the intended mismatch action and recipient before extending the existing flow. Preserve current country coverage and access rules; this review does not authorize a broader correction form. |
 | Corrected-receipt paths differ | Customer correction requires and retains the old receipt; the worker generates only a missing receipt. Admin correction refreshes the effective-address receipt. | **Fulfillment/receipt owner:** settle which address the customer receipt should display, then add a narrow refresh checkpoint if needed without replaying payment or Django stages. |
 | Admin permission wording needs agreement | The correction sequence above names a master admin, while ordinary correction uses `shop.recovery.run`; master step-up is used for invalid-address/manual-release exceptions and local production access. | **Fulfillment/recovery owner:** reconcile the existing permission contract before changing roles. This source review neither broadens nor tightens access. |
 
-At the source-review checkpoint, existing tests covered explicit product failures, artwork exemptions
+The reviewed readiness tests cover explicit product failures, artwork exemptions
 and missing artwork, address normalization/read-back, safe correction retry, invalid-US notice
 eligibility, mismatch exclusion, five-minute grace, older-order release and push configuration.
-No searched cases established the
-failed/missing item or attention reply guards, complete item comparison, missing-date age handling,
-or general readiness attempt limit. Those are source-review coverage findings, not new test results.
+No searched cases establish failed/missing item or attention reply guards, complete item comparison,
+missing-date age handling or a general readiness attempt limit. Those remain source/coverage findings,
+not results from the nine timeline tests. None of these remaining P0.6 gaps was closed by the two
+reviewed Ops commits.
 
 **Admin address feedback — completed locally**
 
@@ -906,15 +926,15 @@ deployed acceptance.
 
 **Ownership and next pass**
 
-The fulfillment chat already owns the provider adapter, readiness/push rules, provider-side address recovery and
-its current launch mapping/artwork audit. Its latest checkpoint reports fresh-checkout fixture
-rejections for the 57 unresolved options and distinguishes saved-attempt reuse. This review did not
-repeat that option audit or any provider requests. Changes to saved-attempt reuse remain with the
-checkout/fulfillment owners, rather than being folded into this P0.6 pass.
+The fulfillment chat owns the provider adapter, readiness/push rules, provider-side address recovery
+and its separate launch mapping/artwork audit. This review did not repeat that option audit or its
+reported unresolved-option count. Saved-attempt reuse remains with the checkout/fulfillment owners,
+rather than being folded into this P0.6 pass.
 
 Subsequent commit `182b37d6` adds an availability check before resuming an unpaid checkout through
 `requireSavedCheckoutAvailability`. That owner's committed fix is not an outstanding P0.6 task.
-The source audit above remains tied to its recorded checkpoint; deployed behavior was not checked.
+The newer checkout-resume commit `f40495ed` is also separate from the remaining readiness work.
+Deployed behavior was not checked.
 
 The smallest next implementation batch is offline coverage and narrow guards for failed/missing
 readiness evidence, consistent release verification and missing dates, owned by the fulfillment
@@ -923,8 +943,10 @@ The user authorized this chat's feedback fix separately from the earlier guide-o
 **Merchize fulfillment Ops -Core** confirmed the shared-file boundary: this chat owns the feedback
 helper/test, its `test:checkout` entry, and only the import/final response in
 `savePaidOrderFulfillmentAddressOverrideAction`. The remaining Ops-owned findings were forwarded to
-that chat for offline code, tests and guide work. Its existing runtime edits and Ops guide remain
-outside this chat's commit. No emails, orders, provider actions or migrations are authorized.
+that chat for offline code, tests and guide work. This follow-up reviewed its completed commits and
+updated the release, transfer and tracking guides only. Ops code and its already-dirty guide were
+left untouched. Do not start another readiness implementation here. No emails, orders, provider
+actions or migrations are authorized.
 
 P0.6 remains open. P0.2 deployed E2E, live P0.4, full P0.5, native accessibility and full browser
 receipt download checks remain pending. Optional long-lived viewing links, broad search and bulk

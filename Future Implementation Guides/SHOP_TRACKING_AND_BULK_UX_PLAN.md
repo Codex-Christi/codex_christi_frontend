@@ -34,13 +34,15 @@ completed checks; the release guide owns release status and the wider order-flow
 | Tracking access/API | [Server handlers](../src/lib/shop/orderTracking/server.ts), [access cookies](../src/lib/shop/orderTracking/access.ts) and [code challenges](../src/lib/shop/orderTracking/challenges.ts) |
 | Purchase reads | [Tracking reader](../src/lib/shop/orderTracking/reader.ts), using the existing [history model](../src/lib/shop/orderHistory/model.ts) |
 | Saved fulfillment | [Tracking adapter](../src/lib/shop/orderTracking/savedMilestones.ts), using the shared [milestone projector](../src/lib/shop/checkout/readCustomerFulfillmentMilestone.ts) |
+| Saved delivery display | [Shared buyer progress](../src/components/UI/Shop/GlobalShopComponents/BuyerShipmentProgress.tsx) and [delivery timeline](../src/lib/shop/orderHistory/deliveryTimeline.ts), reused by Order desk and Account Order History |
 | Bulk page | [ParcelStudio](../src/app/shop/bulk-order/ParcelStudio.tsx) and [local styles](../src/app/shop/bulk-order/bulkOrder.module.css) |
 | Host routing/logout | [Shop routing](../src/lib/auth/domain-routing.ts) and [logout cookie cleanup](../src/lib/auth/logout-cookies.ts) |
 
 ### Verification record
 
-- All **56 focused offline tests** passed, including 15 tracking UI tests, both access-reset focus
-  regressions and the bulk compiled-blur regression. TypeScript and targeted ESLint passed.
+- Earlier page/access checks: all **56 focused offline tests** passed, including 15 tracking UI
+  tests, both access-reset focus regressions and the bulk compiled-blur regression. TypeScript and
+  targeted ESLint passed.
 - Rendered checks at 320/390/768/1280px covered guest/account states, long references and product
   names, code errors, empty/search states, details, split packages, keyboard controls and reduced
   motion. Long mobile item titles and prices now retain a readable column.
@@ -57,6 +59,21 @@ completed checks; the release guide owns release status and the wider order-flow
 - The in-app download controls stalled. Full browser download, native 200% zoom, actual VoiceOver
   speech and physical-device checks remain **pending**. Responsive screenshots and the
   accessibility tree do not establish those results. Live guest code delivery was not tested.
+
+Ops commit `1098f792` now uses the shared buyer progress panel on both tracking pages. Tracking
+numbers are visible without opening an accordion, above the timeline on mobile and beside it on
+desktop. The buyer timeline shows confirmed production, shipment and delivery milestones when
+their evidence is present; supplier payment, import and push history stay out of that timeline.
+Missing milestones are omitted. Account History keeps matched future package estimates
+separate from actual events; Order desk shows saved order milestones and package tracking without
+those estimates. A shipping label is not proof of shipment. Existing private access remains required.
+
+The follow-up offline review at `f40495ed` independently passed nine pure tests against isolated
+committed source with network access blocked: five admin timeline cases from `2c879767` and four
+buyer delivery cases from `1098f792`. They cover references, duplicates, holds, estimates, pending
+timestamps and delivery evidence. Ops recorded 61 tests and TypeScript against its staged snapshot
+before the buyer commit; that is separate evidence. This review did not repeat rendered checks or
+establish live provider, access, receipt-download or email acceptance. No runtime source was changed.
 
 The recorded checks sent no emails, created no orders, changed no provider state and ran no
 migrations. Local tests and UI checks do not establish deployed acceptance. P0.2 deployed E2E,

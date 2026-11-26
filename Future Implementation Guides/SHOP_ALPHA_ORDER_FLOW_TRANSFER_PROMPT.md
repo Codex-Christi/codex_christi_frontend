@@ -42,6 +42,10 @@ Prior tests and builds prove only their recorded source checkpoint, not deployme
   verified-email paid history, including completed orders, with five-row pages and labelled current-page
   filters. Private details/receipts, expiry, account-change cancellation, logout cleanup and keyboard
   focus reset are in place. Bulk orders remains a coming-soon page; it sends no enquiry or quote.
+- Ops commits `2c879767` and `1098f792` add saved admin/package timelines and shared buyer tracking
+  on Order desk and Account Order History. Tracking numbers appear without an accordion; confirmed
+  production/shipping events remain separate from estimates. Buyer views exclude supplier payment
+  and import details. These commits do not close P0.6's readiness gaps.
 - Local UI, offline, keyboard and reflow evidence is recorded in the UX plan. The footer link and focus
   fixes are complete. An existing receipt passed a bounded read-only PDF retrieval check and unauthenticated
   access was refused; the browser's full download flow remains unverified. Do not repeat completed checks
@@ -51,6 +55,10 @@ Prior tests and builds prove only their recorded source checkpoint, not deployme
   correction; only a successful ready check reports readiness passed. Seven offline tests passed,
   including the real form with a mocked action, captured toast calls and blocked network access.
   TypeScript, scoped lint and formatting passed. No live admin action was submitted.
+- The follow-up offline review used committed checkpoint `f40495ed` and inspected Ops's working
+  edits separately. Nine focused admin/buyer timeline tests passed against isolated committed source
+  with network access blocked. The failed/missing-reply, release-verification, item-comparison,
+  date, retry and correction-policy gaps below remain open. Only guides changed in this review.
 
 ## Current limits and pending acceptance
 
@@ -144,7 +152,7 @@ presence, a prepared local edit, a committed change and deployed acceptance are 
 | Readiness can save push verification from a failed envelope | Share strict release-evidence rules with the independent verification helper. |
 | Complete saved/provider item matching is unproven | Compare missing/extra/changed SKU and quantity lines against the trusted snapshot with the checkout owner. |
 | Missing/invalid provider dates pass as age zero | Define and test blocked/manual review; do not select a new release window. |
-| Readiness retries/escalation are incomplete | Respect retryability and bound retries; preserve existing indexing, correction-grace and email-attempt limits. |
+| Readiness retries/escalation are incomplete | Respect retryability and bound retries; preserve existing indexing, correction-grace, email-attempt limits and generic scanner alerts. Those alerts do not provide failure-specific escalation for every worker error. |
 | Mismatch action differs from the guide | Agree on recipient/action before broadening one-attempt invalid-US self-service or country coverage. |
 | Customer correction retains the old receipt | Settle the intended receipt address and add a narrow checkpoint if needed, without payment/Django replay. |
 | Address-edit role wording differs from the contract | Reconcile `shop.recovery.run` with master-admin wording; retain password/reason/audit safeguards for invalid-address/manual-release exceptions. |
@@ -156,6 +164,10 @@ It confirmed that this chat owns only the feedback helper/test, its `test:checko
 import/final response in `savePaidOrderFulfillmentAddressOverrideAction`. Do not include the Ops
 chat's other edits or guide in this chat's commit. Permissions, provider settings and the live-action
 limits above remain unchanged.
+
+This chat's remaining role is independent review and guide upkeep as Ops closes these gaps. The
+reviewed timeline commits and admin-feedback fix are complete locally; they are not evidence that
+readiness work or deployed acceptance is complete. Leave Ops code and its working guide untouched.
 
 After P0.6, follow the release guide for remaining push-setting gaps, notification triggers, bounded
 scheduled/lifecycle processing, approved policy text and staged acceptance. Do not jump to P1 webhooks.
