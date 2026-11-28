@@ -108,10 +108,10 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
   useEffect(() => {
     if (!api) return;
     const onSelect = () => setCurrentItem(api.selectedScrollSnap());
-    api.on('select', onSelect);
+    api.on('select', onSelect).on('reInit', onSelect);
     onSelect();
     return () => {
-      api.off?.('select', onSelect);
+      api.off('select', onSelect).off('reInit', onSelect);
     };
   }, [api]);
 
@@ -124,14 +124,14 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
   );
 
   const slides = useMemo(() => images.map((src) => ({ src })), [images]);
-  const safeCurrentItem = images.length === 1 ? 0 : currentItem;
+  const safeCurrentItem = currentItem < images.length ? currentItem : 0;
 
   return (
     <div className={styles.galleryPanel} id='mainGallery'>
       {/* Thumbnails */}
       <ThumbsPanel
         images={images}
-        currentIndex={currentItem}
+        currentIndex={safeCurrentItem}
         onSelect={(i) => scrollTo(i)}
         metaTitle={metadata?.title}
         loader={loader}
@@ -141,10 +141,11 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
       <div className={styles.galleryMainColumn}>
         <MainStage
           images={images}
+          activeIndex={safeCurrentItem}
           metaTitle={metadata?.title}
           setOpen={setOpen}
           api={api}
-          setApi={(a) => setApi(a)}
+          setApi={setApi}
           loader={loader}
         />
         <ActionButtons productTitle={metadata?.title ?? 'Product'} setOpen={setOpen} />

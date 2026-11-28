@@ -19,6 +19,7 @@ import styles from '../ProductDetails.module.css';
 
 function MainStage({
   images,
+  activeIndex,
   metaTitle,
   setOpen,
   api,
@@ -26,6 +27,7 @@ function MainStage({
   loader,
 }: {
   images: string[];
+  activeIndex: number;
   metaTitle?: string;
   setOpen: (v: boolean) => void;
   api: CarouselApi | null;
@@ -57,7 +59,8 @@ function MainStage({
       >
         <CarouselContent>
           {images.map((src, i) => {
-            const shouldRenderImage = i === 0 || renderDeferredImages;
+            const isActive = i === activeIndex;
+            const shouldRenderImage = i === 0 || isActive || renderDeferredImages;
 
             return (
               <CarouselItem key={i} className='basis-full'>
@@ -70,8 +73,8 @@ function MainStage({
                       {...imagePreventDefaults}
                       {...mainGalleryImageProps}
                       priority={i === 0}
-                      fetchPriority={i === 0 ? 'high' : 'low'}
-                      loading={i === 0 ? 'eager' : 'lazy'}
+                      fetchPriority={i === 0 ? 'high' : isActive ? 'auto' : 'low'}
+                      loading={i === 0 || isActive ? 'eager' : 'lazy'}
                       className={styles.mediaFill}
                       fill
                       src={loader.srcWithRetry(src, i)}
