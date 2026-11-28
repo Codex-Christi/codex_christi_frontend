@@ -77,7 +77,7 @@ async function checkOrderDesk(contents: string) {
           return request(call);
         };
         const settle = () => new Promise(resolve=>setTimeout(resolve,10));
-        const mount = async () => act(async()=>{root.render(<OrderDesk />);await settle();});
+        const mount = async (props = {}) => act(async()=>{root.render(<OrderDesk {...props} />);await settle();});
         const buttonNamed=label=>[...document.querySelectorAll('button')].find(button=>button.textContent.trim()===label||button.getAttribute('aria-label')===label);
         const click = async label => {
           const element=buttonNamed(label);
@@ -179,6 +179,16 @@ async function checkOrderDesk(contents: string) {
   assert.equal(run.status, 0, `${run.error?.message ?? ''}\n${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /order desk check passed/u);
 }
+
+test('an email link fills the reference without granting access or requesting a code', async () => {
+  await checkOrderDesk(`
+    await mount({initialReference:'fixture-guest'});
+    assert.equal(document.getElementById('tracking-reference').value,'fixture-guest');
+    assert.equal(document.getElementById('tracking-email').value,'');
+    assert.ok(calls.every(call=>call.method==='GET' && call.url.pathname===endpoint));
+    assert.doesNotMatch(document.body.textContent,/Private fixture tee|Email verified/);
+  `);
+});
 
 test('guest lookup keeps orders private until verification and includes completed email history', async () => {
   await checkOrderDesk(`

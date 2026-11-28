@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { runPayPalRecoveryScanner } from '@/lib/paypal/txLedger/recoveryScanner';
 import { runMerchizeFulfillmentLifecycleScanner } from '@/lib/merchizeFulfillmentOps/fulfillmentLifecycleScanner';
 import { sendPendingCustomerNotifications } from '@/lib/paypal/txLedger/customerNotificationOutbox';
+import { sendPendingAdminRecoveryNotifications } from '@/lib/paypal/txLedger/adminNotificationOutbox';
+import { recordScheduledRecoveryHealth } from '@/lib/paypal/txLedger/scheduledRecoveryHealth';
 import { isRecoveryScannerEnabled } from '@/lib/paypal/txLedger/processingPolicy';
 import { assertShopOpsMutationAllowed } from '@/lib/prisma/shop/shopOpsDataTarget';
 
@@ -17,6 +19,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    assertShopOpsMutationAllowed();
     const [payment, fulfillment] = await Promise.allSettled([
       runPayPalRecoveryScanner(),
       runMerchizeFulfillmentLifecycleScanner(),
@@ -24,11 +27,13 @@ export async function POST(req: NextRequest) {
     const paymentRecovery = payment.status === 'fulfilled' ? payment.value : { ok: false };
     const fulfillmentLifecycle = fulfillment.status === 'fulfilled' ? fulfillment.value : { ok: false };
     let customerNotifications = { ok: true, enabled: false, sent: 0, failed: 0 };
+    let adminNotifications = { ok: true, sent: 0 };
     if (isRecoveryScannerEnabled()) {
-      assertShopOpsMutationAllowed();
       const emails = await sendPendingCustomerNotifications().catch(() => null);
+      const admin = await sendPendingAdminRecoveryNotifications(25, true).catch(() => null);
+      adminNotifications = { ok: !!admin && admin.every((r) => r.ok || 'skipped' in r), sent: admin?.filter((r) => r.ok).length ?? 0 };
       const sent = emails?.filter((email) => email.ok).length ?? 0;
-      const failed = (emails?.length ?? 0) - sent;
+      const failed = emails?.filter((email) => !email.ok && !('skipped' in email)).length ?? 0;
       customerNotifications = {
         ok: emails !== null && failed === 0,
         enabled: true,
@@ -37,12 +42,23 @@ export async function POST(req: NextRequest) {
       };
     }
     const result = {
-      ok: paymentRecovery.ok && fulfillmentLifecycle.ok && customerNotifications.ok,
+      ok: paymentRecovery.ok && fulfillmentLifecycle.ok && customerNotifications.ok && adminNotifications.ok,
       paymentRecovery,
       fulfillmentLifecycle,
       customerNotifications,
+      adminNotifications,
     };
-    return NextResponse.json(result, { status: result.ok ? 200 : 207 });
+    const bothEnabled = payment.status === 'fulfilled' && payment.value.enabled &&
+      fulfillment.status === 'fulfilled' && fulfillment.value.enabled;
+    const healthRecorded = await recordScheduledRecoveryHealth({
+      outcome: !result.ok ? 'partial' : bothEnabled ? 'success' : 'disabled',
+      paymentCandidates: payment.status === 'fulfilled' ? payment.value.candidates.length : null,
+      fulfillmentCandidates: fulfillment.status === 'fulfilled'
+        ? fulfillment.value.candidates.length + (fulfillment.value.holdSync?.candidates ?? 0) : null,
+      emailsSent: customerNotifications.sent + adminNotifications.sent,
+    }).then(() => true, () => false);
+    return NextResponse.json({ ...result, ok: result.ok && healthRecorded, healthRecorded },
+      { status: result.ok && healthRecorded ? 200 : 207 });
   } catch {
     console.error('[paypal.recovery_scanner.failed]');
     return NextResponse.json({ ok: false, error: 'The scheduled recovery run could not complete.' }, { status: 500 });

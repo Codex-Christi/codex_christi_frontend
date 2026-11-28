@@ -22,19 +22,21 @@ import { filterOrders, formatOrderDate, orderGroup, type OrderFilter } from './o
 import { useOrderDesk } from './useOrderDesk';
 import styles from '../orderDesk.module.css';
 
-export default function OrderDesk(props: { signInHref?: string }) {
+export default function OrderDesk(props: { signInHref?: string; initialReference?: string }) {
   const identity = useAuthStore((state) => `${state.accountOwnerId ?? ''}:${state.status}`);
   return <OrderDeskContent key={identity} {...props} />;
 }
 
 function OrderDeskContent({
   signInHref = '/shop/auth/login?next=%2Fshop%2Ftrack-order',
+  initialReference = '',
 }: {
   signInHref?: string;
+  initialReference?: string;
 }) {
   const desk = useOrderDesk();
   const [email, setEmail] = useState('');
-  const [reference, setReference] = useState('');
+  const [reference, setReference] = useState(initialReference);
   const [withoutReference, setWithoutReference] = useState(false);
   const [code, setCode] = useState('');
   const [query, setQuery] = useState('');

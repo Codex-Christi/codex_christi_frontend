@@ -11,6 +11,7 @@ import {
 } from '@/lib/paypal/txLedger/adminNotificationOutbox';
 import {
   enqueueCustomerFulfillmentMilestoneNotification,
+  enqueueCustomerShipmentWithTracking,
 } from '@/lib/paypal/txLedger/customerNotificationOutbox';
 import type { ShopFulfillmentNotice } from '@/lib/shop/email/templates';
 import { shipmentSummary, VERIFIED_MERCHIZE_DELIVERY_STATUS } from './customerTracking';
@@ -71,6 +72,7 @@ export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt:
       productionGateStatus: true,
       pushVerifiedAt: true,
       lastProgressSyncAt: true,
+      lastTrackingSyncAt: true,
       lastCostCheckAt: true,
       costReviewStatus: true,
       deliveryStatus: true,
@@ -91,7 +93,15 @@ export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt:
   const notice = order.heldAt || invoiceUnpaid ? null : pickCustomerLifecycleNotice({
     ...order, pushVerifiedAt: order.pushVerifiedAt,
   }, scanStartedAt);
-  if (!invoiceUnpaid && !notice) return;
+  const progressForTracking = order.lastTrackingSyncAt &&
+    order.lastTrackingSyncAt >= scanStartedAt && order.lastProgressSyncAt &&
+    order.lastProgressSyncAt >= scanStartedAt
+    ? readExternalOrderProgress(order.merchizeProgressPayload, order)
+    : null;
+  const trackingReady = progressForTracking && !progressForTracking.completed.includes('delivered') &&
+    shipmentSummary(order.merchizeTrackingPayload, order.merchizeExternalOrderNumber)
+      .packages.some((pack) => pack.status !== 'Shipment cancelled' && (pack.trackingNumber || pack.trackingUrl));
+  if (!invoiceUnpaid && (order.heldAt || (!notice && !trackingReady))) return;
 
   const row = await paypalTxLedger.paypalIntent.findUnique({ where: { orderToken } });
   if (row?.status !== 'completed' || !row.processingCompletedAt ||
@@ -122,7 +132,13 @@ export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt:
       severity: ADMIN_NOTIFICATION_SEVERITY.WARNING,
     });
     if (alert.created > 0) await sendPendingAdminRecoveryNotificationsForOrder(orderToken);
-  } else if (notice) {
-    await enqueueCustomerFulfillmentMilestoneNotification(notice, contact);
+  } else if (notice === 'shipment' && trackingReady) {
+    await enqueueCustomerShipmentWithTracking(contact);
+  } else {
+    if (notice) await enqueueCustomerFulfillmentMilestoneNotification(notice, contact);
+    if (trackingReady && !progressForTracking?.completed.includes('shipment_started')) {
+      await enqueueCustomerFulfillmentMilestoneNotification('tracking', contact);
+    }
   }
+  return 'succeeded';
 }

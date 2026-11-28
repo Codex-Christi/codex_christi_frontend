@@ -10,6 +10,8 @@ import {
 import { customerAddressCorrectionState } from '@/lib/shop/checkout/customerAddressCorrection';
 import { getCanonicalPaymentProjectionState } from './canonicalPaymentProjectionState';
 import { isAcceptedDjangoFulfillmentProcessResponse } from './fulfillmentProcessResponse';
+import { customerNoticeEvidence } from '@/lib/merchizeFulfillmentOps/customerNoticeEvidence';
+import { requestDidNotReachMailService } from './mailSubmission';
 
 const DEFAULT_PENDING_SEND_LIMIT = 25;
 const MAX_AUTOMATIC_ATTEMPTS = 3;
@@ -22,6 +24,7 @@ export const CUSTOMER_NOTIFICATION_TYPE = {
   PAID_ORDER_FULFILLMENT_PUSH_VERIFIED: 'paid_order_fulfillment_push_verified',
   PAID_ORDER_ADDRESS_CORRECTION_REQUIRED: 'paid_order_address_correction_required',
   PAID_ORDER_PRODUCTION_STARTED: 'paid_order_production_started',
+  PAID_ORDER_TRACKING_READY: 'paid_order_tracking_ready',
   PAID_ORDER_SHIPMENT_STARTED: 'paid_order_shipment_started',
   PAID_ORDER_DELIVERED: 'paid_order_delivered',
 } as const;
@@ -29,6 +32,7 @@ export const CUSTOMER_NOTIFICATION_TYPE = {
 const milestoneTypes = {
   received: CUSTOMER_NOTIFICATION_TYPE.PAID_ORDER_RECEIVED,
   production: CUSTOMER_NOTIFICATION_TYPE.PAID_ORDER_PRODUCTION_STARTED,
+  tracking: CUSTOMER_NOTIFICATION_TYPE.PAID_ORDER_TRACKING_READY,
   shipment: CUSTOMER_NOTIFICATION_TYPE.PAID_ORDER_SHIPMENT_STARTED,
   delivery: CUSTOMER_NOTIFICATION_TYPE.PAID_ORDER_DELIVERED,
 } as const;
@@ -78,14 +82,6 @@ function normalizeEmail(email: string) {
   return email.trim().toLowerCase();
 }
 
-function requestDidNotReachMailService(error: unknown) {
-  const cause = error instanceof Error ? error.cause : null;
-  const readCode = (value: unknown) =>
-    value && typeof value === 'object' && 'code' in value ? value.code : null;
-  return ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']
-    .includes(String(readCode(cause) ?? readCode(error)));
-}
-
 export async function enqueueCustomerFulfillmentPushVerifiedNotification(props: EnqueueCustomerFulfillmentPushVerifiedProps) {
   return enqueueCustomerNotification(CUSTOMER_NOTIFICATION_TYPE.PAID_ORDER_FULFILLMENT_PUSH_VERIFIED, props);
 }
@@ -101,6 +97,39 @@ export async function enqueueCustomerFulfillmentMilestoneNotification(
   return enqueueCustomerNotification(milestoneTypes[notice], props, true);
 }
 
+/** Queue shipment and reserve the tracking notice together when one email covers both. */
+export async function enqueueCustomerShipmentWithTracking(
+  contact: EnqueueCustomerFulfillmentPushVerifiedProps,
+) {
+  const shipmentKey = `${milestoneTypes.shipment}:${contact.orderToken}`;
+  const trackingKey = `${milestoneTypes.tracking}:${contact.orderToken}`;
+  return paypalTxLedger.$transaction(async (tx) => {
+    const outbox = tx.customerNotificationOutbox;
+    const notices = await outbox.findMany({
+      where: { dedupeKey: { in: [shipmentKey, trackingKey] } },
+      select: { dedupeKey: true, status: true },
+    });
+    const shipment = notices.find((notice) => notice.dedupeKey === shipmentKey);
+    const tracking = notices.find((notice) => notice.dedupeKey === trackingKey);
+    if (!shipment) await enqueueCustomerFulfillmentMilestoneNotification('shipment', { ...contact, db: tx });
+    if (shipment?.status === CUSTOMER_NOTIFICATION_STATUS.SENT) {
+      // A number published after the shipment email merits its own update.
+      if (!tracking) await enqueueCustomerFulfillmentMilestoneNotification('tracking', { ...contact, db: tx });
+      return;
+    }
+    if (!tracking) {
+      await enqueueCustomerNotification(milestoneTypes.tracking, { ...contact, db: tx }, true,
+        CUSTOMER_NOTIFICATION_STATUS.SUPPRESSED);
+    }
+    if (!tracking || tracking.status === 'pending' || tracking.status === 'failed') {
+      await outbox.updateMany({
+        where: { dedupeKey: trackingKey, status: { in: ['pending', 'failed'] } },
+        data: { status: CUSTOMER_NOTIFICATION_STATUS.SUPPRESSED, lastErrorMessage: null },
+      });
+    }
+  });
+}
+
 async function enqueueCustomerNotification(type: (typeof CUSTOMER_NOTIFICATION_TYPE)[keyof typeof CUSTOMER_NOTIFICATION_TYPE], {
   db = paypalTxLedger,
   orderToken,
@@ -108,7 +137,9 @@ async function enqueueCustomerNotification(type: (typeof CUSTOMER_NOTIFICATION_T
   customerName,
   customerEmail,
   receiptLink,
-}: EnqueueCustomerFulfillmentPushVerifiedProps, oncePerOrder = false) {
+}: EnqueueCustomerFulfillmentPushVerifiedProps, oncePerOrder = false,
+status: typeof CUSTOMER_NOTIFICATION_STATUS.PENDING | typeof CUSTOMER_NOTIFICATION_STATUS.SUPPRESSED =
+  CUSTOMER_NOTIFICATION_STATUS.PENDING) {
   const outbox = getCustomerNotificationOutboxDelegate(db);
   const recipient = normalizeEmail(customerEmail);
 
@@ -138,7 +169,7 @@ async function enqueueCustomerNotification(type: (typeof CUSTOMER_NOTIFICATION_T
         orderToken,
         paypalOrderId,
         type,
-        status: CUSTOMER_NOTIFICATION_STATUS.PENDING,
+        status,
         dedupeKey,
         recipient,
         payload,
@@ -177,7 +208,7 @@ async function sendCustomerNotificationRow(
     data: { status: CUSTOMER_NOTIFICATION_STATUS.SENDING, lastAttemptAt: new Date() },
   });
   if (claimed.count !== 1) {
-    return { id: row.id, ok: false as const, error: 'The notice is already being sent or has been handled.' };
+    return { id: row.id, ok: false as const, skipped: true, error: 'The notice is already being sent or has been handled.' };
   }
 
   let submitted = false;
@@ -196,12 +227,31 @@ async function sendCustomerNotificationRow(
       normalizeEmail(current.customerEmail) === row.recipient &&
       (isAddressNotice
         ? !current.processingCompletedAt && customerAddressCorrectionState(current) === 'required'
-        : current.djangoPaymentSaveCustomId &&
+        : milestone === 'received' || (current.djangoPaymentSaveCustomId &&
           isAcceptedDjangoFulfillmentProcessResponse(current.merchizeFulfillmentResponsePayload) &&
-          (milestone === 'received' || (current.status === 'completed' && current.processingCompletedAt)));
+          current.status === 'completed' && current.processingCompletedAt));
     if (!stillEligible) {
       await outbox.update({ where: { id: row.id }, data: { status: CUSTOMER_NOTIFICATION_STATUS.SUPPRESSED } });
-      return { id: row.id, ok: false as const, error: 'The order no longer qualifies for this notice.' };
+      return { id: row.id, ok: false as const, skipped: true, error: 'The order no longer qualifies for this notice.' };
+    }
+    if (!isAddressNotice && milestone !== 'received') {
+      let evidence = await customerNoticeEvidence(milestone ?? 'preparation', current);
+      if (evidence === 'check_shipment_notice') {
+        const shipment = await outbox.findUnique({
+          where: { dedupeKey: `${milestoneTypes.shipment}:${row.orderToken}` },
+          select: { status: true, sentAt: true },
+        });
+        // A tracking number first published after the shipment email still merits a notice.
+        evidence = shipment?.status === 'sent' && shipment.sentAt && shipment.sentAt <= row.createdAt
+          ? 'send' : shipment ? 'suppress' : 'defer';
+      }
+      if (evidence !== 'send') {
+        await outbox.update({ where: { id: row.id }, data: {
+          status: evidence === 'defer' ? CUSTOMER_NOTIFICATION_STATUS.PENDING : CUSTOMER_NOTIFICATION_STATUS.SUPPRESSED,
+          lastErrorMessage: evidence === 'defer' ? 'Waiting for current fulfillment evidence.' : null,
+        } });
+        return { id: row.id, ok: false as const, skipped: true, error: 'This update is not current.' };
+      }
     }
     const email = isAddressNotice
       ? buildShopAddressCorrectionEmail(row.orderToken)
@@ -284,7 +334,9 @@ export async function sendPendingCustomerNotifications({
     where: {
       orderToken,
       OR: [
-        { status: CUSTOMER_NOTIFICATION_STATUS.PENDING },
+        { status: CUSTOMER_NOTIFICATION_STATUS.PENDING, OR: [
+          { lastAttemptAt: null }, { lastAttemptAt: { lte: new Date(Date.now() - RETRY_DELAY_MS) } },
+        ] },
         {
           status: CUSTOMER_NOTIFICATION_STATUS.FAILED,
           attemptCount: { lt: MAX_AUTOMATIC_ATTEMPTS },

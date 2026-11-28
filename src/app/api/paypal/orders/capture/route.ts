@@ -29,6 +29,7 @@ import {
   type CanonicalPaymentFailureNotificationContext,
 } from '@/lib/paypal/txLedger/canonicalPaymentFailureNotification';
 import { commitOptimisticLedgerTransition } from '@/lib/paypal/txLedger/optimisticLedgerTransition';
+import { commitCaptureWithNotice } from '@/lib/paypal/txLedger/commitCaptureWithNotice';
 import {
   buildPayPalCaptureFailureLedgerTransition,
   buildPayPalWebhookLedgerTransition,
@@ -163,6 +164,9 @@ export async function POST(req: Request) {
         };
       },
       commit: async (latest, transition) => {
+        if (transition.shouldScheduleFulfillment) {
+          return commitCaptureWithNotice(latest, transition.data as Prisma.PaypalIntentUpdateManyMutationInput, after);
+        }
         const updated = await paypalTxLedger.paypalIntent.updateMany({
           where: { orderToken, status: latest.status, updatedAt: latest.updatedAt },
           data: transition.data as Prisma.PaypalIntentUpdateManyMutationInput,

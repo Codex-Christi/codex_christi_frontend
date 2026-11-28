@@ -118,6 +118,10 @@ const lifecycleCopy = {
     heading: 'Your order is in production',
     message: 'Production has started. You can check your order page for shipment updates.',
   },
+  tracking: {
+    heading: 'Tracking is ready',
+    message: 'Carrier tracking is available for your order. The carrier may not have received the package yet.',
+  },
   shipment: {
     heading: 'Shipment has started',
     message: 'At least part of your order has shipped. Open your order for the latest package and tracking details.',
@@ -131,6 +135,8 @@ const lifecycleCopy = {
 export type ShopFulfillmentNotice = keyof typeof lifecycleCopy;
 
 export function buildShopFulfillmentMilestoneEmail(notice: ShopFulfillmentNotice, orderToken: string) {
+  if (!orderToken?.trim()) throw new Error('An order reference is required.');
+  const showTracking = notice === 'tracking' || notice === 'shipment' || notice === 'delivery';
   const { heading, message } = lifecycleCopy[notice];
   return {
     senderName,
@@ -141,8 +147,10 @@ export function buildShopFulfillmentMilestoneEmail(notice: ShopFulfillmentNotice
       heading,
       paragraphs: [message],
       action: {
-        label: 'View your order',
-        href: getShopSiteUrl(`/shop/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`),
+        label: showTracking ? 'View delivery updates' : 'View your order',
+        href: getShopSiteUrl(showTracking
+          ? `/shop/track-order?reference=${encodeURIComponent(orderToken)}`
+          : `/shop/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`),
       },
       footerText: 'For your privacy, you may need to verify access before viewing your order.',
     }),

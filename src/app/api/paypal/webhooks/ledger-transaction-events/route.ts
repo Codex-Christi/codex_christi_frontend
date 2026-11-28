@@ -21,6 +21,7 @@ import { refreshPaidOrderRecoveryProjectionSafely } from '@/lib/paypal/txLedger/
 import { notifyCanonicalPaymentFailure } from '@/lib/paypal/txLedger/canonicalPaymentFailureNotification';
 import { commitOptimisticLedgerTransition } from '@/lib/paypal/txLedger/optimisticLedgerTransition';
 import { buildPayPalWebhookLedgerTransition } from '@/lib/paypal/txLedger/payPalWebhookLedgerTransition';
+import { commitCaptureWithNotice } from '@/lib/paypal/txLedger/commitCaptureWithNotice';
 import type { Prisma } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
 
 export const runtime = 'nodejs';
@@ -130,6 +131,9 @@ async function updateLedgerFromWebhook(args: {
       buildPayPalWebhookLedgerTransition(row, args.eventType, args.webhookResource),
     commit: async (row, transition) => {
       if (!transition.data) return true;
+      if (args.eventType === 'PAYMENT.CAPTURE.COMPLETED' && transition.shouldScheduleFulfillment) {
+        return commitCaptureWithNotice(row, transition.data as Prisma.PaypalIntentUpdateManyMutationInput, after);
+      }
       const updated = await paypalTxLedger.paypalIntent.updateMany({
         where: {
           orderToken: args.orderToken,

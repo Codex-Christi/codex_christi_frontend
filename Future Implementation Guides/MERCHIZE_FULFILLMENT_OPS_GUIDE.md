@@ -1458,11 +1458,13 @@ it does not charge the buyer, top up the store, or push the order. Rejected or m
 invoices leave the last good invoice snapshot and check time intact. The saved internal order
 code takes precedence over an external-number alias when reading progress and packages.
 
-The app queues **Order received** when the verified capture and Django payment record are
-followed by an accepted Django fulfillment handoff. The accepted 201 with missing details
-qualifies; release, supplier payment, and tracking are not prerequisites. The app saves the
-handoff and queues the email together, then attempts delivery as soon as the transaction
-commits. It does not resend for an existing accepted handoff or backfill older orders.
+**Pass 2, implemented locally:** The capture route, the PayPal capture webhook and payment
+reconciliation queue **Order received** in the same transaction that records a verified
+capture. Authorization, pending capture, and mismatched payment evidence do not qualify.
+The email confirms payment, not supplier acceptance or production. Sending does not delay
+the checkout response. If the request ends before dispatch, the scheduled sender picks up
+the saved notice. The accepted Django handoff remains a fallback for earlier purchases and
+uses the same per-order key; it cannot create a second notice. There is no historical bulk send.
 The same immediate send applies when the app saves an actionable address issue and queues
 **Check your delivery address**. Pending validation alone does not trigger that email.
 
@@ -1472,12 +1474,21 @@ verified release. The milestone must have a completed actual time on or after ou
 verification and within the last 24 hours; this path does not backfill older emails. Full
 delivery requires matching package evidence. Pending milestones, estimates, and a label alone
 do not qualify. The email links to verified order access instead of embedding a tracking number
-or supplier details.
+or supplier details. Before sending, recheck the saved release, order identity, hold, cancellation,
+and relevant milestone or package. A hold defers the notice; cancellation or a later milestone
+suppresses an obsolete update. A shipment notice covers tracking when both arrive together.
+Tracking, shipment and delivery emails open Order desk with the local reference prefilled;
+that reference does not prove ownership or bypass the separate verification.
 
 With `PAYPAL_TX_LEDGER_RECOVERY_SCANNER_ENABLED=true`, the existing authenticated recovery
 job sends other customer updates in batches and picks up urgent notices still waiting
 or eligible for retry. Both paths claim the same queue row so only one can send it.
 There is no new schedule. An open checkout or Order History page is not needed.
+The same job also claims pending admin emails. **Paid Order Recovery → Scheduled recovery**
+shows the last recorded run and last successful run for the selected data target, counts of
+checks and fallback emails, and current pending email counts. An empty successful run differs
+from no recorded run. These counts exclude immediate sends. If the job cannot save the run
+summary, it returns a partial result; a deployed schedule and real inbox still need verification.
 The worker can retry a confirmed connection failure after 15 minutes, up to three automatic
 attempts. Admins can retry a failed notice. If submission is uncertain, check ZeptoMail;
 the app blocks resending that notice to avoid a duplicate.

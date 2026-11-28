@@ -9,6 +9,7 @@ import {
 } from '@/lib/paypal/txLedger/adminPaidOrderRecovery';
 import { getLatestAdminPaidOrderRecoveryScannerRun } from './actions';
 import { getShopOpsDataTargetView } from '@/lib/prisma/shop/shopOpsDataTarget';
+import { readScheduledRecoveryHealth } from '@/lib/paypal/txLedger/scheduledRecoveryHealth';
 
 type AdminPaidOrderRecoveryPageProps = {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
@@ -40,19 +41,21 @@ export default async function AdminPaidOrderRecoveryPage({
     returnPath: '/admin/shop/paid-order-recovery',
   });
 
-  const [recoveryList, latestScannerRun] = await Promise.all([
+  const [recoveryList, latestScannerRun, jobHealth] = await Promise.all([
     listAdminPaidOrderRecoveryRows({
       filters,
       page,
       pageSize,
     }),
     getLatestAdminPaidOrderRecoveryScannerRun().catch(() => null),
+    readScheduledRecoveryHealth().catch(() => null),
   ]);
 
   return (
     <AdminShopPaidOrderRecoveryClient
       recoveryList={recoveryList}
       latestScannerRun={latestScannerRun}
+      jobHealth={jobHealth}
       shopOpsDataTarget={getShopOpsDataTargetView()}
     />
   );

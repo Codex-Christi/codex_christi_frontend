@@ -13,7 +13,11 @@ import { runPaidFulfillmentProcessing } from '@/lib/paypal/txLedger/runPaidFulfi
 import { VERIFIED_MERCHIZE_DELIVERY_STATUS } from './customerTracking';
 import { readExternalOrderProgress } from './externalOrderProgress';
 import { readSupplierInvoice } from './supplierInvoice';
-import { pickCustomerLifecycleNotice } from './notifyMerchizeLifecycle';
+import { notifyMerchizeLifecycle, pickCustomerLifecycleNotice } from './notifyMerchizeLifecycle';
+
+import { commitCaptureWithNotice } from '@/lib/paypal/txLedger/commitCaptureWithNotice';
+import { readScheduledRecoveryHealth } from '@/lib/paypal/txLedger/scheduledRecoveryHealth';
+import { sendPendingAdminRecoveryNotifications, sendPendingAdminRecoveryNotificationsForOrder } from '@/lib/paypal/txLedger/adminNotificationOutbox';
 
 const orderToken = 'fixture-funding-order';
 const reference = {
@@ -159,7 +163,7 @@ test('scheduled sync observes funding and package milestones without paying, imp
   const start = new Date('2026-11-23T10:00:00Z');
   t.mock.timers.enable({ apis: ['Date'], now: start });
   const amount = { value: '40.00', currencyCode: 'USD' };
-  const row = {
+  const row: Row = {
     orderToken, status: 'completed', customerName: 'Test Buyer', customerEmail: 'buyer@example.test',
     createdAt: start, updatedAt: start,
     canonicalOrderSnapshot: null, canonicalOrderSnapshotVersion: null, canonicalOrderSnapshotHash: null,
@@ -176,19 +180,33 @@ test('scheduled sync observes funding and package milestones without paying, imp
     productionGateStatus: 'push_verified', updatedAt: start, deliveryStatus: null,
   };
   const paidRows = [row];
+  const fulfillmentRows = [order];
   const adminNotices: Row[] = [], customerNotices: Row[] = [], attempts: Row[] = [];
   const ledger = {
     paypalIntent: fixtureTable(paidRows),
     paypalWebhookEvent: fixtureTable([]), paidOrderRecoveryProjection: fixtureTable([]),
     adminNotificationOutbox: fixtureTable(adminNotices), customerNotificationOutbox: fixtureTable(customerNotices),
+    $transaction: (run: (tx: unknown) => Promise<unknown>) => run(ledger),
   };
   const ops = {
-    merchizeFulfillmentOrder: fixtureTable([order]), merchizeFulfillmentSyncAttempt: fixtureTable(attempts),
+    merchizeFulfillmentOrder: fixtureTable(fulfillmentRows), merchizeFulfillmentSyncAttempt: fixtureTable(attempts),
     merchizeFulfillmentItem: fixtureTable([]),
     $transaction: (run: (tx: unknown) => Promise<unknown>) => run(ops),
   };
   global.__paypalTxLedger__ = ledger as unknown as NonNullable<typeof global.__paypalTxLedger__>;
   global.__merchizeFulfillmentOpsPrisma__ = ops as unknown as NonNullable<typeof global.__merchizeFulfillmentOpsPrisma__>;
+
+  const previousAdmin = global.__adminOpsLedgerPrisma__;
+  const previousUrl = process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL;
+  process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL = 'postgresql://fixture@localhost:1/unused';
+  global.__adminOpsLedgerPrisma__ = {
+    adminAuditLog: fixtureTable([]), adminNotificationRecipientGroup: fixtureTable([]), adminUser: fixtureTable([]),
+  } as unknown as NonNullable<typeof previousAdmin>;
+  t.after(() => {
+    global.__adminOpsLedgerPrisma__ = previousAdmin;
+    if (previousUrl === undefined) delete process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL;
+    else process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL = previousUrl;
+  });
 
   const emails: Array<{ subject: string; htmlbody?: string; recipient: string }> = [];
   let failShipment = false;
@@ -212,6 +230,7 @@ test('scheduled sync observes funding and package milestones without paying, imp
   let shipment: string | null = null;
   let delivery: string | null = null;
   let packageStatuses: string[] = [];
+  let carrierPublished = false;
   const requests: string[] = [];
   const blockedRequests: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
@@ -237,8 +256,11 @@ test('scheduled sync observes funding and package milestones without paying, imp
     ] }]);
     if (route === 'tracking') return ok(packageStatuses.map((shipment_status, index) => ({
       ...invoiceRow, _id: `fixture-package-${index}`, package_count: packageStatuses.length,
-      status: 'fulfilled', shipment_status, tracking_company: 'USPS', tracking_number: 'FIXTURE-NUMBER',
-      tracking_url: 'https://tools.usps.com/tracking?test=fixture', has_tracking: true,
+      status: 'fulfilled', shipment_status, has_tracking: true,
+      ...(carrierPublished ? {
+        tracking_company: 'USPS', tracking_number: 'FIXTURE-NUMBER',
+        tracking_url: 'https://tools.usps.com/tracking?test=fixture',
+      } : {}),
     })));
     if (route === 'send-to-fulfillment-date') return ok({ is_pushed: true, is_failed: false });
     if (route === 'unfulfilled') return ok([item]);
@@ -260,9 +282,14 @@ test('scheduled sync observes funding and package milestones without paying, imp
     return result;
   };
   const buyerSubjects = () => emails.filter((mail) => mail.recipient === 'buyer@example.test').map((mail) => mail.subject);
+  assert.equal((await readScheduledRecoveryHealth()).lastSuccess, null);
   const savedProgress = () => readExternalOrderProgress(order.merchizeProgressPayload, reference);
   await scan();
   assert.equal(order.costReviewStatus, 'pending');
+  const health = await readScheduledRecoveryHealth();
+  assert.equal(health.outcome, 'success');
+  assert.ok(health.lastSuccess);
+  assert.equal(health.buyers, 0);
   assert.equal(emails.length, 0);
   invoice = { status: 'pending', currency: 'USD', amount: 20 };
   await scan();
@@ -270,6 +297,14 @@ test('scheduled sync observes funding and package milestones without paying, imp
   assert.equal(order.costReviewStatus, 'unpaid');
   assert.equal(adminNotices.filter((note) => note.errorCode === 'MERCHIZE_SUPPLIER_INVOICE_UNPAID').length, 1);
   assert.equal(emails.filter((mail) => mail.recipient === 'ops@example.test').length, 1);
+  const pendingAdmin = { ...adminNotices[0], id: 'fixture-global-fallback', status: 'pending', attemptCount: 0 };
+  adminNotices.push(pendingAdmin);
+  assert.equal((await readScheduledRecoveryHealth()).admins, 1);
+  await Promise.all([
+    sendPendingAdminRecoveryNotifications(25, true), sendPendingAdminRecoveryNotificationsForOrder(orderToken),
+  ]);
+  assert.equal(pendingAdmin.status, 'sent');
+  assert.equal(emails.filter(mail => mail.recipient === 'ops@example.test').length, 2);
   assert.deepEqual(buyerSubjects(), []);
   invoice = { status: 'paid', currency: 'USD', amount: 20, paid_at: new Date().toISOString() };
   await scan();
@@ -286,8 +321,16 @@ test('scheduled sync observes funding and package milestones without paying, imp
   assert.match(buyerSubjects()[0] ?? '', /^Your order is in production/u);
   packageStatuses = ['pre_transit'];
   await scan();
+  assert.equal(buyerSubjects().length, 1, 'A flag without a carrier number or link is not enough');
+  carrierPublished = true;
+  await scan();
   assert.equal(order.deliveryStatus, 'tracking_available');
-  assert.equal(buyerSubjects().length, 1);
+  assert.equal(buyerSubjects().length, 2);
+  assert.match(buyerSubjects()[1] ?? '', /^Tracking is ready/u);
+  assert.match(emails.find((mail) => mail.subject.startsWith('Tracking is ready'))?.htmlbody ?? '',
+    /may not have received the package yet/u);
+  assert.match(emails.find((mail) => mail.subject.startsWith('Tracking is ready'))?.htmlbody ?? '',
+    /track-order\?reference=fixture-funding-order/u);
   assert.deepEqual(savedProgress()?.completed, ['in_production']);
   shipment = new Date().toISOString();
   packageStatuses = ['in_transit'];
@@ -300,17 +343,17 @@ test('scheduled sync observes funding and package milestones without paying, imp
     resendCustomerNotification(String(notice?.id)), resendCustomerNotification(String(notice?.id)),
   ]);
   assert.equal(retry.filter((value) => value.ok).length, 1);
-  assert.match(buyerSubjects()[1] ?? '', /^Shipment has started/u);
+  assert.match(buyerSubjects()[2] ?? '', /^Shipment has started/u);
   delivery = new Date().toISOString();
   packageStatuses = ['delivered', 'in_transit'];
   await scan();
-  assert.equal(buyerSubjects().length, 2);
+  assert.equal(buyerSubjects().length, 3);
   assert.equal(order.deliveryStatus, 'tracking_available');
   assert.ok(savedProgress()?.completed.includes('shipment_started'));
   packageStatuses = ['delivered', 'delivered'];
   await scan();
-  assert.match(buyerSubjects()[2] ?? '', /^Your order was delivered/u);
-  assert.equal(buyerSubjects().length, 3);
+  assert.match(buyerSubjects()[3] ?? '', /^Your order was delivered/u);
+  assert.equal(buyerSubjects().length, 4);
   assert.equal(order.deliveryStatus, VERIFIED_MERCHIZE_DELIVERY_STATUS);
   assert.ok(savedProgress()?.completed.includes('delivered'));
   assert.equal(order.productionGateStatus, 'push_verified');
@@ -318,7 +361,100 @@ test('scheduled sync observes funding and package milestones without paying, imp
   assert.deepEqual(blockedRequests, []);
   assert.ok(requests.filter((entry) => entry.startsWith('POST')).every((entry) => entry === 'POST list-orders-ticket'));
 
-  const contact = { orderToken, paypalOrderId: row.paypalOrderId, customerName: row.customerName, customerEmail: row.customerEmail };
+  const contact = {
+    orderToken, customerName: String(row.customerName), customerEmail: String(row.customerEmail),
+  };
+  for (const scenario of ['together', 'late_tracking', 'tracking_pending'] as const) {
+    const now = new Date();
+    const fixtureToken = `fixture-shipment-${scenario}`;
+    paidRows.push({ ...row, orderToken: fixtureToken });
+    const fixtureOrder = {
+      ...order,
+      orderToken: fixtureToken,
+      deliveryStatus: 'tracking_available',
+      lastProgressSyncAt: now,
+      lastTrackingSyncAt: now,
+      merchizeTrackingPayload: { success: true, data: [{
+        ...invoiceRow, _id: 'fixture-package', tracking_number: 'FIXTURE-NUMBER', has_tracking: true,
+      }] },
+      merchizeProgressPayload: { success: true, data: [{
+        ...invoiceRow, order_progress: [{ event: 'shipment_started', status: 'done', actual: now.toISOString() }],
+      }] },
+    };
+    fulfillmentRows.push(fixtureOrder);
+    const fixtureContact = { ...contact, orderToken: fixtureToken };
+    if (scenario === 'late_tracking') {
+      await enqueueCustomerFulfillmentMilestoneNotification('shipment', fixtureContact);
+      await sendPendingCustomerNotifications({ orderToken: fixtureToken });
+    }
+    if (scenario === 'tracking_pending') {
+      await enqueueCustomerFulfillmentMilestoneNotification('tracking', fixtureContact);
+    }
+
+    const before = buyerSubjects().length;
+    assert.equal(await notifyMerchizeLifecycle(fixtureToken, now), 'succeeded');
+    assert.equal(await notifyMerchizeLifecycle(fixtureToken, now), 'succeeded');
+    const sent = await sendPendingCustomerNotifications({ orderToken: fixtureToken });
+    assert.equal(sent.filter((result) => result.ok).length, 1);
+    assert.equal(buyerSubjects().length, before + 1);
+    assert.match(buyerSubjects().at(-1) ?? '',
+      scenario === 'late_tracking' ? /^Tracking is ready/u : /^Shipment has started/u);
+    const notes = customerNotices.filter((entry) => entry.orderToken === fixtureToken);
+    assert.equal(notes.find((entry) => entry.type === 'paid_order_tracking_ready')?.status,
+      scenario === 'late_tracking' ? 'sent' : 'suppressed');
+    assert.deepEqual(await sendPendingCustomerNotifications({ orderToken: fixtureToken }), []);
+  }
+
+  for (const state of ['held', 'canceled', 'shipped', 'wrong_order'] as const) {
+    const fixtureToken = `fixture-delayed-${state}`;
+    const saved: Row = { ...order, orderToken: fixtureToken, deliveryStatus: null, heldAt: null };
+    const actual = new Date().toISOString();
+    saved.merchizeProgressPayload = { success: true, data: [{ ...invoiceRow, order_progress: [
+      { event: 'in_production', status: 'done', actual },
+    ] }] };
+    paidRows.push({ ...row, orderToken: fixtureToken });
+    fulfillmentRows.push(saved);
+    const notice = await enqueueCustomerFulfillmentMilestoneNotification('production', { ...contact, orderToken: fixtureToken });
+    if (state === 'held') saved.heldAt = new Date();
+    if (state === 'canceled') saved.deliveryStatus = 'cancelled';
+    if (state === 'wrong_order') saved.djangoPaymentSaveCustomId = 'different-order';
+    if (state === 'shipped') saved.merchizeProgressPayload = { success: true, data: [{ ...invoiceRow,
+      order_progress: [{ event: 'shipment_started', status: 'done', actual }],
+    }] };
+    const before = buyerSubjects().length;
+    await sendPendingCustomerNotifications({ orderToken: fixtureToken });
+    assert.equal(buyerSubjects().length, before);
+    assert.equal(customerNotices.find((n) => n.dedupeKey === notice.queuedKey)?.status,
+      state === 'held' || state === 'wrong_order' ? 'pending' : 'suppressed');
+    if (state === 'held') {
+      saved.heldAt = null;
+      t.mock.timers.tick(16 * 60_000);
+      await sendPendingCustomerNotifications({ orderToken: fixtureToken });
+      assert.equal(buyerSubjects().length, before + 1);
+    }
+  }
+  // No browser, receipt, Django save, or supplier handoff exists at this checkpoint.
+  const purchase = {
+    ...contact, orderToken: 'fixture-closed-browser', paypalOrderId: 'fake-paypal',
+    status: 'authorized', updatedAt: new Date(), capturePayload: null,
+    authorizePayload: row.authorizePayload, djangoPaymentSaveCustomId: null,
+    canonicalOrderSnapshot: null, canonicalOrderSnapshotVersion: null, canonicalOrderSnapshotHash: null,
+  };
+  paidRows.push(purchase);
+  const beforeCapture = buyerSubjects().length;
+  const captureData = { status: 'captured', capturePayload: { id: 'fake-capture', status: 'COMPLETED', amount } };
+  const original = { ...purchase };
+  const afterResponse: Array<() => Promise<void>> = [];
+  assert.equal(await commitCaptureWithNotice(original, captureData, send => afterResponse.push(send)), true);
+  assert.equal(buyerSubjects().length, beforeCapture, 'Email delivery does not delay the payment response');
+  assert.equal(await commitCaptureWithNotice(original, captureData), false, 'losing webhook cannot queue a second notice');
+  await enqueueCustomerFulfillmentMilestoneNotification('received', purchase);
+  await sendPendingCustomerNotifications({ orderToken: purchase.orderToken });
+  await afterResponse[0]();
+  assert.equal(buyerSubjects().length, beforeCapture + 1);
+  assert.match(buyerSubjects().at(-1) ?? '', /^Order received/u);
+  assert.equal(customerNotices.filter((n) => n.orderToken === purchase.orderToken).length, 1);
+
   for (const scenario of ['race', 'retry', 'unknown'] as const) {
     const fixtureToken = `fixture-urgent-${scenario}`;
     paidRows.push({ ...row, orderToken: fixtureToken });

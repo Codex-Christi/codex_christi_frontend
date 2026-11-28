@@ -11,6 +11,7 @@ import { expectedReleaseItems } from '@/lib/merchizeFulfillmentOps/releaseItemEv
 import { runPaidFulfillmentProcessing } from './runPaidFulfillmentProcessing';
 
 function fixture(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date() });
   const env = {
     SHOP_OPS_DATA_TARGET: 'dev',
     PAYPAL_TX_LEDGER_NEON_POOLED_DB_DEV_STRING: 'postgresql://fixture:fixture@localhost:1/unused',
@@ -178,6 +179,8 @@ function fixture(t: TestContext) {
   global.__paypalTxLedger__ = ledgerDb as unknown as NonNullable<typeof ledger>;
 
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    // Two independent observations must not accidentally share a millisecond in this in-memory provider.
+    t.mock.timers.tick(1);
     const url = new URL(String(input));
     assert.equal(url.origin, 'https://release.example.test', 'Only the fake provider is allowed');
     if (url.pathname === '/order/external/orders/push') {

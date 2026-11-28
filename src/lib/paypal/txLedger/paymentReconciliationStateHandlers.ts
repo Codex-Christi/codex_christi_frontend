@@ -21,6 +21,7 @@ import {
   type PaymentReconciliationLedgerDecision,
 } from '@/lib/paypal/txLedger/paymentReconciliationLedgerTransitions';
 import { commitOptimisticLedgerTransition } from '@/lib/paypal/txLedger/optimisticLedgerTransition';
+import { commitCaptureWithNotice } from './commitCaptureWithNotice';
 
 const { CRITICAL, WARNING } = ADMIN_NOTIFICATION_SEVERITY;
 
@@ -104,6 +105,9 @@ async function commitReconciliationDecision(
     load: () => paypalTxLedger.paypalIntent.findUnique({ where: { orderToken: row.orderToken } }),
     build,
     commit: async (latest, decision) => {
+      if (decision.shouldResumeFulfillment && decision.ok) {
+        return commitCaptureWithNotice(latest, decision.data as Prisma.PaypalIntentUpdateManyMutationInput);
+      }
       const updated = await paypalTxLedger.paypalIntent.updateMany({
         where: {
           orderToken: row.orderToken,
