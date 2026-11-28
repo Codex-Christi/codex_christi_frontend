@@ -23,6 +23,15 @@ function record(value: unknown): JsonRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : null;
 }
 
+export function hasUnconfirmedFulfillmentAttempt(payload: unknown) {
+  const attempt = attemptSchema.safeParse(record(payload)?.[markerKey]);
+  return (
+    attempt.success &&
+    attempt.data.operation === 'fulfillment_handoff' &&
+    (attempt.data.outcome === 'started' || attempt.data.outcome === 'uncertain')
+  );
+}
+
 function operationReview(
   operation: Operation,
   evidence: unknown,

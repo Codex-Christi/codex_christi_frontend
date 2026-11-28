@@ -1152,7 +1152,16 @@ function buildDetail(
     row.capturePayload,
   );
   const djangoReview = getDjangoHandoffReview(row);
+  const unconfirmedImportVersion =
+    djangoReview?.operation === 'fulfillment_handoff' &&
+    !acceptedDjangoHandoff &&
+    !row.processingCompletedAt &&
+    !row.merchizeFulfillmentOps &&
+    ['payment_saved', 'fulfillment_attention_required'].includes(row.status)
+      ? row.updatedAt.toISOString()
+      : null;
   const requiresManualRelease =
+    !djangoReview &&
     canonicalPaymentChain.ok &&
     row.status === PAYPAL_LEDGER_STATUS.FULFILLMENT_ATTENTION_REQUIRED &&
     (row.lastErrorCode === 'MERCHIZE_PUSH_DISABLED_BY_CONFIG' ||
@@ -1289,6 +1298,7 @@ function buildDetail(
     },
     webhookEvents: row.webhookEvents,
     scannerState: getScannerState(row),
+    unconfirmedImportVersion,
     retryMode:
       row.processingCompletedAt || !canonicalPaymentChain.ok || djangoReview
         ? 'none'

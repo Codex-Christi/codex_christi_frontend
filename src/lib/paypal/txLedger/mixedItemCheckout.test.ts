@@ -28,6 +28,10 @@ import { resolveCanonicalOrderSnapshotFromMerchize } from '../orderSnapshot/merc
 import { runPayPalRecoveryScanner } from './recoveryScanner';
 import { sendPendingCustomerNotifications } from './customerNotificationOutbox';
 import { fixtureTable, type Row } from './testFixtures/inMemoryTable';
+import {
+  checkTimedOutImportLookup,
+  type ImportedOrderFixture,
+} from './testFixtures/timedOutImportLookup';
 
 function post(route: typeof capture, path: string, body: unknown, cookie: string) {
   const origin = 'http://localhost:3001';
@@ -102,8 +106,9 @@ test('mixed sizes: missing print blocks payment; a captured order recovers witho
     $transaction: (run: (db: unknown) => Promise<unknown>) => run(ledger),
   };
   global.__paypalTxLedger__ = ledger as unknown as NonNullable<typeof global.__paypalTxLedger__>;
+  const registered: Row[] = [];
   global.__merchizeFulfillmentOpsPrisma__ = {
-    merchizeFulfillmentOrder: fixtureTable([]),
+    merchizeFulfillmentOrder: fixtureTable(registered),
   } as unknown as NonNullable<typeof global.__merchizeFulfillmentOpsPrisma__>;
   global.__adminOpsLedgerPrisma__ = {
     adminNotificationRecipientGroup: { findUnique: async () => ({ enabled: false }) },
@@ -137,7 +142,7 @@ test('mixed sizes: missing print blocks payment; a captured order recovers witho
     intentUuid = 'intent-1',
     external = 'ORD-FIXTURE';
   const djangoWrites: string[] = [];
-  const supplierImports: unknown[] = [];
+  const supplierImports: ImportedOrderFixture[] = [];
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== 'https://django.example.test') return catalogFetch(input, init);
@@ -161,7 +166,15 @@ test('mixed sizes: missing print blocks payment; a captured order recovers witho
         { status: 201 },
       );
     assert.equal(url.pathname, '/orders/process/paid-1');
-    const { items } = JSON.parse(String(init?.body)) as { items: Array<Record<string, string>> };
+    const { items, identifier } = JSON.parse(String(init?.body)) as {
+      items: Array<{
+        merchize_sku: string;
+        quantity: number;
+        design_front: string;
+        design_back?: string;
+      }>;
+      identifier: string;
+    };
     assert.deepEqual(
       items
         .map((item) => [item.merchize_sku, new URL(item.design_front).pathname.split('/').at(-1)])
@@ -172,7 +185,12 @@ test('mixed sizes: missing print blocks payment; a captured order recovers witho
       ],
     );
     assert.ok(items.every((item) => !item.design_back));
-    supplierImports.push(items);
+    supplierImports.push({
+      _id: '000000000000000000000001',
+      external_number: external,
+      identifier,
+      items: items.map(({ merchize_sku, quantity }) => ({ merchize_sku, quantity })),
+    });
     throw new DOMException('Fake import succeeded but the response was lost', 'TimeoutError');
   });
   const receipts = t.mock.method(r2, 'send', async (command: unknown) => {
@@ -322,12 +340,16 @@ test('mixed sizes: missing print blocks payment; a captured order recovers witho
   assert.equal((await scan()).candidates.length, 0);
   await sendPendingCustomerNotifications();
   await sendPendingCustomerNotifications();
+  assert.equal(supplierImports.length, 1);
+  const beforeLookup = structuredClone({ rows, notices, supplierImports, inbox });
+  await checkTimedOutImportLookup(t, rows, registered, supplierImports[0]);
+  assert.deepEqual(registered, []);
+  assert.deepEqual({ rows, notices, supplierImports, inbox }, beforeLookup);
   assert.equal(createPayment.mock.callCount(), 1);
   assert.equal(authorizePayment.mock.callCount(), 1);
   assert.equal(capturePayment.mock.callCount(), 1);
   assert.equal(receipts.mock.callCount(), 1);
   assert.deepEqual(djangoWrites, ['/orders/order-payment', '/orders/process/paid-1']);
-  assert.equal(supplierImports.length, 1);
   assert.doesNotMatch(JSON.stringify(rows), /Signature=fixture/);
   assert.deepEqual(
     notices.map((n) => [n.type, n.status]),

@@ -610,6 +610,8 @@ function getRecommendedAction(
   detail: PaidOrderRecoveryDetail,
   unresolved: ReadinessCheck[],
 ) {
+  if (detail.unconfirmedImportVersion)
+    return 'Check whether Merchize received the same items. Do not resend the order.';
   if (recovery.status === 'completed') {
     return 'No recovery action is required. Review the audit trail and close the case.';
   }

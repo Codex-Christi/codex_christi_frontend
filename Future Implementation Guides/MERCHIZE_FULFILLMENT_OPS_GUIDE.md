@@ -547,6 +547,20 @@ through checkout with fake services. When the fake Django handoff imports the it
 reply times out, the next scan does not resend the import. Payment stays captured and the
 order needs reconciliation; a missing reply is not proof of supplier acceptance or failure.
 
+**Checking a lost handoff reply.** In Paid Order Recovery, open the order and select
+**Check Merchize for this order**. The lookup does not run on page load. For an eligible paid order,
+the check makes one read: `GET /order/external/orders/order-detail` with the saved Django
+order-intent order number (`ORD-…`) and the shop identifier. It does not use the payment-save
+custom ID, the support reference, or the ID inside the Django reply as the external number.
+
+**Found in Merchize; release not verified** means the reply returned one order ID, the
+same external number and shop identifier, and the full set of supplier SKUs and quantities
+from the sealed checkout snapshot. A shared local reference, existing Ops registration,
+changed ledger record, missing evidence, or failed lookup leaves the case in review.
+The result is shown for this check only. It does not update either ledger, acknowledge
+the Django handoff, enable a retry, or verify a release. Reconcile the existing Django
+record before taking further action; do not import another order based on a missing match.
+
 - Use the exact selected store variant's artwork for each side if Merchize explicitly
   identifies it. Otherwise, use matching product-level artwork for that side.
 - Map `front`, `back`, `sleeve`, and `hood` to their respective `design_*` fields.

@@ -30,6 +30,7 @@ import type {
 import type { ShopOpsDataTargetView } from '@/lib/prisma/shop/shopOpsDataTarget';
 import { getMerchizeReleaseReview } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import ShopOpsDataTargetBadge from './ShopOpsDataTargetBadge';
+import MerchizeImportCheck from './MerchizeImportCheck';
 
 type PaidOrderRecoveryDetailPanelProps = {
   recovery: PaidOrderRecoveryRow;
@@ -169,6 +170,18 @@ function RecoveryActionsPanel({
   shopOpsDataTarget: ShopOpsDataTargetView;
 }) {
   if (isMerchizeFulfillmentCanceled(detail.merchizeFulfillmentOps?.deliveryStatus)) return null;
+  if (detail.unconfirmedImportVersion) {
+    return (
+      <AdminGlassPanel className='space-y-3 p-4 sm:p-5'>
+        <h3 className='text-base font-semibold text-white'>Fulfillment handoff in review</h3>
+        <MerchizeImportCheck
+          key={recovery.orderToken + ':' + detail.unconfirmedImportVersion}
+          orderToken={recovery.orderToken}
+          version={detail.unconfirmedImportVersion}
+        />
+      </AdminGlassPanel>
+    );
+  }
 
   const addressReviewStatus = detail.merchizeFulfillmentOps?.addressReviewStatus;
   const releaseVerificationPending =
