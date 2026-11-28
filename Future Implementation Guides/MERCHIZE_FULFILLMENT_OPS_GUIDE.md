@@ -389,7 +389,7 @@ polling. Merchize webhooks are deferred.
 POST /order/external/orders/push HTTP success
   = push command acknowledged
 
-Provider detail/send-to-fulfillment state reports "pushed"
+Independent read-back confirms a consistent pushed state
   = production release verified
 ```
 
@@ -401,9 +401,18 @@ Only the second state may:
 - set the PayPal ledger to `completed`;
 - send customer/admin fulfillment-success notifications.
 
-Push verification that is still pending leaves the PayPal row scanner-resumable at
-`payment_saved`. It does not replay capture, receipt generation, Django payment save, or an
-accepted Django catalog import.
+Readiness can record that a release needs verification, but it cannot set a verified timestamp.
+A failed reply, contradictory current release fields, or a lost push response cannot authorize
+another push. Pending verification reads only the existing order. It does not replay capture,
+receipt generation, Django payment save, or an accepted Django catalog import.
+
+Before a new release, the unfulfilled item list must match the saved checkout's production SKUs
+and quantities. A successful empty attention list is clear; a failed or unreadable list is not.
+Missing or unusable order dates stop release even when an admin may override the seven-day
+limit. Temporary readiness or verification failures remain scanner-resumable at `payment_saved`;
+after four consecutive unsuccessful checks in the same phase, the worker requests admin review.
+The existing buyer-address correction and receipt policies are unchanged. These safeguards were
+tested with fake orders and do not establish deployed or live-provider behavior.
 
 ## Required synchronous endpoint chain
 

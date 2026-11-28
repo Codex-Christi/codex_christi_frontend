@@ -62,6 +62,7 @@ import {
 } from '@/lib/shop/checkout/customerAddressCorrection';
 import { resolveMerchizeFulfillmentAddressCorrectionTarget } from '@/lib/merchizeFulfillmentOps/resolveMerchizeFulfillmentAddressCorrectionTarget';
 import { runMerchizeProductionReadinessChecks } from '@/lib/merchizeFulfillmentOps/runMerchizeProductionReadinessChecks';
+import { verifyMerchizeFulfillmentPush } from '@/lib/merchizeFulfillmentOps/verifyMerchizeFulfillmentPush';
 import { MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS } from '@/lib/merchizeFulfillmentOps/status';
 import {
   getMerchizeFulfillmentOpsPrisma,
@@ -452,7 +453,8 @@ async function reconcileCompletedLedgerWithProviderReadiness(args: {
   orderToken: string;
   readiness: Awaited<ReturnType<typeof runMerchizeProductionReadinessChecks>>;
 }) {
-  if (!args.readiness.ok || args.readiness.readiness.providerPushState === 'pushed') return false;
+  if (!args.readiness.ok ||
+    !['not_pushed', 'failed'].includes(args.readiness.readiness.providerPushState)) return false;
   const readiness = args.readiness.readiness;
 
   const row = await paypalTxLedger.paypalIntent.findUnique({
@@ -1806,6 +1808,9 @@ export async function syncAdminMerchizeProviderDetailsAction({
       orderToken: existing.orderToken,
       readiness,
     });
+    const reportedRelease = readiness.ok && readiness.readiness.providerPushState === 'pushed';
+    const verifiedRelease = reportedRelease && (Boolean(readiness.pushVerifiedAt) ||
+      (await verifyMerchizeFulfillmentPush(existing.orderToken, { retryDelaysMs: [0] })).status === 'verified');
 
     await writeAdminAuditLog({
       actor: admin,
@@ -1838,10 +1843,18 @@ export async function syncAdminMerchizeProviderDetailsAction({
       };
     }
 
+    if (reportedRelease && !verifiedRelease) {
+      return {
+        ok: true,
+        tone: 'warning',
+        message: 'Merchize reports a release, but a separate check could not confirm it. Do not send another push.',
+      };
+    }
+
     return {
       ok: true,
       ...getMerchizeReadyRefreshFeedback(
-        readiness.readiness.providerPushState === 'pushed',
+        verifiedRelease,
         snapshots.ok,
       ),
     };

@@ -20,13 +20,15 @@ function readyPayloads(overrides: Record<string, unknown> = {}) {
       },
     },
     addressSuggestion: { success: true, data: [] },
+    expectedItems: [{ sku: 'TEST-CATALOG-SKU', quantity: 1 }],
     unfulfilledItems: {
       success: true,
       data: [
         {
           ffm_map_item_status: 'pending',
+          quantity: 1,
           product: { is_active: true, is_deleted: false, mapping_status: 'mapped' },
-          variant: { is_active: true, is_deleted: false },
+          variant: { is_active: true, is_deleted: false, sku: 'TEST-CATALOG-SKU' },
         },
       ],
     },
@@ -47,6 +49,7 @@ function readyPayloads(overrides: Record<string, unknown> = {}) {
     },
     requireAttention: { success: true, data: [] },
     sendToFulfillment: { success: true, data: { pushed: false, is_failed: false } },
+    buyerAddressMismatchFields: [],
     now: new Date('2026-07-21T12:00:00.000Z'),
     ...overrides,
   };
@@ -58,7 +61,7 @@ test('allows a current order only when explicit provider readiness evidence pass
   assert.equal(readiness.status, 'ready');
   assert.equal(readiness.ready, true);
   assert.equal(readiness.addressValidationStatus, 'valid');
-  assert.equal(readiness.addressReadbackStatus, 'not_checked');
+  assert.equal(readiness.addressReadbackStatus, 'matched');
   assert.deepEqual(readiness.blockers, []);
 });
 
@@ -265,6 +268,7 @@ test('does not convert an invoice error message into a product-mapping failure',
           {
             ffm_map_item_status: 'pending',
             ffm_mapped_catalog_sku: null,
+            quantity: 1,
             catalogInfo: { sku: 'TEST-CATALOG-SKU' },
             variant: {
               is_active: true,
@@ -298,8 +302,9 @@ test('ignores inactive flags buried in unrelated nested provider metadata', () =
         data: [
           {
             ffm_map_item_status: 'pending',
+            quantity: 1,
             product: { is_active: true, is_deleted: false, mapping_status: 'mapped' },
-            variant: { is_active: true, is_deleted: false },
+            variant: { is_active: true, is_deleted: false, sku: 'TEST-CATALOG-SKU' },
             history: { previous_product: { is_active: false, is_deleted: true } },
           },
         ],
@@ -320,6 +325,7 @@ test('does not treat stale seller-product flags as current variant unavailabilit
           {
             ffm_map_item_status: 'pending',
             catalogInfo: { sku: 'TEST-CATALOG-SKU' },
+            quantity: 1,
             product: { is_active: false, is_deleted: true, mapping_status: 'unmapped' },
             variant: { is_active: true, is_deleted: false, sku: 'TEST-CATALOG-SKU' },
           },
@@ -349,13 +355,14 @@ test('does not require artwork when every direct product explicitly opts out', (
         success: true,
         data: [
           {
+            quantity: 1,
             product: {
               is_active: true,
               is_deleted: false,
               mapping_status: 'mapped',
               no_need_artworks: true,
             },
-            variant: { is_active: true, is_deleted: false },
+            variant: { is_active: true, is_deleted: false, sku: 'TEST-CATALOG-SKU' },
           },
         ],
       },
@@ -385,6 +392,7 @@ test('does not infer missing production artwork for a resolved catalog-backed it
           {
             ffm_map_item_status: 'pending',
             catalogInfo: { sku: 'TEST-CATALOG-SKU' },
+            quantity: 1,
             product: {
               is_active: false,
               is_deleted: true,
@@ -461,11 +469,91 @@ test('recognizes provider push evidence instead of requiring another push comman
           push_to_fulfillment_progress: 'pushed',
         },
       },
+      sendToFulfillment: { success: true, data: { pushed: true, is_failed: false } },
+      unfulfilledItems: { success: true, data: [] },
+      buyerAddressMismatchFields: null,
     }),
   );
 
   assert.equal(readiness.status, 'already_pushed');
   assert.equal(readiness.providerPushState, 'pushed');
+  assert.ok(
+    !readiness.blockers.some((blocker) => blocker.code === 'MERCHIZE_PROVIDER_ADDRESS_NOT_CHECKED'),
+  );
+});
+
+test('failed, missing, truncated and unfamiliar responses cannot clear a release check', () => {
+  for (const [field, code] of [
+    ['unfulfilledItems', 'MERCHIZE_ITEMS_UNAVAILABLE'],
+    ['requireAttention', 'MERCHIZE_ATTENTION_CHECK_UNVERIFIED'],
+  ] as const) {
+    for (const reply of [
+      null, { success: false, data: [] }, { success: true, data: {} },
+      { success: true, data: [null] }, { success: true, data: [], total: 1 },
+    ]) {
+      const result = classifyMerchizeProductionReadiness(readyPayloads({ [field]: reply }));
+      assert.equal(result.ready, false);
+      assert.equal(result.primaryBlocker?.code, code);
+    }
+  }
+  const unavailable = classifyMerchizeProductionReadiness(
+    readyPayloads({ unfulfilledItems: { success: true, data: [] } }),
+  );
+  assert.equal(unavailable.primaryBlocker?.code, 'MERCHIZE_ITEMS_UNAVAILABLE');
+});
+
+test('release compares all production SKUs and quantities, not storefront codes', () => {
+  const providerLines = [
+    { _id: '1', sku: 'SELLER-M', ffm_mapped_catalog_sku: 'TEST-M', quantity: 1 },
+    { _id: '2', sku: 'SELLER-XL', ffm_mapped_catalog_sku: 'TEST-XL', quantity: '2' },
+  ];
+  const expectedItems = [{ sku: 'TEST-XL', quantity: 2 }, { sku: 'TEST-M', quantity: 1 }];
+  const verify = (lines: unknown[], expected: typeof expectedItems | null = expectedItems) =>
+    classifyMerchizeProductionReadiness(readyPayloads({
+      expectedItems: expected, unfulfilledItems: { success: true, data: lines },
+    }));
+  assert.equal(verify(providerLines).ready, true);
+  for (const items of [
+    providerLines.slice(0, 1),
+    [...providerLines, { ...providerLines[0], _id: '3' }],
+    [providerLines[0], { ...providerLines[1], ffm_mapped_catalog_sku: 'OTHER-XL' }],
+    [providerLines[0], { ...providerLines[1], quantity: 1 }],
+  ]) {
+    assert.equal(verify(items).primaryBlocker?.code, 'MERCHIZE_RELEASE_ITEMS_MISMATCH');
+  }
+  assert.equal(verify([providerLines[0], { ...providerLines[1], quantity: undefined }])
+    .primaryBlocker?.code, 'MERCHIZE_RELEASE_ITEMS_UNVERIFIED');
+  assert.equal(verify(providerLines, null).primaryBlocker?.code, 'MERCHIZE_RELEASE_ITEMS_UNVERIFIED');
+});
+
+test('unknown or future order dates block both automatic and age-override releases', () => {
+  const base = readyPayloads();
+  for (const paid_at of [undefined, 'invalid', '2026-02-30T12:00:00Z', '2026-07-22T12:00:00Z']) {
+    const detail = { success: true, data: { ...base.detail.data, paid_at } };
+    const result = classifyMerchizeProductionReadiness({
+      ...base, detail, allowStaleOrderManualRelease: true,
+    });
+    assert.equal(result.ready, false);
+    assert.equal(result.primaryBlocker?.code, 'MERCHIZE_ORDER_AGE_UNVERIFIED');
+  }
+  const old = classifyMerchizeProductionReadiness({
+    ...base, detail: { success: true, data: { ...base.detail.data, created: '2026-07-01T12:00:00Z' } },
+  });
+  assert.equal(old.status, 'manual_release_required');
+});
+
+test('failed and contradictory push reads cannot approve or verify a release', () => {
+  for (const sendToFulfillment of [
+    { success: false, data: { pushed: true } },
+    { success: true, data: {} },
+    { success: true, data: { pushed: true, is_failed: true } },
+    { success: true, data: { pushed: true, is_pushed: false } },
+  ]) {
+    const result = classifyMerchizeProductionReadiness(readyPayloads({ sendToFulfillment }));
+    assert.equal(result.ready, false);
+    assert.equal(result.providerPushState, 'unknown');
+    assert.equal(result.primaryBlocker?.code, 'MERCHIZE_PUSH_STATE_UNVERIFIED');
+  }
 });
 
 test('recognizes the delivered-order is_pushed send-state shape', () => {
@@ -483,4 +571,18 @@ test('recognizes the delivered-order is_pushed send-state shape', () => {
 
   assert.equal(readiness.status, 'already_pushed');
   assert.equal(readiness.providerPushState, 'pushed');
+});
+
+test('blocks automatic release when the saved effective address cannot be compared', () => {
+  const readiness = classifyMerchizeProductionReadiness(
+    readyPayloads({
+      buyerAddressMismatchFields: null,
+    }),
+  );
+
+  assert.equal(readiness.ready, false);
+  assert.equal(readiness.addressReadbackStatus, 'not_checked');
+  assert.ok(
+    readiness.blockers.some((blocker) => blocker.code === 'MERCHIZE_PROVIDER_ADDRESS_NOT_CHECKED'),
+  );
 });

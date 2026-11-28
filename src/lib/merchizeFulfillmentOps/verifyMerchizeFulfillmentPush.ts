@@ -22,8 +22,10 @@ import {
   MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS,
   MERCHIZE_FULFILLMENT_SYNC_ATTEMPT_STATUS,
   MERCHIZE_FULFILLMENT_SYNC_STATUS,
+  isMerchizeFulfillmentCanceled,
 } from './status';
 import { refreshPaidOrderRecoveryProjectionSafely } from '@/lib/paypal/txLedger/paidOrderRecoveryProjection';
+import { readMerchizePushEvidence } from './pushEvidence';
 
 const DEFAULT_VERIFICATION_DELAYS_MS = [0, 1_500, 3_000] as const;
 
@@ -38,53 +40,26 @@ export type MerchizePushVerificationResult =
       errorMessage: string;
     };
 
-function asString(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
+function isReleaseFailure(value: unknown) {
+  const event = asRecord(value)?.event;
+  return event === 'manual_push_fulfillment_failed' || event === 'push_to_fulfillment_failed';
 }
 
-function asBoolean(value: unknown) {
-  return typeof value === 'boolean' ? value : null;
+function releaseFailures(history: unknown): unknown[] {
+  const envelope = asRecord(history);
+  return envelope?.success === true && Array.isArray(envelope.data)
+    ? envelope.data.filter(isReleaseFailure)
+    : [];
 }
 
-function getDataRecord(payload: unknown) {
-  return asRecord(asRecord(payload)?.data) ?? asRecord(payload);
-}
-
-function containsManualPushFailure(value: unknown, depth = 0): boolean {
-  if (depth > 6 || value === null || value === undefined) return false;
-  if (typeof value === 'string') {
-    const normalized = value.toLowerCase();
-    return (
-      normalized.includes('manual_push_fulfillment_failed') ||
-      normalized.includes('push_to_fulfillment_failed')
-    );
-  }
-  if (Array.isArray(value)) {
-    return value.some((item) => containsManualPushFailure(item, depth + 1));
-  }
-  const record = asRecord(value);
-  return record
-    ? Object.values(record).some((item) => containsManualPushFailure(item, depth + 1))
-    : false;
-}
-
-function classifyEvidence(detail: unknown, sendToFulfillment: unknown, history: unknown) {
-  const detailData = getDataRecord(detail);
-  const sendData = getDataRecord(sendToFulfillment);
-  const progress = asString(detailData?.push_to_fulfillment_progress)?.toLowerCase() ?? null;
-
-  if (
-    progress === 'pushed' ||
-    asBoolean(sendData?.pushed) === true ||
-    asBoolean(sendData?.is_pushed) === true
-  ) {
-    return { state: 'verified' as const, progress: progress ?? 'pushed' };
-  }
-  if (
-    progress === 'failed' ||
-    asBoolean(sendData?.is_failed) === true ||
-    containsManualPushFailure(history)
-  ) {
+export function classifyMerchizePushVerificationEvidence(
+  detail: unknown,
+  sendToFulfillment: unknown,
+  history: unknown,
+) {
+  const { state, progress } = readMerchizePushEvidence(detail, sendToFulfillment);
+  if (state === 'pushed') return { state: 'verified' as const, progress: progress ?? 'pushed' };
+  if (state === 'failed' || (state !== 'unknown' && releaseFailures(history).length)) {
     return { state: 'failed' as const, progress: progress ?? 'failed' };
   }
 
@@ -111,10 +86,19 @@ export async function verifyMerchizeFulfillmentPush(
   }
 
   const prisma = getMerchizeFulfillmentOpsPrisma();
-  const order = await prisma.merchizeFulfillmentOrder.findFirst({
+  const orders = await prisma.merchizeFulfillmentOrder.findMany({
     where: { orderToken },
-    orderBy: { updatedAt: 'desc' },
+    take: 2,
   });
+  const order = orders[0];
+  if (orders.length > 1 || order?.duplicateDetectedAt || order?.merchizeIsDeleted ||
+    isMerchizeFulfillmentCanceled(order?.deliveryStatus)) {
+    return {
+      status: 'failed', orderToken, providerPushProgress: null,
+      errorCode: 'MERCHIZE_PUSH_REFERENCE_UNVERIFIED',
+      errorMessage: 'The existing Merchize order is ambiguous, deleted, or canceled.',
+    };
+  }
   if (!order?.merchizeOrderId) {
     return {
       status: 'failed',
@@ -139,7 +123,10 @@ export async function verifyMerchizeFulfillmentPush(
   let sendToFulfillment: unknown = null;
   let history: unknown = null;
   let progress: unknown = null;
-  let evidence: ReturnType<typeof classifyEvidence> = { state: 'pending', progress: null };
+  let evidence: ReturnType<typeof classifyMerchizePushVerificationEvidence> = {
+    state: 'pending',
+    progress: null,
+  };
   let lastError: unknown = null;
 
   for (const delayMs of delays) {
@@ -151,7 +138,7 @@ export async function verifyMerchizeFulfillmentPush(
         getMerchizeOrderHistory(order.merchizeOrderId),
         getMerchizeOrderProgress(order.merchizeOrderId),
       ]);
-      evidence = classifyEvidence(detail, sendToFulfillment, history);
+      evidence = classifyMerchizePushVerificationEvidence(detail, sendToFulfillment, history);
       lastError = null;
       if (evidence.state === 'verified') break;
     } catch (error) {
@@ -204,8 +191,8 @@ export async function verifyMerchizeFulfillmentPush(
       await tx.merchizeFulfillmentOrder.update({
         where: { id: order.id },
         data: {
-          syncStatus: MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_FAILED,
-          productionGateStatus: MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_FAILED,
+          syncStatus: order.pushVerifiedAt ? undefined : MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_FAILED,
+          productionGateStatus: order.pushVerifiedAt ? undefined : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_FAILED,
           providerPushProgress: evidence.progress,
           merchizeInDepthOrderDetailPayload: toOptionalPrismaJson(detail),
           merchizeSendToFulfillmentPayload: toOptionalPrismaJson(sendToFulfillment),
@@ -249,14 +236,14 @@ export async function verifyMerchizeFulfillmentPush(
     : null;
   const pendingMessage = fetchError
     ? 'Merchize push verification could not read a final provider state yet.'
-    : 'Merchize push is acknowledged but has not reached a final provider state yet.';
+    : 'Merchize has not confirmed that the order was released.';
   await prisma.$transaction(async (tx) => {
     await tx.merchizeFulfillmentOrder.update({
       where: { id: order.id },
       data: {
-        syncStatus: MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_VERIFICATION_PENDING,
-        productionGateStatus:
-          MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFICATION_PENDING,
+        syncStatus: order.pushVerifiedAt ? undefined : MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_VERIFICATION_PENDING,
+        productionGateStatus: order.pushVerifiedAt
+          ? undefined : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFICATION_PENDING,
         providerPushProgress: evidence.progress,
         merchizeInDepthOrderDetailPayload: toOptionalPrismaJson(detail),
         merchizeSendToFulfillmentPayload: toOptionalPrismaJson(sendToFulfillment),

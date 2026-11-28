@@ -1,6 +1,8 @@
 import { MERCHIZE_ORDER_ON_HOLD } from './status';
 import { readSupplierInvoice } from './supplierInvoice';
-import type { ExternalOrderProgressReference } from './externalOrderProgress';
+import { providerTimestamp, type ExternalOrderProgressReference } from './externalOrderProgress';
+import { readMerchizePushEvidence, successfulProviderRecord } from './pushEvidence';
+import { compareReleaseItems, type expectedReleaseItems } from './releaseItemEvidence';
 
 export type MerchizeReadinessCategory =
   'address' | 'items' | 'artwork' | 'cost' | 'attention' | 'order' | 'provider' | 'age';
@@ -12,7 +14,7 @@ export type MerchizeReadinessBlocker = {
   retryable: boolean;
 };
 
-export type MerchizeProviderPushState = 'not_pushed' | 'pending' | 'pushed' | 'failed';
+export type MerchizeProviderPushState = ReturnType<typeof readMerchizePushEvidence>['state'];
 
 export type MerchizeAddressValidationEvidence = {
   status: string;
@@ -43,6 +45,7 @@ type ReadinessPayloads = {
   detail: unknown;
   addressSuggestion: unknown;
   unfulfilledItems: unknown;
+  expectedItems: ReturnType<typeof expectedReleaseItems>;
   fulfillmentInvoice: unknown;
   invoiceReference?: ExternalOrderProgressReference;
   requireAttention: unknown;
@@ -141,23 +144,38 @@ function getDataArray(payload: unknown) {
   return [];
 }
 
-function parseDate(value: unknown) {
-  const text = asString(value);
-  if (!text) return null;
-  const date = new Date(text);
-  return Number.isNaN(date.getTime()) ? null : date;
+function readProviderList(payload: unknown, keys: readonly string[]) {
+  const envelope = asRecord(payload);
+  if (envelope?.success !== true) return null;
+  const data = asRecord(envelope.data);
+  const candidates = Array.isArray(envelope.data)
+    ? [envelope.data]
+    : keys.flatMap((key) => Array.isArray(data?.[key]) ? [data[key] as unknown[]] : []);
+  if (candidates.length !== 1) return null;
+  const [values] = candidates;
+  if ([envelope.total, data?.total].some((count) => count != null && count !== values.length)) {
+    return null;
+  }
+  const records = values.map(asRecord);
+  return records.every((row) => row !== null) ? records : null;
+}
+
+function readOrderDate(value: unknown, now: Date) {
+  const stamp = providerTimestamp(value);
+  if (!stamp || typeof value !== 'string') return null;
+  const datePart = value.slice(0, 10);
+  const calendarDate = new Date(`${datePart}T00:00:00Z`);
+  if (Number.isNaN(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== datePart) {
+    return null;
+  }
+  const date = new Date(stamp);
+  return date <= now ? date : null;
 }
 
 function addBlocker(blockers: MerchizeReadinessBlocker[], blocker: MerchizeReadinessBlocker) {
   if (!blockers.some((candidate) => candidate.code === blocker.code)) {
     blockers.push(blocker);
   }
-}
-
-function getUnfulfilledItemRecords(payload: unknown) {
-  return getDataArray(payload)
-    .map(asRecord)
-    .filter((record): record is Record<string, unknown> => Boolean(record));
 }
 
 function hasFailedMappingStatus(record: Record<string, unknown>) {
@@ -201,31 +219,11 @@ function isDirectItemUnmapped(item: Record<string, unknown>) {
   return Boolean(product && !hasResolvedCatalogVariant(item) && hasFailedMappingStatus(product));
 }
 
-function classifyProviderPushState(detail: unknown, sendToFulfillment: unknown) {
-  const detailData = getDataRecord(detail);
-  const sendData = getDataRecord(sendToFulfillment);
-  const progress = asString(detailData?.push_to_fulfillment_progress)?.toLowerCase() ?? null;
-  const sent =
-    asBoolean(sendData?.pushed) === true || asBoolean(sendData?.is_pushed) === true;
-  const sendFailed = asBoolean(sendData?.is_failed);
-
-  if (progress === 'pushed' || sent) {
-    return { progress: progress ?? 'pushed', state: 'pushed' as const };
-  }
-  if (progress === 'failed' || sendFailed === true) {
-    return { progress: progress ?? 'failed', state: 'failed' as const };
-  }
-  if (progress && ['validating', 'scheduled', 'paused'].includes(progress)) {
-    return { progress, state: 'pending' as const };
-  }
-
-  return { progress, state: 'not_pushed' as const };
-}
-
 export function classifyMerchizeProductionReadiness({
   detail,
   addressSuggestion,
   unfulfilledItems,
+  expectedItems,
   fulfillmentInvoice,
   invoiceReference,
   requireAttention,
@@ -244,12 +242,11 @@ export function classifyMerchizeProductionReadiness({
       retryable: false,
     });
   }
-  const detailData = getDataRecord(detail);
-  const addressEvidence = getMerchizeAddressValidationEvidence(detail);
+  const detailData = successfulProviderRecord(detail);
+  const addressEvidence = getMerchizeAddressValidationEvidence(detailData);
   const validationStatus = addressEvidence.status;
   const markValidAddress = addressEvidence.markedValid;
-  const push = classifyProviderPushState(detail, sendToFulfillment);
-
+  const push = readMerchizePushEvidence(detail, sendToFulfillment);
   let addressReviewStatus = 'unknown';
   if (
     validationStatus === 'valid' ||
@@ -304,7 +301,16 @@ export function classifyMerchizeProductionReadiness({
         ? 'mismatch'
         : 'matched';
 
-  if (addressReadbackStatus === 'mismatch') {
+  if (addressReadbackStatus === 'not_checked' && push.state !== 'pushed') {
+    addressReviewStatus = 'blocked';
+    addBlocker(blockers, {
+      code: 'MERCHIZE_PROVIDER_ADDRESS_NOT_CHECKED',
+      message:
+        'The effective fulfillment address is incomplete or was not compared with Merchize buyer details.',
+      category: 'address',
+      retryable: false,
+    });
+  } else if (addressReadbackStatus === 'mismatch') {
     addressReviewStatus = 'blocked';
     addBlocker(blockers, {
       code: 'MERCHIZE_PROVIDER_ADDRESS_MISMATCH',
@@ -315,18 +321,18 @@ export function classifyMerchizeProductionReadiness({
   }
 
   let itemReviewStatus = 'ready';
-  const unfulfilledRoot = asRecord(unfulfilledItems);
-  if (unfulfilledRoot?.success === false) {
+  const unfulfilled = readProviderList(unfulfilledItems, ['items', 'results']);
+  const itemRecords = unfulfilled ?? [];
+  if (push.state !== 'pushed' && !unfulfilled?.length) {
     itemReviewStatus = 'blocked';
     addBlocker(blockers, {
       code: 'MERCHIZE_ITEMS_UNAVAILABLE',
-      message: 'Merchize could not load the unfulfilled order items.',
+      message: 'Merchize did not return a usable list of the unfulfilled order items.',
       category: 'items',
-      retryable: false,
+      retryable: true,
     });
   }
 
-  const itemRecords = getUnfulfilledItemRecords(unfulfilledItems);
   const hasUnavailableProduct = itemRecords.some(isDirectItemUnavailable);
   const hasUnmappedProduct = itemRecords.some(isDirectItemUnmapped);
 
@@ -347,6 +353,21 @@ export function classifyMerchizeProductionReadiness({
       category: 'items',
       retryable: false,
     });
+  }
+
+  if (push.state !== 'pushed' && unfulfilled?.length && itemReviewStatus === 'ready') {
+    const comparison = expectedItems?.length ? compareReleaseItems(expectedItems, unfulfilled) : 'unverified';
+    if (comparison !== 'matched') {
+      itemReviewStatus = 'blocked';
+      addBlocker(blockers, {
+        code: comparison === 'mismatch' ? 'MERCHIZE_RELEASE_ITEMS_MISMATCH' : 'MERCHIZE_RELEASE_ITEMS_UNVERIFIED',
+        message: comparison === 'mismatch'
+          ? 'Merchize variants or quantities do not match the saved checkout.'
+          : 'The production variants and quantities could not be verified against the saved checkout.',
+        category: 'items',
+        retryable: comparison === 'unverified' && Boolean(expectedItems?.length),
+      });
+    }
   }
 
   const allProductsExplicitlySkipArtwork =
@@ -407,9 +428,16 @@ export function classifyMerchizeProductionReadiness({
     });
   }
 
-  const attentions = getDataArray(requireAttention);
-  const attentionReviewStatus = attentions.length > 0 ? 'blocked' : 'ready';
-  if (attentions.length > 0) {
+  const attentions = readProviderList(requireAttention, ['requires', 'attentions', 'results']);
+  const attentionReviewStatus = !attentions ? 'unknown' : attentions.length > 0 ? 'blocked' : 'ready';
+  if (!attentions) {
+    addBlocker(blockers, {
+      code: 'MERCHIZE_ATTENTION_CHECK_UNVERIFIED',
+      message: 'Merchize did not confirm whether any attention requests are open.',
+      category: 'attention',
+      retryable: true,
+    });
+  } else if (attentions.length > 0) {
     addBlocker(blockers, {
       code: 'MERCHIZE_PROVIDER_ATTENTION_REQUIRED',
       message: 'Merchize has one or more unresolved attention requests for this order.',
@@ -433,15 +461,42 @@ export function classifyMerchizeProductionReadiness({
     });
   }
 
-  const providerPaidAt = parseDate(detailData?.paid_at) ?? parseDate(detailData?.created);
-  const ageMs = providerPaidAt ? now.getTime() - providerPaidAt.getTime() : 0;
+  const paidAt = readOrderDate(detailData?.paid_at, now);
+  const createdAt = readOrderDate(detailData?.created, now);
+  const providerPaidAt = paidAt ?? createdAt;
+  const orderDate = paidAt && createdAt && createdAt < paidAt ? createdAt : providerPaidAt;
+  if (push.state !== 'pushed' && !orderDate) {
+    addBlocker(blockers, {
+      code: 'MERCHIZE_ORDER_AGE_UNVERIFIED',
+      message: 'Merchize did not supply a usable date for the order-age check.',
+      category: 'age',
+      retryable: true,
+    });
+  }
   const manualReleaseRequired =
-    push.state !== 'pushed' && ageMs > STALE_ORDER_DAYS * 24 * 60 * 60_000;
+    push.state !== 'pushed' && Boolean(orderDate &&
+      now.getTime() - orderDate.getTime() > STALE_ORDER_DAYS * 24 * 60 * 60_000);
   if (manualReleaseRequired && !allowStaleOrderManualRelease) {
     addBlocker(blockers, {
       code: 'MERCHIZE_MANUAL_RELEASE_REQUIRED',
       message: 'This order is older than seven days and requires a master-admin manual release.',
       category: 'age',
+      retryable: false,
+    });
+  }
+
+  if (push.state === 'unknown') {
+    addBlocker(blockers, {
+      code: 'MERCHIZE_PUSH_STATE_UNVERIFIED',
+      message: 'Merchize did not confirm a consistent release state. Check the existing order before pushing.',
+      category: 'provider',
+      retryable: true,
+    });
+  } else if (push.state === 'failed') {
+    addBlocker(blockers, {
+      code: 'MERCHIZE_PUSH_PROVIDER_STATE_FAILED',
+      message: 'Merchize reports a failed release. Review the existing order before retrying.',
+      category: 'provider',
       retryable: false,
     });
   }

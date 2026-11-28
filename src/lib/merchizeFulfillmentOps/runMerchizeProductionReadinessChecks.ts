@@ -16,17 +16,23 @@ import {
   isMerchizeFulfillmentOpsDatabaseConfigured,
 } from '@/lib/prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOpsPrisma';
 import {
+  extractMerchizeExternalOrderNumberFromDjangoProcessResponse,
   summarizeProviderRequest,
   summarizeProviderResponse,
   toOptionalPrismaJson,
   toPrismaJson,
 } from './merchizeMapper';
 import { classifyMerchizeProductionReadiness } from './productionReadiness';
+import { readMerchizePushEvidence, successfulProviderRecord } from './pushEvidence';
+import { expectedReleaseItems } from './releaseItemEvidence';
+import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
+import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import { safeLogErrorMessage } from './redaction';
 import {
   MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS,
   MERCHIZE_FULFILLMENT_SYNC_ATTEMPT_STATUS,
   MERCHIZE_FULFILLMENT_SYNC_STATUS,
+  MERCHIZE_UNCONFIRMED_PUSH_ATTEMPT,
 } from './status';
 import { refreshPaidOrderRecoveryProjectionSafely } from '@/lib/paypal/txLedger/paidOrderRecoveryProjection';
 import {
@@ -39,6 +45,31 @@ type ReadinessOptions = {
   expectedBuyerAddress?: MerchizeBuyerAddressExpectation | null;
 };
 
+async function readExpectedItems(order: {
+  orderToken: string;
+  djangoPaymentSaveCustomId: string;
+  merchizeExternalOrderNumber: string;
+}) {
+  const row = await paypalTxLedger.paypalIntent.findUnique({
+    where: { orderToken: order.orderToken },
+    select: {
+      djangoPaymentSaveCustomId: true,
+      djangoOrderIntentOrderId: true,
+      merchizeFulfillmentResponsePayload: true,
+      canonicalOrderSnapshot: true,
+      canonicalOrderSnapshotVersion: true,
+      canonicalOrderSnapshotHash: true,
+      cartSnapshot: true,
+    },
+  });
+  if (!row || row.djangoPaymentSaveCustomId !== order.djangoPaymentSaveCustomId ||
+    !isAcceptedDjangoFulfillmentProcessResponse(row.merchizeFulfillmentResponsePayload) ||
+    extractMerchizeExternalOrderNumberFromDjangoProcessResponse(
+      row.merchizeFulfillmentResponsePayload, row.djangoOrderIntentOrderId,
+    ) !== order.merchizeExternalOrderNumber) return null;
+  return expectedReleaseItems(row);
+}
+
 export type MerchizeProductionReadinessCheckResult =
   | {
       ok: true;
@@ -46,6 +77,7 @@ export type MerchizeProductionReadinessCheckResult =
       merchizeOrderId: string;
       pushAcknowledgedAt: Date | null;
       pushVerifiedAt: Date | null;
+      hasUnconfirmedPush: boolean;
       providerAddressUpdatedAt: Date | null;
       readiness: ReturnType<typeof classifyMerchizeProductionReadiness>;
     }
@@ -63,6 +95,8 @@ function getError(error: unknown) {
       code: error.code,
       message: error.message,
       responseSummary: error.responseSummary,
+      retryable: !['MERCHIZE_CONFIG_MISSING', 'MERCHIZE_AUTH_MISSING'].includes(error.code) &&
+        (error.status === null || error.status >= 500 || error.status === 408 || error.status === 429),
     };
   }
 
@@ -70,6 +104,7 @@ function getError(error: unknown) {
     code: 'MERCHIZE_READINESS_CHECK_FAILED',
     message: safeLogErrorMessage(error),
     responseSummary: null,
+    retryable: true,
   };
 }
 
@@ -88,23 +123,38 @@ export async function runMerchizeProductionReadinessChecks(
   }
 
   const prisma = getMerchizeFulfillmentOpsPrisma();
-  const order = await prisma.merchizeFulfillmentOrder.findFirst({
+  const orders = await prisma.merchizeFulfillmentOrder.findMany({
     where: { orderToken },
-    orderBy: { updatedAt: 'desc' },
+    take: 2,
+    include: {
+      syncAttempts: {
+        where: MERCHIZE_UNCONFIRMED_PUSH_ATTEMPT,
+        select: { id: true },
+        take: 1,
+      },
+    },
   });
 
+  const order = orders[0];
+  if (orders.length > 1 || order?.duplicateDetectedAt) {
+    return {
+      ok: false, orderToken, errorCode: 'MERCHIZE_RELEASE_ORDER_AMBIGUOUS',
+      errorMessage: 'More than one provider order may match this purchase. Review before release.',
+      retryable: false,
+    };
+  }
   if (!order?.merchizeOrderId) {
     return {
       ok: false,
       orderToken,
       errorCode: 'MERCHIZE_ORDER_ID_MISSING',
       errorMessage: 'Merchize platform order ID is missing before production-readiness checks.',
-      retryable: true,
+      retryable: false,
     };
   }
-  const providerReleaseAlreadyVerified =
-    order.productionGateStatus === MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFIED ||
-    Boolean(order.pushVerifiedAt);
+  const providerReleaseAlreadyVerified = Boolean(order.pushVerifiedAt);
+  const hasUnconfirmedPush = Boolean(order.syncAttempts?.length) ||
+    order.productionGateStatus === MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFICATION_PENDING;
   const invoiceReference = {
     externalNumber: order.merchizeExternalOrderNumber,
     identifier: order.merchizeIdentifier,
@@ -120,7 +170,8 @@ export async function runMerchizeProductionReadinessChecks(
         merchizeOrderId: order.merchizeOrderId,
         invoiceReference,
         allowStaleOrderManualRelease: options.allowStaleOrderManualRelease === true,
-        buyerAddressReadbackRequired: Boolean(options.expectedBuyerAddress),
+        buyerAddressReadbackRequired: true,
+        buyerAddressExpectationAvailable: Boolean(options.expectedBuyerAddress),
       }),
     },
   });
@@ -131,7 +182,9 @@ export async function runMerchizeProductionReadinessChecks(
       syncStatus: MERCHIZE_FULFILLMENT_SYNC_STATUS.READINESS_CHECKING,
       productionGateStatus: providerReleaseAlreadyVerified
         ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFIED
-        : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.CHECKING,
+        : hasUnconfirmedPush
+          ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFICATION_PENDING
+          : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.CHECKING,
       lastSyncErrorCode: null,
       lastSyncErrorMessage: null,
     },
@@ -157,13 +210,16 @@ export async function runMerchizeProductionReadinessChecks(
         ? getMerchizeBuyerDetails(order.merchizeOrderId)
         : Promise.resolve(null),
     ]);
-    const buyerAddressMismatchFields = options.expectedBuyerAddress
+    const buyerAddressMismatchFields = options.expectedBuyerAddress && successfulProviderRecord(buyerDetails)
       ? getMerchizeBuyerAddressMismatchFields(buyerDetails, options.expectedBuyerAddress)
       : null;
+    const push = readMerchizePushEvidence(detail, sendToFulfillment);
+    const requiresVerification = hasUnconfirmedPush || push.conflicting || push.state === 'pushed';
     const readiness = classifyMerchizeProductionReadiness({
       detail,
       addressSuggestion,
       unfulfilledItems,
+      expectedItems: requiresVerification || providerReleaseAlreadyVerified ? null : await readExpectedItems(order),
       fulfillmentInvoice,
       invoiceReference: order,
       requireAttention,
@@ -174,18 +230,23 @@ export async function runMerchizeProductionReadinessChecks(
     });
     const checkedAt = new Date();
     const productionGateStatus =
-      providerReleaseAlreadyVerified || readiness.status === 'already_pushed'
+      providerReleaseAlreadyVerified
         ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFIED
-        : readiness.status === 'ready'
+        : requiresVerification || order.pushAcknowledgedAt
+          ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFICATION_PENDING
+          : readiness.status === 'ready'
           ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.READY
           : readiness.status === 'manual_release_required'
             ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.MANUAL_RELEASE_REQUIRED
             : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.BLOCKED;
-    const syncStatus = readiness.ready
-      ? readiness.status === 'already_pushed'
+    const syncStatus =
+      productionGateStatus === MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFIED
         ? MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_VERIFIED
-        : MERCHIZE_FULFILLMENT_SYNC_STATUS.READINESS_READY
-      : MERCHIZE_FULFILLMENT_SYNC_STATUS.READINESS_BLOCKED;
+        : hasUnconfirmedPush
+          ? MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_VERIFICATION_PENDING
+          : readiness.ready
+            ? MERCHIZE_FULFILLMENT_SYNC_STATUS.READINESS_READY
+            : MERCHIZE_FULFILLMENT_SYNC_STATUS.READINESS_BLOCKED;
     const readinessSummary = {
       status: readiness.status,
       blockers: readiness.blockers,
@@ -230,12 +291,6 @@ export async function runMerchizeProductionReadinessChecks(
           merchizeRequireAttentionPayload: toOptionalPrismaJson(requireAttention),
           merchizeSendToFulfillmentPayload: toOptionalPrismaJson(sendToFulfillment),
           merchizeProductionReadinessPayload: toPrismaJson(readinessSummary),
-          ...(readiness.status === 'already_pushed'
-            ? {
-                releasedToProductionAt: order.releasedToProductionAt ?? checkedAt,
-                pushVerifiedAt: order.pushVerifiedAt ?? checkedAt,
-              }
-            : {}),
           lastSyncErrorCode: readiness.primaryBlocker?.code ?? null,
           lastSyncErrorMessage: readiness.primaryBlocker?.message ?? null,
         },
@@ -252,7 +307,9 @@ export async function runMerchizeProductionReadinessChecks(
           responseSummary: summarizeProviderResponse({
             success: readiness.ready,
             status: readiness.status,
-            message: readiness.primaryBlocker?.message ?? 'Production readiness passed.',
+            message: readiness.primaryBlocker?.message ?? (push.state === 'pushed'
+              ? 'Merchize reports release. Independent verification is required.'
+              : 'Production readiness passed.'),
             data: readinessSummary,
           }),
           finishedAt: checkedAt,
@@ -267,6 +324,7 @@ export async function runMerchizeProductionReadinessChecks(
       merchizeOrderId: order.merchizeOrderId,
       pushAcknowledgedAt: order.pushAcknowledgedAt,
       pushVerifiedAt: order.pushVerifiedAt,
+      hasUnconfirmedPush: requiresVerification,
       providerAddressUpdatedAt: order.providerAddressUpdatedAt,
       readiness,
     };
@@ -280,10 +338,14 @@ export async function runMerchizeProductionReadinessChecks(
         data: {
           syncStatus: providerReleaseAlreadyVerified
             ? MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_VERIFIED
-            : MERCHIZE_FULFILLMENT_SYNC_STATUS.READINESS_BLOCKED,
+            : hasUnconfirmedPush
+              ? MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_VERIFICATION_PENDING
+              : MERCHIZE_FULFILLMENT_SYNC_STATUS.READINESS_BLOCKED,
           productionGateStatus: providerReleaseAlreadyVerified
             ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFIED
-            : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.BLOCKED,
+            : hasUnconfirmedPush
+              ? MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFICATION_PENDING
+              : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.BLOCKED,
           lastReadinessCheckAt: failedAt,
           lastSyncErrorCode: readinessError.code,
           lastSyncErrorMessage: readinessError.message,
@@ -307,7 +369,7 @@ export async function runMerchizeProductionReadinessChecks(
       orderToken,
       errorCode: readinessError.code,
       errorMessage: readinessError.message,
-      retryable: true,
+      retryable: readinessError.retryable,
     };
   }
 }

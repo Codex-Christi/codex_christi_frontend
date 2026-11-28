@@ -30,6 +30,7 @@ import {
 } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { syncMerchizeFulfillmentOperationalSnapshots } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOperationalSnapshots';
 import { runMerchizeProductionReadinessChecks } from '@/lib/merchizeFulfillmentOps/runMerchizeProductionReadinessChecks';
+import { hasExhaustedReleaseReadRetries, type ReleaseReadPhase } from '@/lib/merchizeFulfillmentOps/releaseRetryBudget';
 import { verifyMerchizeFulfillmentPush } from '@/lib/merchizeFulfillmentOps/verifyMerchizeFulfillmentPush';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/lib/merchizeFulfillmentOps/merchizeMapper';
 import { getMerchizeBuyerAddressExpectationFromLedger } from '@/lib/merchizeFulfillmentOps/addressCorrectionVerification';
@@ -929,6 +930,36 @@ export async function runPaidFulfillmentProcessing(
         });
         return;
       }
+      const releaseContext = {
+        orderToken, lockId, row,
+        requestPayload: fulfillmentRequestPayload,
+        responsePayload: fulfillmentResponsePayload,
+        merchizeFulfillmentProcessingId,
+        merchizeProviderOrderId,
+        merchizeProviderOrderCode,
+      };
+      async function deferOrEscalateReleaseRead(
+        phase: ReleaseReadPhase,
+        errorCode: string,
+        errorMessage: string,
+        retryable: boolean,
+      ) {
+        const exhausted = retryable && await hasExhaustedReleaseReadRetries(orderToken, phase);
+        await processingLease.assertOwned();
+        if (retryable && !exhausted) {
+          await markFulfillmentProviderPendingForAutomaticRetry({ ...releaseContext, errorCode });
+          return true;
+        }
+        await markFulfillmentAttentionRequiredAndNotify({
+          ...releaseContext,
+          errorCode,
+          errorMessage,
+          issueSummary: exhausted
+            ? [errorMessage, 'Automatic checks stopped after repeated attempts. Review the existing order before resuming.']
+            : [errorMessage],
+        });
+        return false;
+      }
       await processingLease.assertOwned();
       const readinessCheck = await runMerchizeProductionReadinessChecks(orderToken, {
         allowStaleOrderManualRelease: options.allowStaleMerchizeOrderManualRelease,
@@ -936,21 +967,20 @@ export async function runPaidFulfillmentProcessing(
       });
       await processingLease.assertOwned();
       if (!readinessCheck.ok) {
-        await markFulfillmentProviderPendingForAutomaticRetry({
-          orderToken,
-          lockId,
-          errorCode: readinessCheck.errorCode,
-          requestPayload: fulfillmentRequestPayload,
-          responsePayload: fulfillmentResponsePayload,
-          merchizeFulfillmentProcessingId,
-          merchizeProviderOrderId,
-          merchizeProviderOrderCode,
-        });
+        await deferOrEscalateReleaseRead(
+          'production_readiness',
+          readinessCheck.errorCode,
+          readinessCheck.errorMessage,
+          readinessCheck.retryable,
+        );
         return;
       }
 
       const { readiness } = readinessCheck;
-      if (!readiness.ready) {
+      const hasRecordedPush = readinessCheck.hasUnconfirmedPush ||
+        Boolean(readinessCheck.pushAcknowledgedAt || readinessCheck.pushVerifiedAt);
+      // Once a push may have happened, read back that release instead of applying pre-push gates.
+      if (!readiness.ready && !hasRecordedPush) {
         const primaryBlocker = readiness.primaryBlocker;
         const errorCode = primaryBlocker?.code ?? 'MERCHIZE_PRODUCTION_READINESS_BLOCKED';
         const errorMessage =
@@ -966,17 +996,15 @@ export async function runPaidFulfillmentProcessing(
         });
         const waitingOnCorrectedAddress = correctionFlag === 'waiting';
 
-        if (retryableOnly || waitingOnCorrectedAddress) {
+        if (waitingOnCorrectedAddress) {
           await markFulfillmentProviderPendingForAutomaticRetry({
-            orderToken,
-            lockId,
-            errorCode: waitingOnCorrectedAddress ? 'MERCHIZE_ADDRESS_VALIDATION_PENDING' : errorCode,
-            requestPayload: fulfillmentRequestPayload,
-            responsePayload: fulfillmentResponsePayload,
-            merchizeFulfillmentProcessingId,
-            merchizeProviderOrderId,
-            merchizeProviderOrderCode,
+            ...releaseContext,
+            errorCode: 'MERCHIZE_ADDRESS_VALIDATION_PENDING',
           });
+          return;
+        }
+        if (retryableOnly) {
+          await deferOrEscalateReleaseRead('production_readiness', errorCode, errorMessage, true);
           return;
         }
 
@@ -1012,6 +1040,7 @@ export async function runPaidFulfillmentProcessing(
 
       if (
         !pushVerification &&
+        !hasRecordedPush &&
         !options.overrideMerchizeFulfillmentPushDisabled &&
         !isMerchizeFulfillmentPushEnabled()
       ) {
@@ -1047,19 +1076,19 @@ export async function runPaidFulfillmentProcessing(
       if (!pushVerification) {
         const shouldVerifyExistingPush =
           readiness.providerPushState === 'pending' ||
-          Boolean(readinessCheck.pushAcknowledgedAt || readinessCheck.pushVerifiedAt);
+          hasRecordedPush;
 
         if (!shouldVerifyExistingPush) {
           try {
             activeStage = 'merchize_production_push';
             await processingLease.assertOwned();
-            await pushMerchizeFulfillmentOrderToProduction({
+            const outcome = await pushMerchizeFulfillmentOrderToProduction({
               orderToken,
               merchizeExternalOrderNumber,
               merchizeOrderCode: merchizeProviderOrderCode,
               identifier: CODEX_CHRISTI_FULFILLMENT_IDENTIFIER,
             });
-            newPushAcknowledged = true;
+            newPushAcknowledged = outcome === 'acknowledged';
           } catch (pushError) {
             if (pushError instanceof ProcessingLeaseLostError) throw pushError;
             await processingLease.assertOwned();
@@ -1093,17 +1122,13 @@ export async function runPaidFulfillmentProcessing(
       await processingLease.assertOwned();
 
       if (pushVerification.status === 'pending') {
-        await markFulfillmentProviderPendingForAutomaticRetry({
-          orderToken,
-          lockId,
-          errorCode: 'MERCHIZE_PUSH_VERIFICATION_PENDING',
-          requestPayload: fulfillmentRequestPayload,
-          responsePayload: fulfillmentResponsePayload,
-          merchizeFulfillmentProcessingId,
-          merchizeProviderOrderId,
-          merchizeProviderOrderCode,
-        });
-        return { status: 'push_verification_pending' as const, newPushAcknowledged };
+        const deferred = await deferOrEscalateReleaseRead(
+          'push_verification', 'MERCHIZE_PUSH_VERIFICATION_PENDING',
+          'Merchize has not confirmed that this order was released. Do not send another push while the outcome is unknown.',
+          true,
+        );
+        if (deferred) return { status: 'push_verification_pending' as const, newPushAcknowledged };
+        return;
       }
 
       if (pushVerification.status === 'failed') {
