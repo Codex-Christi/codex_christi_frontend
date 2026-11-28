@@ -1,4 +1,4 @@
-import { getShopSiteUrl } from '@/lib/siteBaseUrls';
+import { getShopSiteBaseUrl, getShopSiteUrl, isMainSiteHostname } from '@/lib/siteBaseUrls';
 import { buildShopEmailLayout } from './layout';
 
 export type ShopVerificationPurpose = 'checkout' | 'checkout-recovery' | 'order-link';
@@ -39,6 +39,16 @@ const verificationCopy = {
 >;
 
 const senderName = 'Codex Christi Shop';
+
+// The shop domain serves these pages at the root; the main site and local app use /shop.
+function orderEmailUrl(path: string) {
+  const base = new URL(getShopSiteBaseUrl());
+  const sharedSite =
+    isMainSiteHostname(base.hostname) ||
+    ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
+  if (!sharedSite && base.pathname.replace(/\/$/u, '') === '/shop') return base.origin + path;
+  return getShopSiteUrl(sharedSite && base.pathname === '/' ? '/shop' + path : path);
+}
 
 export function buildShopVerificationEmail({
   purpose,
@@ -100,8 +110,8 @@ export function buildShopFulfillmentEmail({
       ],
       action: {
         label: receiptAvailable ? 'View order & receipt' : 'View order',
-        href: getShopSiteUrl(
-          `/shop/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
+        href: orderEmailUrl(
+          `/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
         ),
       },
       footerText: 'For your privacy, you may need to verify access before viewing your order.',
@@ -148,9 +158,11 @@ export function buildShopFulfillmentMilestoneEmail(notice: ShopFulfillmentNotice
       paragraphs: [message],
       action: {
         label: showTracking ? 'View delivery updates' : 'View your order',
-        href: getShopSiteUrl(showTracking
-          ? `/shop/track-order?reference=${encodeURIComponent(orderToken)}`
-          : `/shop/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`),
+        href: orderEmailUrl(
+          showTracking
+            ? `/track-order?reference=${encodeURIComponent(orderToken)}`
+            : `/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
+        ),
       },
       footerText: 'For your privacy, you may need to verify access before viewing your order.',
     }),
@@ -171,7 +183,9 @@ export function buildShopAddressCorrectionEmail(orderToken: string) {
       ],
       action: {
         label: 'View your order',
-        href: getShopSiteUrl(`/shop/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`),
+        href: orderEmailUrl(
+          `/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
+        ),
       },
       footerText: 'For your privacy, do not reply with your delivery address.',
     }),

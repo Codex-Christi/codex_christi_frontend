@@ -581,6 +581,10 @@ fulfillment row, sends no notification, and leaves the saved Django reply unchan
 Both worker and manual pushes check the link before sending. This is an application release
 block, not a hold sent to Merchize; it cannot stop the supplier's own automation.
 
+Customer order emails use `/checkout/confirmation/…` or `/track-order` on the dedicated
+shop domain, and retain `/shop` on the main site and localhost. These are viewing links, not
+proof of ownership or instructions to retry a payment.
+
 - Use the exact selected store variant's artwork for each side if Merchize explicitly
   identifies it. Otherwise, use matching product-level artwork for that side.
 - Map `front`, `back`, `sleeve`, and `hood` to their respective `design_*` fields.

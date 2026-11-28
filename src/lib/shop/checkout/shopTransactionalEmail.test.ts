@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildShopEmailLayout } from '@/lib/shop/email/layout';
 import { shopEmailFixtures } from '@/lib/shop/email/fixtures';
-import { buildShopFulfillmentEmail, buildShopVerificationEmail } from '@/lib/shop/email/templates';
+import {
+  buildShopAddressCorrectionEmail,
+  buildShopFulfillmentEmail,
+  buildShopFulfillmentMilestoneEmail,
+  buildShopVerificationEmail,
+} from '@/lib/shop/email/templates';
 
 test('verification purposes have distinct subjects and previews without exposing codes', () => {
   const fixtures = shopEmailFixtures().slice(0, 3);
@@ -67,7 +72,7 @@ for (const receiptAvailable of [true, false]) {
     assert.ok(action, 'The plain-text email needs a usable order link.');
     const href = action.slice(label.length + 2);
     const url = new URL(href);
-    assert.ok(url.pathname.endsWith('/shop/checkout/confirmation/sample%2Forder%3Ftest%3D1'));
+    assert.ok(url.pathname.endsWith('/checkout/confirmation/sample%2Forder%3Ftest%3D1'));
     assert.equal(url.search, '?view=details');
     assert.equal(url.hash, '');
     assert.ok(message.htmlbody.includes(`href="${href}"`));
@@ -85,6 +90,41 @@ for (const receiptAvailable of [true, false]) {
     }
   });
 }
+
+test('HTML and text use public order and tracking paths for each shop origin', () => {
+  const originalShop = process.env.NEXT_PUBLIC_SHOP_SITE_URL;
+  const originalMain = process.env.NEXT_PUBLIC_SITE_URL;
+  try {
+    process.env.NEXT_PUBLIC_SITE_URL = 'https://main.example.test';
+    for (const [base, prefix] of [
+      ['https://shop.example.test', ''],
+      ['https://shop.example.test/shop', ''],
+      ['https://main.example.test', '/shop'],
+      ['https://main.example.test/shop', '/shop'],
+      ['http://localhost:3001', '/shop'],
+    ]) {
+      process.env.NEXT_PUBLIC_SHOP_SITE_URL = base;
+      const confirmation = '/checkout/confirmation/sample%2Forder%3Ftest%3D1?view=details';
+      const tracking = '/track-order?reference=sample%2Forder%3Ftest%3D1';
+      const token = fulfillmentInput.orderToken;
+      for (const [message, path] of [
+        [buildShopFulfillmentEmail(fulfillmentInput), confirmation],
+        [buildShopAddressCorrectionEmail(token), confirmation],
+        [buildShopFulfillmentMilestoneEmail('production', token), confirmation],
+        [buildShopFulfillmentMilestoneEmail('shipment', token), tracking],
+      ] as const) {
+        const href = new URL(base).origin + prefix + path;
+        assert.ok(message.htmlbody.includes(`href="${href}"`));
+        assert.ok(message.textbody.includes(href));
+      }
+    }
+  } finally {
+    if (originalShop === undefined) delete process.env.NEXT_PUBLIC_SHOP_SITE_URL;
+    else process.env.NEXT_PUBLIC_SHOP_SITE_URL = originalShop;
+    if (originalMain === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+    else process.env.NEXT_PUBLIC_SITE_URL = originalMain;
+  }
+});
 
 test('preparing email requires an order and support reference', () => {
   const input = fulfillmentInput;
