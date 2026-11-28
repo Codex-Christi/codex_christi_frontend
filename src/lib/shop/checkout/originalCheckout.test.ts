@@ -521,6 +521,10 @@ test('renewed review requires payment access, unpaid PayPal state and current av
     assert.equal(blocked.status, 409);
     assert.equal((await blocked.json()).code, 'CHECKOUT_ITEMS_UNAVAILABLE');
   }
+  merchize.setScenario('missing-artwork');
+  const missingPrint = await inRequest(cookie, row.orderToken, body);
+  assert.equal(missingPrint.status, 503);
+  assert.equal((await missingPrint.json()).code, 'CHECKOUT_ARTWORK_UNVERIFIED');
   assert.equal(writes.length, 0);
   merchize.setScenario('available');
   const result = await inRequest(cookie, row.orderToken, body);
@@ -585,9 +589,10 @@ test('renewed review requires payment access, unpaid PayPal state and current av
   assert.equal(writes.length, writeCount);
   row = { ...row, capturePayload: { status: 'COMPLETED' } };
   const countBefore = writes.length;
+  const lookupsBefore = provider.lookup.mock.callCount();
   assert.equal((await inRequest(cookie, row.orderToken, body)).status, 409);
   assert.equal(writes.length, countBefore);
-  assert.equal(provider.lookup.mock.callCount(), 11);
+  assert.equal(provider.lookup.mock.callCount(), lookupsBefore);
 });
 
 test('an existing intent cannot return or recreate a PayPal order for an unavailable variant', async (t) => {

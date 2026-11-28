@@ -63,8 +63,8 @@ function verifyArtworkSource(source: unknown, productId: string, now: number) {
   return source;
 }
 
-async function readProductArtwork(productId: string) {
-  const result = await getMerchizeProductArtwork(productId).catch(() =>
+async function readProductArtwork(productId: string, signal?: AbortSignal) {
+  const result = await getMerchizeProductArtwork(productId, signal).catch(() =>
     unavailable('Could not read the product artwork from Merchize. No order was imported.'),
   );
   const envelope = asRecord(result);
@@ -88,21 +88,23 @@ async function readProductArtwork(productId: string) {
   });
 }
 
-/** Resolve one artwork list per selected product. No artwork URLs are written to the ledger. */
+/** Read one list per product and decide once per selected variant, in checkout line order. */
 export async function resolveCatalogImportArtwork(
   lines: readonly SelectedVariant[],
+  signal?: AbortSignal,
 ): Promise<CatalogImportDesignFields[]> {
   const products = [...new Set(lines.map((line) => line.productId))];
   const artworkByProduct = new Map<string, Artwork[]>();
   for (let index = 0; index < products.length; index += ARTWORK_LOOKUP_CONCURRENCY) {
     const batch = products.slice(index, index + ARTWORK_LOOKUP_CONCURRENCY);
-    const lists = await Promise.all(batch.map(readProductArtwork));
+    signal?.throwIfAborted();
+    const lists = await Promise.all(batch.map((id) => readProductArtwork(id, signal)));
     batch.forEach((productId, offset) => artworkByProduct.set(productId, lists[offset]));
   }
 
   const exemptions = new Map<string, Promise<boolean>>();
   const now = Date.now();
-  return Promise.all(lines.map(async ({ productId, variantId }) => {
+  async function decideVariantArtwork({ productId, variantId }: SelectedVariant) {
     const candidates = (artworkByProduct.get(productId) ?? []).filter(
       (artwork) => artwork.variantId === null || artwork.variantId === variantId,
     );
@@ -130,12 +132,23 @@ export async function resolveCatalogImportArtwork(
 
     let exemption = exemptions.get(productId);
     if (!exemption) {
-      exemption = fetchStrictLiveStorefrontProduct(productId)
+      exemption = fetchStrictLiveStorefrontProduct(productId, signal)
         .then((product) => product._id === productId && product.no_need_artworks === true)
         .catch(() => false);
       exemptions.set(productId, exemption);
     }
     if (await exemption) return fields;
     return unavailable('No verified artwork matches the selected Merchize variant.');
+  }
+
+  const decisions = new Map<string, Promise<CatalogImportDesignFields>>();
+  return Promise.all(lines.map((line) => {
+    const key = JSON.stringify([line.productId, line.variantId]);
+    let decision = decisions.get(key);
+    if (!decision) {
+      decision = decideVariantArtwork(line);
+      decisions.set(key, decision);
+    }
+    return decision;
   }));
 }

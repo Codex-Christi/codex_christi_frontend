@@ -523,11 +523,40 @@ The public API documents two separate contracts:
 
 - `POST /order/external/orders/catalog` requires `items[].merchize_sku` and
   `items[].image`. The image is a preview. `design_front`, `design_back`, `design_sleeve`, and
-  `design_hood` are optional because a stored Merchize product/template can already carry the
-  production configuration.
+  `design_hood` are optional in the request schema. Do not infer that the external import
+  will copy artwork from the original store variant. The test order with a matching SKU
+  was imported but could not enter production without artwork.
 - `POST /order/import/artworks` targets an existing order item by `items[].id` and imports one or
-  more explicit artwork sets. This is a separate creation/repair mode, not a universal follow-up
+  more explicit artwork sets. This is a separate repair action, not a universal follow-up
   requirement for catalog-backed orders.
+
+For new orders with a sealed checkout snapshot, the paid-order worker resolves artwork
+before the first Django fulfillment handoff. It reads
+`GET /artwork/artworks?product={storeProductId}` with the server API key once per distinct
+product per attempt. This is an observed Merchize endpoint, not a documented public
+external-order endpoint. It needs no browser session. The worker waits for the reads
+before sending the order; it makes no artwork calls from storefront pages.
+
+Checkout also checks the selected sizes' artwork before creating a PayPal order, reopening
+an unpaid checkout, authorizing, or making a new capture. Missing or unreadable print
+evidence stops payment. Checkout does not save the signed file links: the paid worker
+reads fresh links at handoff. Returning an already recorded capture does not require artwork.
+
+Offline rehearsal: `src/lib/paypal/txLedger/mixedItemCheckout.test.ts` takes S and 2XL
+through checkout with fake services. When the fake Django handoff imports the items but its
+reply times out, the next scan does not resend the import. Payment stays captured and the
+order needs reconciliation; a missing reply is not proof of supplier acceptance or failure.
+
+- Use the exact selected store variant's artwork for each side if Merchize explicitly
+  identifies it. Otherwise, use matching product-level artwork for that side.
+- Map `front`, `back`, `sleeve`, and `hood` to their respective `design_*` fields.
+  A verified front-only print sends just `design_front`. Do not split an all-over
+  print, infer sides from the mockup, or send empty fields.
+- Require a complete artwork list and a current full-size source for every mapped side.
+  If a side or assignment is ambiguous, stop before sending to Django. No matching artwork
+  is allowed only when the same product explicitly reports `no_need_artworks: true`.
+- Send signed sources only with the server-to-server request. Do not keep them in the
+  Next.js ledger copies of the request or reply.
 
 Current Codex Christi checkout uses the catalog-backed contract. Readiness therefore applies these
 rules:

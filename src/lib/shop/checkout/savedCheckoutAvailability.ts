@@ -7,6 +7,7 @@ import { MerchizeProviderError } from '@/lib/merchizeStorefront/providerErrors';
 import { CANONICAL_ORDER_RESOLUTION_LIMITS } from '@/lib/paypal/orderSnapshot/resolver';
 import type { CanonicalOrderLine, CanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/types';
 import { CheckoutRequestError } from './serverRequest';
+import { requireCheckoutArtwork } from './checkoutArtwork';
 
 const unavailable = () =>
   new CheckoutRequestError(
@@ -79,4 +80,5 @@ export async function requireSavedCheckoutAvailability(
     );
   }
   if (deadline.aborted) throw unverified();
+  await requireCheckoutArtwork(snapshot, deadline);
 }

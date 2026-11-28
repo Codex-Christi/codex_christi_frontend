@@ -355,7 +355,7 @@ test('v2 retries require the saved review and current availability, then reuse t
   assert.equal((await retry.json()).code, 'PAYPAL_CHECKOUT_NOT_RESUMABLE');
   assert.equal(effects.writes(), 0);
   assert.equal(effects.network.mock.callCount(), 0);
-  assert.deepEqual(catalog.reads, ['product', 'variants', 'preset', 'catalog']);
+  assert.deepEqual(catalog.reads, ['product', 'variants', 'preset', 'catalog', 'artwork']);
 });
 
 test('canonical purchases without saved acknowledgement cannot bypass review on an intent retry', async (t) => {
@@ -390,7 +390,7 @@ test('a complete v1 acknowledgement preserves its bound purchase without a new i
   assert.equal((await response.json()).data.paypalOrderId, row.paypalOrderId);
   assert.equal(effects.writes(), 0);
   assert.equal(effects.network.mock.callCount(), 0);
-  assert.equal(catalog.fetch.mock.callCount(), 4);
+  assert.equal(catalog.fetch.mock.callCount(), 5);
 });
 
 test('a legacy attempt without saved supplier identities cannot resume or change its selections', async (t) => {

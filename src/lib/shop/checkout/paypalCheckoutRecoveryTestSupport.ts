@@ -80,20 +80,36 @@ export function mockPayPalCheckoutLookup(
   };
 }
 
-export function mockSavedCheckoutCatalog(t: TestContext, line: CanonicalOrderLine) {
+type TestVariant = Pick<CanonicalOrderLine, 'variantId' | 'productId' | 'supplierProductId' | 'supplierVariantId' | 'sku'>;
+
+export function mockSavedCheckoutCatalog(t: TestContext, line: TestVariant, moreSizes: TestVariant[] = []) {
   setEnvironment(t, {
     MERCHIZE_BASE_URL: 'https://storefront.example.test',
+    MERCHIZE_BO_API_BASE_URL: 'https://storefront.example.test',
     MERCHIZE_CATALOG_URL: 'https://supplier.example.test/catalog',
     MERCHIZE_API_KEY: 'fixture-key',
     MERCHIZE_OFFLINE_CATALOG_DATABASE_URL: ':memory:',
   });
-  type Scenario = 'available' | 'retired' | 'unmapped' | 'changed' | 'missing-sku' | 'unverified';
+  type Scenario = 'available' | 'retired' | 'unmapped' | 'changed' | 'missing-sku' | 'unverified' | 'missing-artwork';
   let scenario: Scenario = 'available';
   const reads: string[] = [];
   const fetch = t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    const supplierVariantId = scenario === 'changed' ? 'replacement-variant' : line.supplierVariantId;
-    const supplierVariant = { _id: supplierVariantId, sku: line.sku };
+    const variants = [line, ...moreSizes];
+    const size = (index: number) => (moreSizes.length ? ['S', '2XL'][index] : 'M');
+    const suppliers = variants.map((v) => ({
+      _id: scenario === 'changed' ? 'replacement-variant' : v.supplierVariantId, sku: v.sku,
+      shipping_prices: [{ to_zone: 'US', to_country: 'all', first_item: 5, additional_item: 5 }],
+    }));
+    if (url.href === `https://storefront.example.test/artwork/artworks?product=${line.productId}`) {
+      reads.push('artwork');
+      const artworks = variants.filter((_, i) => scenario !== 'missing-artwork' || i < variants.length - 1)
+        .map((v) => ({
+          product: v.productId, variant_id: v.variantId, side: 'front', is_uploaded: true, is_deleted: false,
+          origin_url: `https://merchize-artworks.s3.us-west-1.amazonaws.com/fixture/artworks/${v.productId}/${v.variantId}.png?Expires=${Math.floor(Date.now()/1000)+3600}&Signature=fixture`,
+        }));
+      return Response.json({ success: true, data: { total: artworks.length, artworks } });
+    }
     if (url.href === `https://storefront.example.test/product/products/${line.productId}`) {
       reads.push('product');
       return Response.json({ data: {
@@ -109,17 +125,18 @@ export function mockSavedCheckoutCatalog(t: TestContext, line: CanonicalOrderLin
     }
     if (url.href === `https://storefront.example.test/product/products/${line.productId}/all-variants`) {
       reads.push('variants');
-      return Response.json({ data: scenario === 'retired' ? [] : [{
-        _id: line.variantId,
+      return Response.json({ data: scenario === 'retired' ? [] : variants.map((v, i) => ({
+        _id: v.variantId,
         product: line.productId,
         sku: scenario === 'missing-sku' ? line.sku : 'FIXTURE-SELLER-SKU',
+        title: size(i), retail_price: 15, image_uris: ['https://images.example.test/mockup.jpg'],
         options: [
           ...(scenario === 'missing-sku' ? [] : [
             { name: 'Fixture preset', value: 'Fixture preset', attribute: { name: 'Product', value_type: 'product' } },
           ]),
-          { name: 'M', value: 'M', attribute: { name: 'Size', value_type: 'size' } },
+          { name: size(i), value: size(i), attribute: { name: 'Size', value_type: 'size' } },
         ],
-      }] });
+      })) });
     }
     if (url.href === 'https://seller.merchize.com/api/product-line/catalog-products/preset/v2/search') {
       reads.push('preset');
@@ -127,10 +144,9 @@ export function mockSavedCheckoutCatalog(t: TestContext, line: CanonicalOrderLin
         _id: line.supplierProductId,
         title: 'Fixture preset',
         sku: 'FIXTURE-LINE',
-        variants: [{
-          ...supplierVariant,
-          options: [{ attribute_type: 'size', value: scenario === 'unmapped' ? 'L' : 'M' }],
-        }],
+        variants: suppliers.map((v, i) => ({
+          ...v, options: [{ attribute_type: 'size', value: scenario === 'unmapped' ? 'L' : size(i) }],
+        })),
       }] } });
     }
     if (url.origin === 'https://supplier.example.test' && url.pathname === '/catalog') {
@@ -140,7 +156,7 @@ export function mockSavedCheckoutCatalog(t: TestContext, line: CanonicalOrderLin
       return Response.json({ success: true, data: { page: 1, limit: 50, total: 1, products: [{
         _id: line.supplierProductId,
         sku: 'FIXTURE-LINE',
-        variants: scenario === 'missing-sku' ? [] : [supplierVariant],
+        variants: scenario === 'missing-sku' ? [] : suppliers,
       }] } });
     }
     return assert.fail('Unexpected network request during saved checkout verification');

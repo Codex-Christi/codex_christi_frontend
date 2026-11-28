@@ -24,6 +24,7 @@ import { writeCheckoutEmailProof } from '@/lib/shop/checkout/serverEmailProofCoo
 import { grantCheckoutAccess, requireCheckoutAccess } from '@/lib/shop/checkout/serverAccess';
 import { requireResumablePayPalCheckout } from '@/lib/shop/checkout/paypalCheckoutRecoveryServer';
 import { requireSavedCheckoutAvailability } from '@/lib/shop/checkout/savedCheckoutAvailability';
+import { requireCheckoutArtwork } from '@/lib/shop/checkout/checkoutArtwork';
 import {
   checkoutEmail,
   checkoutString,
@@ -380,6 +381,7 @@ export async function POST(req: Request) {
       throw new CheckoutRequestError('This checkout requires review before payment.', 409);
     requireMatchingReview(canonicalOrderSnapshot, quote);
     requireMatchingReviewItems(canonicalOrderSnapshot, itemsHash, Boolean(existing));
+    if (!existing) await requireCheckoutArtwork(canonicalOrderSnapshot, req.signal);
     if (!existing)
       try {
         existing = await paypalTxLedger.paypalIntent.create({
