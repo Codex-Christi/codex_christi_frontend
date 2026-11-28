@@ -196,7 +196,10 @@ export type PaidOrderRecoveryDetail = {
   webhookEvents: PaidOrderRecoveryWebhookEvent[];
   scannerState: PaidOrderRecoveryScannerState;
   retryMode: PaidOrderRetryMode;
-  unconfirmedImportVersion?: string | null;
+  importReviewVersion?: string | null;
+  hasSavedHandoffConfirmation?: boolean;
+  importLinkedAt?: string;
+  importLinkHistoryUnavailable?: boolean;
   merchizeFulfillmentOps: MerchizeFulfillmentOpsAdminSummary | null;
   rawDebug: Record<string, unknown>;
   needsProviderDetailSync: boolean;

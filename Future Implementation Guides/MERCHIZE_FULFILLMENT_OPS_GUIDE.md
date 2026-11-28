@@ -558,8 +558,28 @@ same external number and shop identifier, and the full set of supplier SKUs and 
 from the sealed checkout snapshot. A shared local reference, existing Ops registration,
 changed ledger record, missing evidence, or failed lookup leaves the case in review.
 The result is shown for this check only. It does not update either ledger, acknowledge
-the Django handoff, enable a retry, or verify a release. Reconcile the existing Django
-record before taking further action; do not import another order based on a missing match.
+the Django handoff, enable a retry, or verify a release. Do not import another order
+based on a missing match.
+
+**Linking without release.** After an exact match, a master admin can select
+**Link existing Merchize order** only when the payment ledger also holds Django's successful
+fulfillment reply for that payment and external order. Check the processing ID, payment-save
+custom ID, and order reference in the reply itself. The accepted 201/completed reply with
+“Order created but details not available” counts when those identifiers match. An older
+reply without a local attempt marker can qualify; a started, uncertain, or malformed marker
+cannot. A PayPal capture, payment-save receipt, checkout request, or Merchize match alone
+does not prove Django completed the handoff.
+
+Clicking Link checks the saved reply and repeats the read-only Merchize lookup against the
+same ledger version. Missing or conflicting evidence, including a timeout with no saved
+confirmation, leaves the order in review. There is no Django database login, extra environment
+variable, migration, or call to Django. Linking production data from localhost is not offered.
+
+The single Merchize Ops admin action is both the saved link and its audit record. It records
+the operator, time, target, Django processing ID, and provider order ID. It creates no runnable
+fulfillment row, sends no notification, and leaves the saved Django reply unchanged.
+Both worker and manual pushes check the link before sending. This is an application release
+block, not a hold sent to Merchize; it cannot stop the supplier's own automation.
 
 - Use the exact selected store variant's artwork for each side if Merchize explicitly
   identifies it. Otherwise, use matching product-level artwork for that side.

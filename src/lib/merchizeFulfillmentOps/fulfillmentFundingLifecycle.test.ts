@@ -125,6 +125,7 @@ test('scheduled sync observes funding and package milestones without paying, imp
     $transaction: (run: (tx: unknown) => Promise<unknown>) => run(ledger),
   };
   const ops = {
+    merchizeFulfillmentAdminAction: fixtureTable([]),
     merchizeFulfillmentOrder: fixtureTable(fulfillmentRows), merchizeFulfillmentSyncAttempt: fixtureTable(attempts),
     merchizeFulfillmentItem: fixtureTable([]),
     $transaction: (run: (tx: unknown) => Promise<unknown>) => run(ops),
@@ -470,6 +471,7 @@ test('a matched invalid US address sends one correction notice without releasing
   const orders = fixtureTable([providerOrder]);
   const attemptTable = fixtureTable(attempts);
   const ops = {
+    merchizeFulfillmentAdminAction: fixtureTable([]),
     merchizeFulfillmentOrder: {
       ...orders,
       upsert: async () => ({ ...providerOrder }),

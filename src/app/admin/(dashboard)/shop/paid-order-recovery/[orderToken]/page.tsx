@@ -5,6 +5,7 @@ import { ArrowLeft } from 'lucide-react';
 import PaidOrderRecoveryDetailPanel from '@/components/UI/Admin/dashboard/PaidOrderRecoveryDetailPanel';
 import { formatAdminSystemTimestamp } from '@/lib/admin/formatAdminSystemTimestamp';
 import { requireAdminPage } from '@/lib/admin/require-admin';
+import { isMasterAdminRole } from '@/lib/admin/admin-config';
 import { getAdminPaidOrderRecoveryDetail } from '@/lib/paypal/txLedger/adminPaidOrderRecovery';
 import { getShopOpsDataTargetView } from '@/lib/prisma/shop/shopOpsDataTarget';
 
@@ -21,7 +22,7 @@ export default async function AdminPaidOrderRecoveryDetailPage({
   params,
 }: PaidOrderRecoveryDetailPageProps) {
   const { orderToken } = await params;
-  await requireAdminPage({
+  const admin = await requireAdminPage({
     scope: 'shop.view',
     returnPath: `/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`,
   });
@@ -47,6 +48,7 @@ export default async function AdminPaidOrderRecoveryDetailPage({
         <PaidOrderRecoveryDetailPanel
           recovery={recovery.row}
           detail={recovery.detail}
+          masterCanReviewLink={isMasterAdminRole(admin.role) && shopOpsDataTarget.aligned && !shopOpsDataTarget.isLocalProductionTarget}
           timeline={recovery.timeline}
           notifications={recovery.notifications.map((notification) => ({
             id: notification.id,

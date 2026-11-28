@@ -1,4 +1,5 @@
 import 'server-only';
+import { readMerchizeImportLink } from './existingImportLink';
 
 import {
   getMerchizeFulfillmentOpsPrisma,
@@ -187,6 +188,11 @@ export async function pushMerchizeFulfillmentOrderToProduction(
   if (order.pushVerifiedAt || order.pushAcknowledgedAt || order.heldAt) {
     throw new MerchizeFulfillmentPushError('The order is held or an earlier release needs verification.', {
       code: order.heldAt ? MERCHIZE_ORDER_ON_HOLD : 'MERCHIZE_PUSH_EVIDENCE_EXISTS',
+    });
+  }
+  if (await readMerchizeImportLink(order.orderToken, order)) {
+    throw new MerchizeFulfillmentPushError('The existing order was linked for review. Release is blocked.', {
+      code: 'MERCHIZE_LINKED_RELEASE_BLOCKED',
     });
   }
   const now = new Date();

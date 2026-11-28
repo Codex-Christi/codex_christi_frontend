@@ -12,13 +12,20 @@ import { getMerchizeFulfillmentOpsPrisma } from '@/lib/prisma/shop/merchizeFulfi
 import { assertAlignedShopOpsDataTarget } from '@/lib/prisma/shop/shopOpsDataTarget';
 import { reconcileCanonicalPayPalPaymentChain } from './canonicalPaymentReconciliation';
 import { getPayPalCaptureCompletion } from './captureCompletion';
-import { getDjangoHandoffReview, hasUnconfirmedFulfillmentAttempt } from './djangoHandoff';
-import { isAcceptedDjangoFulfillmentProcessResponse } from './fulfillmentProcessResponse';
+import {
+  getDjangoHandoffReview,
+  hasUnconfirmedFulfillmentAttempt,
+  savedDjangoImportConfirmation,
+} from './djangoHandoff';
 
 // A match is a point-in-time observation, never a replacement for Django's acknowledgement.
 export async function checkUnconfirmedMerchizeImport(orderToken: string, version: string) {
+  return (await findUnconfirmedMerchizeMatch(orderToken, version)) ? 'matched' : 'review';
+}
+
+export async function findUnconfirmedMerchizeMatch(orderToken: string, version: string) {
   if (!z.uuid().safeParse(orderToken).success || !z.iso.datetime().safeParse(version).success)
-    return 'review';
+    return null;
   try {
     assertAlignedShopOpsDataTarget();
     const intents = paypalTxLedger.paypalIntent;
@@ -27,9 +34,12 @@ export async function checkUnconfirmedMerchizeImport(orderToken: string, version
       where: currentVersion,
       select: {
         status: true,
+        paypalOrderId: true,
         processingCompletedAt: true,
         postProcessingLockExpiresAt: true,
         djangoOrderIntentOrderId: true,
+        djangoOrderIntentUuid: true,
+        merchizeFulfillmentProcessingId: true,
         djangoPaymentSaveCustomId: true,
         djangoPaymentSaveResponsePayload: true,
         merchizeFulfillmentResponsePayload: true,
@@ -43,6 +53,7 @@ export async function checkUnconfirmedMerchizeImport(orderToken: string, version
       },
     });
     const ref = row?.djangoOrderIntentOrderId;
+    const confirmation = row && savedDjangoImportConfirmation(row);
     if (
       !row ||
       !ref ||
@@ -53,15 +64,15 @@ export async function checkUnconfirmedMerchizeImport(orderToken: string, version
       row.processingCompletedAt ||
       (row.postProcessingLockExpiresAt && row.postProcessingLockExpiresAt > new Date()) ||
       getDjangoHandoffReview(row)?.operation !== 'fulfillment_handoff' ||
-      !hasUnconfirmedFulfillmentAttempt(row.merchizeFulfillmentResponsePayload) ||
-      isAcceptedDjangoFulfillmentProcessResponse(row.merchizeFulfillmentResponsePayload) ||
+      (!confirmation &&
+        !hasUnconfirmedFulfillmentAttempt(row.merchizeFulfillmentResponsePayload)) ||
       !getPayPalCaptureCompletion(row.capturePayload).ok ||
       !reconcileCanonicalPayPalPaymentChain(row, row.authorizePayload, row.capturePayload).ok
     )
-      return 'review';
+      return null;
 
     const expected = expectedReleaseItems({ ...row, cartSnapshot: null });
-    if (!expected?.length) return 'review';
+    if (!expected?.length) return null;
     const reply = await getMerchizeOrderByExternalNumber(ref, identifier);
     const order = asRecord(reply?.data);
     if (
@@ -74,29 +85,46 @@ export async function checkUnconfirmedMerchizeImport(orderToken: string, version
       !order._id.trim() ||
       order.external_number !== ref ||
       order.identifier !== identifier ||
+      (confirmation?.providerId != null && confirmation.providerId !== order._id) ||
+      (confirmation?.providerCode != null &&
+        confirmation.providerCode !== ref &&
+        confirmation.providerCode !== order.code) ||
       !Array.isArray(order.items) ||
       !order.items.every((line) => asRecord(line)) ||
       compareReleaseItems(expected, order.items) !== 'matched'
     )
-      return 'review';
+      return null;
 
     // A reused reference, an existing Ops registration, or a changed ledger row needs review.
     const other = await intents.findFirst({
       where: { djangoOrderIntentOrderId: ref, orderToken: { not: orderToken } },
       select: { orderToken: true },
     });
-    if (other) return 'review';
+    if (other) return null;
     const registered = await getMerchizeFulfillmentOpsPrisma().merchizeFulfillmentOrder.findFirst({
       where: {
         OR: [{ orderToken }, { merchizeExternalOrderNumber: ref }, { merchizeOrderId: order._id }],
       },
       select: { id: true },
     });
-    if (registered) return 'review';
+    if (registered) return null;
+    const captureId = getPayPalCaptureCompletion(row.capturePayload).captureId;
+    const paymentEcho = asRecord(
+      asRecord(row.djangoPaymentSaveResponsePayload)?.data,
+    )?.captured_order_paypal_id;
     return (await intents.findFirst({ where: currentVersion, select: { orderToken: true } }))
-      ? 'matched'
-      : 'review';
+      ? {
+          externalNumber: ref,
+          merchizeOrderId: order._id,
+          customId: row.djangoPaymentSaveCustomId,
+          djangoProcessingId:
+            captureId &&
+            (paymentEcho == null || paymentEcho === captureId || paymentEcho === row.paypalOrderId)
+              ? (confirmation?.processingId ?? null)
+              : null,
+        }
+      : null;
   } catch {
-    return 'review';
+    return null;
   }
 }

@@ -35,6 +35,7 @@ import MerchizeImportCheck from './MerchizeImportCheck';
 type PaidOrderRecoveryDetailPanelProps = {
   recovery: PaidOrderRecoveryRow;
   detail: PaidOrderRecoveryDetail;
+  masterCanReviewLink?: boolean;
   timeline?: TimelineItem[];
   notifications?: AdminNotificationHistoryItem[];
   customerNotifications?: CustomerNotificationHistoryItem[];
@@ -52,6 +53,7 @@ export default function PaidOrderRecoveryDetailPanel({
   shopOpsDataTarget,
   onClose,
   variant = 'panel',
+  masterCanReviewLink = false,
 }: PaidOrderRecoveryDetailPanelProps) {
   const releaseReadinessWarning = getManualReleaseReadinessWarning(detail.merchizeFulfillmentOps);
 
@@ -123,6 +125,7 @@ export default function PaidOrderRecoveryDetailPanel({
               <PaidOrderRecoveryBlockerPanel recovery={recovery} detail={detail} />
               <div className='xl:sticky xl:top-24'>
                 <RecoveryActionsPanel
+                  masterCanReviewLink={masterCanReviewLink}
                   recovery={recovery}
                   detail={detail}
                   manualReleaseReadinessWarning={releaseReadinessWarning}
@@ -159,26 +162,33 @@ export default function PaidOrderRecoveryDetailPanel({
 }
 
 function RecoveryActionsPanel({
+  masterCanReviewLink,
   recovery,
   detail,
   manualReleaseReadinessWarning,
   shopOpsDataTarget,
 }: {
+  masterCanReviewLink: boolean;
   recovery: PaidOrderRecoveryRow;
   detail: PaidOrderRecoveryDetail;
   manualReleaseReadinessWarning: string | null;
   shopOpsDataTarget: ShopOpsDataTargetView;
 }) {
   if (isMerchizeFulfillmentCanceled(detail.merchizeFulfillmentOps?.deliveryStatus)) return null;
-  if (detail.unconfirmedImportVersion) {
+  if (detail.importLinkedAt || detail.importReviewVersion) {
     return (
       <AdminGlassPanel className='space-y-3 p-4 sm:p-5'>
         <h3 className='text-base font-semibold text-white'>Fulfillment handoff in review</h3>
-        <MerchizeImportCheck
-          key={recovery.orderToken + ':' + detail.unconfirmedImportVersion}
+        {detail.importLinkedAt ? (
+          <p role='status'>Linked to the existing Merchize order on {detail.importLinkedAt}. Release remains blocked.</p>
+        ) : detail.importReviewVersion && <MerchizeImportCheck
+          key={recovery.orderToken + ':' + detail.importReviewVersion}
           orderToken={recovery.orderToken}
-          version={detail.unconfirmedImportVersion}
-        />
+          version={detail.importReviewVersion}
+          canLink={masterCanReviewLink && !detail.importLinkHistoryUnavailable}
+          hasSavedConfirmation={detail.hasSavedHandoffConfirmation === true}
+        />}
+        {detail.importLinkHistoryUnavailable && <p className='text-sm text-amber-100'>Link history is unavailable. Do not release this order.</p>}
       </AdminGlassPanel>
     );
   }

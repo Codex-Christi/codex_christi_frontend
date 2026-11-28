@@ -35,7 +35,8 @@ import { projectAdminProviderTimeline } from '@/lib/merchizeFulfillmentOps/admin
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import { getMerchizeFulfillmentRetryEligibility } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import { resolvePaidOrderRecoveryIssue } from '@/lib/paypal/txLedger/recoveryIssuePrecedence';
-import { getDjangoHandoffReview } from './djangoHandoff';
+import { getDjangoHandoffReview, savedDjangoImportConfirmation } from './djangoHandoff';
+import { readMerchizeImportLink } from '@/lib/merchizeFulfillmentOps/existingImportLink';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/lib/merchizeFulfillmentOps/merchizeMapper';
 import {
   parseCanonicalOrderSnapshotFromLedger,
@@ -1152,9 +1153,8 @@ function buildDetail(
     row.capturePayload,
   );
   const djangoReview = getDjangoHandoffReview(row);
-  const unconfirmedImportVersion =
+  const importReviewVersion =
     djangoReview?.operation === 'fulfillment_handoff' &&
-    !acceptedDjangoHandoff &&
     !row.processingCompletedAt &&
     !row.merchizeFulfillmentOps &&
     ['payment_saved', 'fulfillment_attention_required'].includes(row.status)
@@ -1298,7 +1298,8 @@ function buildDetail(
     },
     webhookEvents: row.webhookEvents,
     scannerState: getScannerState(row),
-    unconfirmedImportVersion,
+    importReviewVersion,
+    hasSavedHandoffConfirmation: Boolean(importReviewVersion && savedDjangoImportConfirmation(row)),
     retryMode:
       row.processingCompletedAt || !canonicalPaymentChain.ok || djangoReview
         ? 'none'
@@ -1419,6 +1420,32 @@ export async function getAdminPaidOrderRecoveryDetail(orderToken: string) {
   const mappedWebhookEvents = webhookEvents.map(mapWebhookEvent);
   const merchizeOpsSummary =
     (await getMerchizeFulfillmentOpsSummaries([row.orderToken])).get(row.orderToken) ?? null;
+  const detail = buildDetail({
+    ...row,
+    webhookEvents: mappedWebhookEvents,
+    merchizeFulfillmentOps: merchizeOpsSummary,
+  });
+  if (isMerchizeFulfillmentOpsDatabaseConfigured()) {
+    try {
+      const link = await readMerchizeImportLink(row.orderToken);
+      if (link) {
+        detail.importLinkedAt = formatLongDate(link.createdAt);
+        detail.retryMode = 'none';
+        detail.requiresManualRelease = false;
+        const proof = asRecord(link.metadata);
+        detail.references.push(
+          { label: 'Linked Merchize order ID (release blocked)', value: asString(proof?.merchizeOrderId) },
+          { label: 'Confirmed Django processing record', value: asString(proof?.djangoProcessingId) },
+        );
+        detail.activity.unshift({
+          label: 'Existing Merchize order linked', description: 'Django confirmed the handoff. Release remains blocked.',
+          kind: 'operator', tone: 'amber', time: detail.importLinkedAt,
+        });
+      }
+    } catch {
+      detail.importLinkHistoryUnavailable = true;
+    }
+  }
 
   return {
     row: mapLedgerRowToPaidOrderRecoveryRow({
@@ -1427,11 +1454,7 @@ export async function getAdminPaidOrderRecoveryDetail(orderToken: string) {
       merchizeFulfillmentOpsLastSyncErrorCode: merchizeOpsSummary?.lastSyncErrorCode,
       merchizeFulfillmentOpsPrimaryBlocker: merchizeOpsSummary?.readinessBlockers[0] ?? null,
     }),
-    detail: buildDetail({
-      ...row,
-      webhookEvents: mappedWebhookEvents,
-      merchizeFulfillmentOps: merchizeOpsSummary,
-    }),
+    detail,
     raw: row,
     timeline: buildTimeline({
       ...row,

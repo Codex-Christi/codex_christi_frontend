@@ -3,6 +3,7 @@ import type { TestContext } from 'node:test';
 import { CODEX_CHRISTI_FULFILLMENT_IDENTIFIER as identifier } from '@/lib/merchizeFulfillmentOps/fulfillmentIdentifier';
 import { checkUnconfirmedMerchizeImport } from '../checkUnconfirmedMerchizeImport';
 import { getAdminPaidOrderRecoveryDetail } from '../adminPaidOrderRecovery';
+import { checkConfirmedImportLink } from './confirmedImportLink';
 import type { Row } from './inMemoryTable';
 
 export type ImportedOrderFixture = {
@@ -35,7 +36,8 @@ export async function checkTimedOutImportLookup(
     async (sub) => {
       const wire = sub.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected request'));
       const result = await getAdminPaidOrderRecoveryDetail(token);
-      assert.equal(result?.detail.unconfirmedImportVersion, version);
+      assert.equal(result?.detail.importReviewVersion, version);
+      assert.equal(result.detail.hasSavedHandoffConfirmation, false);
       assert.equal(result.detail.retryMode, 'none');
       assert.equal(result.detail.requiresManualRelease, false);
       assert.equal(result.row.orderToken, token);
@@ -196,4 +198,5 @@ export async function checkTimedOutImportLookup(
     },
     false,
   );
+  await checkConfirmedImportLink(t, paid, imported);
 }

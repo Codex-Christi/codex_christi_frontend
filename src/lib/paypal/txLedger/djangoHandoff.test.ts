@@ -160,6 +160,37 @@ test('uncertain success-shaped evidence is not an accepted fulfillment checkpoin
   );
 });
 
+test('saved confirmation never clears a fulfillment review or puts healthy checkouts on hold', () => {
+  const held = {
+    djangoPaymentSaveCustomId: 'payment-1',
+    status: 'fulfillment_attention_required',
+    lastErrorCode: 'DJANGO_OUTCOME_UNCERTAIN',
+  };
+  for (const response of [null, accepted(), { success: true }]) {
+    assert.equal(
+      getDjangoHandoffReview({ ...held, merchizeFulfillmentResponsePayload: response })?.operation,
+      'fulfillment_handoff',
+    );
+  }
+  assert.equal(
+    getDjangoHandoffReview({
+      ...held,
+      merchizeFulfillmentResponsePayload: accepted(),
+      djangoPaymentSaveResponsePayload: { _nextDjangoAttempt: null },
+    })?.operation,
+    'payment_save',
+  );
+  assert.equal(
+    getDjangoHandoffReview({
+      ...held,
+      status: 'payment_saved',
+      merchizeFulfillmentResponsePayload: accepted(),
+      lastErrorCode: null,
+    }),
+    null,
+  );
+});
+
 test('fulfillment replies validate identity, status and shape while retaining unknown fields', () => {
   const expected = { customId: 'payment-1', intentUuid: 'intent-1', orderId: 'ORD-1' };
   assert.equal(

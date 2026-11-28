@@ -188,6 +188,7 @@ test('scheduled hold and resume only read provider detail; a newly held order ca
     },
   );
   global.__merchizeFulfillmentOpsPrisma__ = {
+    merchizeFulfillmentAdminAction: { findFirst: async () => null },
     merchizeFulfillmentOrder: {
       findMany: async (query: { select?: { heldAt?: boolean } }) =>
         query.select && !query.select.heldAt ? [] : [{ ...current }],

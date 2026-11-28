@@ -106,6 +106,7 @@ function fixture(t: TestContext) {
   const buyerNotices: Record<string, unknown>[] = [];
   const attempts: Record<string, unknown>[] = [];
   const db = {
+    merchizeFulfillmentAdminAction: { findFirst: async () => null },
     $transaction: async (callback: (arg: unknown) => unknown) => callback(db),
     merchizeFulfillmentOrder: {
       upsert: async ({ update }: { update: Record<string, unknown> }) => {
