@@ -1,7 +1,9 @@
-import DOMPurify from 'isomorphic-dompurify';
 import styles from './ProductDetails.module.css';
 
-export function ProductDescriptionSection({ description }: { description: string }) {
+async function prepareProductDescription(description: string) {
+  if (!description) return '';
+
+  const { default: DOMPurify } = await import('isomorphic-dompurify');
   const sanitizedBody = DOMPurify.sanitize(description, {
     FORBID_ATTR: ['style'],
     RETURN_DOM: true,
@@ -15,8 +17,11 @@ export function ProductDescriptionSection({ description }: { description: string
     replacement.append(...heading.childNodes);
     heading.replaceWith(replacement);
   }
-  const responsiveHTML = optimizeRemoteDescriptionImages(wrapRemoteTables(sanitizedBody.innerHTML));
+  return optimizeRemoteDescriptionImages(wrapRemoteTables(sanitizedBody.innerHTML));
+}
 
+export async function ProductDescriptionSection({ description }: { description: string }) {
+  const responsiveHTML = await prepareProductDescription(description);
   return (
     <div
       className={`${styles.productPanel} ${styles.spaceMedium} ${styles.descriptionPanel}`}
