@@ -43,7 +43,9 @@ function assertPublicDisplayProduct(product: BasicProductInterface['data']) {
 
 // --- Fetch Base Product Info ---
 export const fetchBaseProduct = cache(async (externalProductID: string, forceRefresh = false) => {
-  const snapshot = await getBasicProductSnapshotState(externalProductID).catch((err) => {
+  const snapshot = await getBasicProductSnapshotState(externalProductID, {
+    reuseWithinRender: !forceRefresh,
+  }).catch((err) => {
     console.warn('[storefrontSnapshot] product snapshot read failed:', err);
     return null;
   });

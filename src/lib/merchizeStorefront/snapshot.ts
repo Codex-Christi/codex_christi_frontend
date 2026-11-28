@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { merchizeCatalogPrisma } from '@/lib/prisma/shop/merchize/merchizeCatalogPrisma';
 import type { Prisma } from '@/lib/prisma/shop/merchize/generated/merchizeCatalog/client';
 import type {
@@ -447,10 +448,21 @@ export async function getBasicProductFromSnapshot(productIDorSlug: string) {
   return snapshot ? toBasicProductData(snapshot) : null;
 }
 
-export async function getBasicProductSnapshotState(productIDorSlug: string) {
-  const snapshot = await merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
+async function readProductSnapshot(productIDorSlug: string) {
+  return merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
     where: productSnapshotWhere(productIDorSlug),
   });
+}
+
+const readProductSnapshotForRender = cache(readProductSnapshot);
+
+export async function getBasicProductSnapshotState(
+  productIDorSlug: string,
+  { reuseWithinRender = false }: { reuseWithinRender?: boolean } = {},
+) {
+  const snapshot = await (reuseWithinRender ? readProductSnapshotForRender : readProductSnapshot)(
+    productIDorSlug,
+  );
 
   if (!snapshot) return null;
 
@@ -462,10 +474,7 @@ export async function getBasicProductSnapshotState(productIDorSlug: string) {
 }
 
 export async function getProductVariantsFromSnapshot(productIDorSlug: string) {
-  const snapshot = await merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
-    where: productSnapshotWhere(productIDorSlug),
-    select: { variantsJson: true },
-  });
+  const snapshot = await readProductSnapshotForRender(productIDorSlug);
 
   if (!isProductVariantsData(snapshot?.variantsJson)) return null;
   return snapshot.variantsJson;
