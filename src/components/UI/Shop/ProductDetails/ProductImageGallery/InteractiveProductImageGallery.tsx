@@ -103,40 +103,6 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
   }, [matchingVariant, metadata, productVariants, stableInitialImageUrls]);
 
   const loader = useImageListLoader(images);
-  const imageKey = useMemo(() => images.join('|'), [images]);
-
-  // Pre-measure natural sizes for Lightbox zoom only after the user opens it.
-  const [dimsState, setDimsState] = useState<{
-    imageKey: string;
-    dims: Record<number, { w: number; h: number }>;
-  }>({
-    imageKey,
-    dims: {},
-  });
-
-  useEffect(() => {
-    if (!open) return;
-
-    images.forEach((src, i) => {
-      const img = new window.Image();
-      img.onload = () =>
-        setDimsState((prev) => {
-          const currentDims = prev.imageKey === imageKey ? prev.dims : {};
-          if (currentDims[i]) {
-            return prev.imageKey === imageKey ? prev : { imageKey, dims: currentDims };
-          }
-
-          return {
-            imageKey,
-            dims: {
-              ...currentDims,
-              [i]: { w: img.naturalWidth, h: img.naturalHeight },
-            },
-          };
-        });
-      img.src = src;
-    });
-  }, [imageKey, images, open]);
 
   // Embla -> React state
   useEffect(() => {
@@ -157,14 +123,7 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
     [api],
   );
 
-  // Build slides with known width/height when available
-  const slides = useMemo(() => {
-    const activeDims = dimsState.imageKey === imageKey ? dimsState.dims : {};
-
-    return images.map((src, i) =>
-      activeDims[i] ? { src, width: activeDims[i].w, height: activeDims[i].h } : { src },
-    );
-  }, [dimsState, imageKey, images]);
+  const slides = useMemo(() => images.map((src) => ({ src })), [images]);
   const safeCurrentItem = images.length === 1 ? 0 : currentItem;
 
   return (
