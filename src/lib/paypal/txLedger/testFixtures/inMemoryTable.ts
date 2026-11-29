@@ -17,6 +17,17 @@ export function matches(row: Row, where: Row): boolean {
     if (typeof value !== 'object') return actual === value;
     const op = value as Row;
     return Object.entries(op).every(([kind, target]) => {
+      if (kind === 'mode') return target === 'insensitive';
+      if (kind === 'equals')
+        return op.mode === 'insensitive' && typeof actual === 'string' && typeof target === 'string'
+          ? actual.toLowerCase() === target.toLowerCase()
+          : actual === target;
+      if (kind === 'startsWith')
+        return (
+          typeof actual === 'string' && typeof target === 'string' && actual.startsWith(target)
+        );
+      if (kind === 'not' && target !== null && typeof target === 'object')
+        return !matches(row, { [key]: target });
       if (kind === 'not') return target === null ? actual != null : actual !== target;
       if (kind === 'notIn') return !(target as unknown[]).includes(actual);
       if (kind === 'in') return (target as unknown[]).includes(actual);
@@ -47,6 +58,7 @@ export function fixtureTable(rows: Row[]) {
       id: `fixture-${rows.length + 1}`,
       attemptCount: 0,
       createdAt: new Date(),
+      updatedAt: new Date(),
       ...data,
     };
     rows.push(row);
@@ -55,7 +67,7 @@ export function fixtureTable(rows: Row[]) {
   return {
     findFirst: async ({ where }: { where: Row }) => find(where) ?? null,
     findUnique: async ({ where }: { where: Row }) => find(where) ?? null,
-    findMany: async ({ where }: { where: Row }) =>
+    findMany: async ({ where = {} }: { where?: Row }) =>
       rows.filter((row) => matches(row, where)).map((row) => ({ ...row })),
     update: async ({ where, data }: { where: Row; data: Row }) => {
       const row = find(where);

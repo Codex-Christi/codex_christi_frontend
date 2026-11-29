@@ -585,6 +585,32 @@ Customer order emails use `/checkout/confirmation/…` or `/track-order` on the 
 shop domain, and retain `/shop` on the main site and localhost. These are viewing links, not
 proof of ownership or instructions to retry a payment.
 
+#### Repeatable two-size checkout through delivery (offline, 2026-11-28)
+
+From the repository root, run `node scripts/rehearse-two-size-delivery.mjs` with the project
+dependencies, generated Prisma clients, local Playwright and its matching Chromium installed.
+If Playwright is installed separately, point `UI_REVIEW_PLAYWRIGHT` at its entry file.
+The command installs nothing. It uses an in-memory ledger, supplier, file store and mailbox;
+it needs no dev server, database, provider credentials or running cron job.
+
+- A fake $40 checkout checks print files for S and 2XL. The test closes the checkout browser
+  after capture and invokes the scheduled job handler without a buyer session. It checks for
+  one capture, one Django payment save, one accepted handoff, one supplier import and one PDF.
+  The supplier reports release; the test does not push the order.
+- Repeat scans leave five order messages: received, sent for preparation, in production,
+  shipment started and delivered. Tracking arriving with shipment does not add a second email.
+  Delivery of only one of the two packages does not send a whole-order delivery email.
+- A fresh browser follows links from the fake mailbox. Confirmation and tracking each require
+  their own email code. An incorrect code is rejected. The downloaded PDF matches the stored
+  receipt and two reads show the same two tracking numbers without duplicating packages.
+  The browser uses fixture pages and real request handlers, not the deployed storefront.
+
+**Recorded result:** Those checks passed locally. The working tree also passed the separate
+check that the downloaded filename includes the order reference. Against the committed app
+without the pending receipt-naming change, only that filename check failed: the PDF was
+correct but named `Codex-Christi-receipt.pdf`. Keep the assertion and rerun after the naming
+fix is committed. This does not establish real inbox delivery or that a deployed schedule runs.
+
 - Use the exact selected store variant's artwork for each side if Merchize explicitly
   identifies it. Otherwise, use matching product-level artwork for that side.
 - Map `front`, `back`, `sleeve`, and `hood` to their respective `design_*` fields.
