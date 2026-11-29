@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useHasMounted } from '@/lib/hooks/useHasMounted';
 import { useCurrencyCookie } from '@/lib/utils/shop/globalFXProductPrice/currencyCookieStore';
 import {
   fetchProductOptions,
@@ -17,6 +18,7 @@ type OptionsState = {
 };
 
 export function useProductVariants(productId: string, shouldFetch: boolean) {
+  const hasMounted = useHasMounted();
   const country = useCurrencyCookie((state) => state.iso3) || 'USA';
   const [retrySequence, setRetrySequence] = useState(0);
   const [response, setResponse] = useState<OptionsState | null>(null);
@@ -27,7 +29,8 @@ export function useProductVariants(productId: string, shouldFetch: boolean) {
   const retry = useCallback(() => setRetrySequence((sequence) => sequence + 1), []);
 
   useEffect(() => {
-    if (!enabled) return;
+    // The hydration render still sees the server's default country.
+    if (!enabled || !hasMounted) return;
     const controller = new AbortController();
     let retryTimeoutId: ReturnType<typeof setTimeout> | undefined;
 
@@ -53,7 +56,7 @@ export function useProductVariants(productId: string, shouldFetch: boolean) {
       controller.abort();
       if (retryTimeoutId !== undefined) clearTimeout(retryTimeoutId);
     };
-  }, [enabled, productId, country, requestKey]);
+  }, [enabled, hasMounted, productId, country, requestKey]);
 
   return {
     data: current?.data,
