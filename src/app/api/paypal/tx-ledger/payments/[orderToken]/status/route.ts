@@ -65,8 +65,9 @@ export async function GET(request: Request, { params }: PageProps) {
     return NextResponse.json({ error: 'Not found' }, { status: 404, headers: privateHeaders });
   }
 
+  let accountOwnsOrder;
   try {
-    await requireCheckoutAccess(row, verifyPayPal);
+    ({ accountOwnsOrder } = await requireCheckoutAccess(row, verifyPayPal));
   } catch (error) {
     return checkoutRequestFailure(error);
   }
@@ -128,6 +129,7 @@ export async function GET(request: Request, { params }: PageProps) {
       ? fulfillment?.stage ? customerPostPurchaseDescriptions[fulfillment.stage] : recoveryReason
       : null,
     postPurchaseStage,
+    canViewOrderHistory: accountOwnsOrder && captureCompletion.ok,
     fulfillmentOnHold: fulfillment?.onHold,
     fulfillmentCheckedAt: fulfillment?.checkedAt,
     error: paymentFailure

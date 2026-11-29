@@ -40,6 +40,7 @@ test('the status response lists only public fields and rebuilds nested values', 
     customerRecoveryStatus: 'paid_unresolved',
     recoveryReason: 'Your order needs review.',
     fulfillmentOnHold: true,
+    canViewOrderHistory: true,
     fulfillmentCheckedAt: new Date('2026-01-01T12:05:00Z'),
     error: { message: 'Your order needs review.', code: 'PRIVATE_ERROR_CODE', stack: 'private' },
     privateField: 'private-extra-field',
@@ -47,6 +48,7 @@ test('the status response lists only public fields and rebuilds nested values', 
   const result = toCustomerOrderStatus(source, fields);
 
   assert.deepEqual(Object.keys(result).sort(), [
+    'canViewOrderHistory',
     'cartPurchase',
     'customerRecoveryStatus',
     'error',
@@ -67,6 +69,7 @@ test('the status response lists only public fields and rebuilds nested values', 
   ]);
   assert.deepEqual(result.error, { message: 'Your order needs review.' });
   assert.equal(result.fulfillmentOnHold, true);
+  assert.equal(result.canViewOrderHistory, true);
   assert.equal(result.fulfillmentCheckedAt, '2026-01-01T12:05:00.000Z');
   assert.deepEqual(result.cartPurchase, {
     orderId: source.orderToken,
@@ -84,6 +87,7 @@ test('a receipt is ready only when the checked download path and label both exis
   const empty = toCustomerOrderStatus(source, { status: 'payment_saved' });
   assert.equal(empty.paymentSaved, true);
   assert.equal(empty.receiptReady, false);
+  assert.equal(empty.canViewOrderHistory, false);
   assert.equal(empty.receiptLink, null);
   assert.equal(empty.receiptFile, null);
   for (const fields of [

@@ -37,6 +37,7 @@ type CheckoutConfirmationViewProps = {
   downloadError?: string | null;
   copied?: boolean;
   actionsDisabled?: boolean;
+  orderHistoryLink?: string | null;
   storageNotice?: ReactNode;
   recovery?: ReactNode;
   resumeCheckout?: ReactNode;
@@ -92,6 +93,7 @@ export default function CheckoutConfirmationView({
   downloadError,
   copied,
   actionsDisabled,
+  orderHistoryLink,
   storageNotice,
   recovery,
   resumeCheckout,
@@ -285,6 +287,15 @@ export default function CheckoutConfirmationView({
                   ? 'Download receipt'
                   : 'Receipt not ready yet'}
             </button>
+            {orderHistoryLink && (
+              <CustomShopLink
+                href={orderHistoryLink}
+                prefetch={false}
+                className='inline-flex min-h-11 w-fit items-center gap-2 text-sm font-semibold underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white'
+              >
+                Details and tracking <ArrowRight size={16} aria-hidden='true' />
+              </CustomShopLink>
+            )}
             {downloadError && (
               <p role='alert' className='text-sm text-amber-100'>
                 {downloadError}{' '}

@@ -1,6 +1,7 @@
 import { ArrowUpRight, Check } from 'lucide-react';
 import type { DeliveryMilestone, DeliveryPackage } from '@/lib/shop/orderHistory/deliveryTimeline';
 import type { TrackingPackage } from '@/lib/shop/orderTracking/types';
+import CopyTrackingNumber from './CopyTrackingNumber';
 import styles from './BuyerShipmentProgress.module.css';
 
 type VisiblePackage = TrackingPackage &
@@ -41,10 +42,13 @@ export default function BuyerShipmentProgress({
                 <li key={`${pack.trackingNumber ?? 'package'}-${index}`}>
                   {packages.length > 1 && <h4>Package {index + 1}</h4>}
                   {pack.trackingNumber && (
-                    <dl className={styles.number}>
-                      <dt>Tracking number</dt>
-                      <dd>{pack.trackingNumber}</dd>
-                    </dl>
+                    <>
+                      <dl className={styles.number}>
+                        <dt>Tracking number</dt>
+                        <dd>{pack.trackingNumber}</dd>
+                      </dl>
+                      <CopyTrackingNumber value={pack.trackingNumber} packageNumber={index + 1} />
+                    </>
                   )}
                   <p className={styles.muted}>
                     {pack.carrier && `${pack.carrier} · `}{pack.status}

@@ -53,6 +53,7 @@ export type CustomerOrderStatusFields = {
   postPurchaseStage?: CustomerPostPurchaseStage | null;
   fulfillmentOnHold?: boolean;
   fulfillmentCheckedAt?: Date | null;
+  canViewOrderHistory?: boolean;
   error?: { message?: string | null } | null;
 };
 
@@ -73,6 +74,7 @@ export type CustomerOrderStatus = {
   postPurchaseStage: CustomerPostPurchaseStage | null;
   fulfillmentOnHold: boolean;
   fulfillmentCheckedAt: string | null;
+  canViewOrderHistory: boolean;
   updatedAt: string | null;
   error: { message: string } | null;
 };
@@ -128,6 +130,7 @@ export function toCustomerOrderStatus(
     ...(fields.addressCorrection ? { addressCorrection: fields.addressCorrection } : {}),
     fulfillmentOnHold: fields.fulfillmentOnHold === true,
     fulfillmentCheckedAt: isoDate(fields.fulfillmentCheckedAt),
+    canViewOrderHistory: fields.canViewOrderHistory === true,
     updatedAt: isoDate(row.updatedAt),
     error: hasText(fields.error?.message) ? { message: fields.error.message } : null,
   };

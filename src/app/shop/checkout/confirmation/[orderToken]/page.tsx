@@ -180,6 +180,11 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
       lookupError={lookup?.error}
       cartError={viewingEarlierOrder || !data ? null : cartError}
       refreshing={refreshing}
+      orderHistoryLink={
+        data?.canViewOrderHistory
+          ? `/shop/account-overview/order-history/${encodeURIComponent(orderToken)}#delivery-updates`
+          : null
+      }
       copied={copied}
       storageNotice={<CheckoutStorageNotice />}
       resumeCheckout={
