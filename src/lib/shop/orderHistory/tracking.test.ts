@@ -7,9 +7,38 @@ import {
   stampShipmentSnapshot,
   snapshotCheckedAt,
 } from '@/lib/merchizeFulfillmentOps/customerTracking';
-import { receiptObjectKey, receiptDownloadPath } from './receiptReference';
+import { receiptObjectKey, receiptDownloadPath, receiptDownloadFilename } from './receiptReference';
 import { getShopSiteUrl } from '@/lib/siteBaseUrls';
-import { canSupportReadReceipt } from './receiptStorage';
+import { canSupportReadReceipt, signReceiptDownload } from './receiptStorage';
+
+test('receipt filenames are distinct and use only the buyer reference', () => {
+  assert.equal(receiptDownloadFilename('fixture-aaa'), 'Codex-Christi-receipt-fixture-aaa.pdf');
+  assert.notEqual(receiptDownloadFilename('fixture-aaa'), receiptDownloadFilename('fixture-aab'));
+  assert.match(receiptDownloadFilename('fixture-aaa"\r\n'), /^[\w-]+\.pdf$/u);
+});
+
+test('the signed receipt response uses the per-order name without changing the object key', async (t) => {
+  for (const [name, value] of Object.entries({
+    R2_ACCOUNT_ID: 'fixture-account',
+    R2_PAYMENT_DOCS_BUCKET_NAME: 'fixture-receipts',
+    R2_PAYMENT_DOCS_BUCKET_ACCESS_KEY_ID: 'fixture-key',
+    R2_PAYMENT_DOCS_BUCKET_SECRET_ACCESS_KEY: 'fixture-secret',
+  })) {
+    const original = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (original === undefined) delete process.env[name];
+      else process.env[name] = original;
+    });
+  }
+  const signed = new URL(await signReceiptDownload({
+    orderToken: 'fixture-aaa',
+    receiptLink: 'https://payment-receipts.codexchristi.shop/paypal/legacy-storage-name.pdf',
+  }));
+  assert.equal(signed.pathname, '/fixture-receipts/paypal/legacy-storage-name.pdf');
+  assert.equal(signed.searchParams.get('response-content-disposition'),
+    'attachment; filename="Codex-Christi-receipt-fixture-aaa.pdf"');
+});
 
 test('package delivery requires explicit evidence and complete coverage; fulfilled does not mean delivered', () => {
   const payload = {

@@ -4,6 +4,12 @@ export function receiptDownloadPath(orderToken: string) {
   return `/next-api/shop/orders/${encodeURIComponent(orderToken)}/receipt`;
 }
 
+export function receiptDownloadFilename(orderToken: string) {
+  // The order reference is public to the buyer; never derive a name from the storage key or PII.
+  const reference = orderToken.replace(/[^a-z0-9_-]/gi, '').slice(0, 80);
+  return reference ? `Codex-Christi-receipt-${reference}.pdf` : 'Codex-Christi-receipt.pdf';
+}
+
 export function opaqueReceiptFile(value: unknown): value is string {
   return (
     typeof value === 'string' &&
