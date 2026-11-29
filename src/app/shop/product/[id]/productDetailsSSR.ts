@@ -23,6 +23,7 @@ import {
 
 export const merchizeBaseURL = process.env.MERCHIZE_BASE_URL!;
 export const merchizeAPIKey = process.env.MERCHIZE_API_KEY!;
+const SAVED_PUBLIC_PRODUCT_REFRESH_TIMEOUT_MS = 1_500;
 
 export const cacheForDays = (days: number): number => 60 * 60 * 24 * days;
 export const storefrontSnapshotCacheSeconds = () => {
@@ -53,6 +54,11 @@ export const fetchBaseProduct = cache(async (externalProductID: string, forceRef
     return assertPublicDisplayProduct(snapshot.product);
   }
 
+  const timeoutMs =
+    !forceRefresh && getStorefrontPublication(snapshot?.product) === 'published'
+      ? SAVED_PUBLIC_PRODUCT_REFRESH_TIMEOUT_MS
+      : STRICT_STOREFRONT_PROVIDER_TIMEOUT_MS;
+
   let liveProduct: BasicProductInterface['data'] | null = null;
   try {
     const json = await fetchMerchizeJson<BasicProductInterface>(
@@ -65,7 +71,7 @@ export const fetchBaseProduct = cache(async (externalProductID: string, forceRef
           ? { cache: 'no-store' as const }
           : { next: { revalidate: storefrontSnapshotCacheSeconds() } }),
       },
-      { timeoutMs: STRICT_STOREFRONT_PROVIDER_TIMEOUT_MS },
+      { timeoutMs },
     );
 
     const product = assertBasicStorefrontProductData(
