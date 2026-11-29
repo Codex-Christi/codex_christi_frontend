@@ -3,13 +3,22 @@ import { NextRequest } from 'next/server';
 import { createRequestStoreForAPI } from 'next/dist/server/async-storage/request-store';
 import { workAsyncStorage } from 'next/dist/server/app-render/work-async-storage.external';
 import { workUnitAsyncStorage } from 'next/dist/server/app-render/work-unit-async-storage.external';
+import { appendMutableCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
+import { POST as logout } from '@/app/api/logout/route';
 import { GET as status } from '@/app/api/paypal/tx-ledger/payments/[orderToken]/status/route';
 import { GET as receipt } from '@/app/api/shop/orders/[orderToken]/receipt/route';
 import { POST as requestCode } from '@/app/api/shop/checkout/recovery/start/route';
 import { POST as verifyCode } from '@/app/api/shop/checkout/recovery/verify/route';
-import { detailTracking, requestTracking, verifyTracking } from '@/lib/shop/orderTracking/server';
+import {
+  detailTracking,
+  listTracking,
+  receiptTracking,
+  requestTracking,
+  verifyTracking,
+} from '@/lib/shop/orderTracking/server';
+import { checkBuyerSwitch, fixtureLogin } from './buyer-switch.mjs';
 import { readFile } from 'node:fs/promises';
-export async function buyerVisit({ launch, token, inbox, bucket, links, orderMail, t }) {
+export async function buyerVisit({ launch, token, inbox, bucket, links, orderMail, rows, t }) {
   const b = await launch(),
     ctx = await b.newContext({ serviceWorkers: 'block', acceptDownloads: true, offline: true });
   try {
@@ -36,12 +45,16 @@ export async function buyerVisit({ launch, token, inbox, bucket, links, orderMai
               .join(''),
           });
         const handlers = {
+          '/fixture/login': fixtureLogin,
+          '/logout': logout,
           '/status': status,
           '/otp/start': requestCode,
           '/otp/verify': verifyCode,
           '/desk/start': requestTracking,
           '/desk/verify': verifyTracking,
           '/desk/detail': detailTracking,
+          '/desk/list': listTracking,
+          '/desk/receipt': receiptTracking,
           ['/next-api/shop/orders/' + token + '/receipt']: receipt,
         };
         const handle = handlers[u.pathname];
@@ -65,7 +78,7 @@ export async function buyerVisit({ launch, token, inbox, bucket, links, orderMai
         const res = await workAsyncStorage.run({ route: u.pathname }, () =>
           workUnitAsyncStorage.run(store, () => handle(req, params)),
         );
-        if (handle === receipt && res.status === 307) {
+        if ((handle === receipt || handle === receiptTracking) && res.status === 307) {
           const target = new URL(res.headers.get('location'));
           assert.equal(target.hostname, 'fixture.r2.cloudflarestorage.com');
           assert.ok(target.searchParams.get('X-Amz-Signature'));
@@ -80,12 +93,11 @@ export async function buyerVisit({ launch, token, inbox, bucket, links, orderMai
             },
           });
         }
-        for (const c of res.cookies?.getAll() ?? [])
-          await ctx.addCookies([
-            { name: c.name, value: c.value, url: origin, httpOnly: true, secure: true },
-          ]);
+        if (handle === fixtureLogin) appendMutableCookies(res.headers, store.mutableCookies);
         const headers = Object.fromEntries(res.headers);
-        delete headers['set-cookie'];
+        // Let Chromium apply each cookie's actual scope and expiration, including logout.
+        if (res.headers.has('set-cookie'))
+          headers['set-cookie'] = res.headers.getSetCookie().join('\n');
         return route.fulfill({
           status: res.status,
           headers,
@@ -127,9 +139,15 @@ export async function buyerVisit({ launch, token, inbox, bucket, links, orderMai
         email: 'buyer@example.test',
         ...(track ? { reference: token } : { orderToken: token }),
       };
+      const before = inbox.length;
       const start = await read(track ? '/desk/start' : '/otp/start', who);
       assert.equal(start.status, 200, start.data);
+      assert.equal(inbox.length, before + 1, 'Expected a newly issued code');
       const last = inbox.at(-1);
+      assert.deepEqual(
+        last.to.map((to) => to.email_address.address),
+        [who.email],
+      );
       const otp = last.textbody.match(/\b\d{6}\b/)?.[0];
       assert.ok(otp, 'Test mailbox must contain the requested code');
       const verify = (v) =>
@@ -181,6 +199,23 @@ export async function buyerVisit({ launch, token, inbox, bucket, links, orderMai
       'Fresh browser: verified both email destinations via separate OTPs; wrong codes denied. Downloaded matching PDF (' +
         bytes.length +
         ' bytes); two distinct delivered packages on repeated reads.',
+    );
+    await t.test(
+      'shared browser keeps receipts and tracking private when buyers switch',
+      async (sub) => {
+        await checkBuyerSwitch({
+          t: sub,
+          tick: (ms) => t.mock.timers.tick(ms),
+          rows,
+          token,
+          read,
+          challenge,
+          path,
+          revisit: (url) => page.goto(url),
+          links,
+        });
+        assert.deepEqual(routeErrors, []);
+      },
     );
     return filename;
   } finally {

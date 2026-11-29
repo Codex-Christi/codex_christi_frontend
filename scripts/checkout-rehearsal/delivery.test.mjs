@@ -151,6 +151,7 @@ test('two-size checkout recovers after browser close and reaches both-package de
     bucket: d.bucket,
     links,
     orderMail,
+    rows,
     t,
   });
   assert.equal(d.receipts.mock.callCount(), 1);
