@@ -10,6 +10,12 @@ import type {
 
 export type { CartVariant, VariantDetail, VariantOption } from '@/lib/cart/types';
 
+export type CartSyncPage = 'browse' | 'cart' | 'checkout' | 'outside-shop';
+
+const BROWSE_POLL_MS = 120_000;
+const CART_POLL_MS = 30_000;
+const FOREGROUND_EVENT_WINDOW_MS = 150;
+
 interface CartState extends CartView {
   addToCart: (line: CartVariant) => Promise<void>;
   setQuantity: (variantId: string, quantity: number) => Promise<void>;
@@ -47,7 +53,11 @@ export const useCartStore = create<CartState>(() => ({
 export function connectCartLifecycle(
   readSession: () => { owner: CartOwner | null; authenticated: boolean },
   subscribe: (listener: () => void) => () => void,
+  initialPage: CartSyncPage,
 ) {
+  let page = initialPage;
+  let interval: ReturnType<typeof setInterval> | undefined;
+  let lastRefreshAt = -Infinity;
   const syncSession = () => {
     const session = readSession();
     void cartController.activate(session.owner, session.authenticated);
@@ -64,26 +74,49 @@ export function connectCartLifecycle(
   }
   const refresh = () => {
     if (document.visibilityState !== 'hidden') {
+      lastRefreshAt = performance.now();
       void cartController.refresh();
       cartController.schedule(0);
     }
   };
-  const unsubscribe = subscribe(syncSession);
-  window.addEventListener('online', refresh);
-  window.addEventListener('offline', refresh);
-  window.addEventListener('focus', refresh);
-  document.addEventListener('visibilitychange', refresh);
-  const interval = setInterval(refresh, 30_000);
-  syncSession();
-  return () => {
-    unsubscribe();
-    channel?.close();
-    broadcast = undefined;
+  const resetPoll = () => {
     clearInterval(interval);
-    cartController.dispose();
-    window.removeEventListener('online', refresh);
-    window.removeEventListener('offline', refresh);
-    window.removeEventListener('focus', refresh);
-    document.removeEventListener('visibilitychange', refresh);
+    if (document.visibilityState !== 'hidden') {
+      interval = setInterval(refresh, page === 'browse' ? BROWSE_POLL_MS : CART_POLL_MS);
+    }
+  };
+  const onForeground = () => {
+    resetPoll();
+    if (performance.now() - lastRefreshAt >= FOREGROUND_EVENT_WINDOW_MS) refresh();
+  };
+  const onNetworkChange = () => {
+    refresh();
+    resetPoll();
+  };
+  const unsubscribe = subscribe(syncSession);
+  window.addEventListener('online', onNetworkChange);
+  window.addEventListener('offline', onNetworkChange);
+  window.addEventListener('focus', onForeground);
+  document.addEventListener('visibilitychange', onForeground);
+  resetPoll();
+  syncSession();
+  return {
+    setPage(nextPage: CartSyncPage) {
+      if (page === nextPage) return;
+      page = nextPage;
+      resetPoll();
+      if (page === 'cart' && useCartStore.getState().hydrated) refresh();
+    },
+    dispose() {
+      unsubscribe();
+      channel?.close();
+      broadcast = undefined;
+      clearInterval(interval);
+      cartController.dispose();
+      window.removeEventListener('online', onNetworkChange);
+      window.removeEventListener('offline', onNetworkChange);
+      window.removeEventListener('focus', onForeground);
+      document.removeEventListener('visibilitychange', onForeground);
+    },
   };
 }
