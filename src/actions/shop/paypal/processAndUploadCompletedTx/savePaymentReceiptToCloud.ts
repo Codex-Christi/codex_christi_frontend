@@ -12,6 +12,7 @@ export interface PaymentReceiptProps {
   orderToken?: string;
   receiptFileName?: string | null;
   authData: CompletedTxInterface['authData'];
+  captureData: unknown;
   cart?: CompletedTxInterface['cart'];
   canonicalOrderSnapshot?: CanonicalOrderSnapshot | null;
   customer: CompletedTxInterface['customer'];
@@ -35,6 +36,7 @@ export const savePaymentReceiptToCloud = async (
   try {
     const {
       authData,
+      captureData,
       cart,
       canonicalOrderSnapshot,
       customer,
@@ -59,6 +61,7 @@ export const savePaymentReceiptToCloud = async (
 
     const pdfBuffer = await createPaypalShopInvoicePDF(
       authData,
+      captureData,
       cart,
       shippingAddressOverride,
       canonicalOrderSnapshot,

@@ -423,6 +423,7 @@ async function regeneratePaidOrderReceiptFromLedger(row: {
     orderToken: row.orderToken,
     receiptFileName: row.receiptFile,
     authData: row.authorizePayload as PaymentReceiptProps['authData'],
+    captureData: row.capturePayload,
     cart: canonicalOrderSnapshot ? undefined : (row.cartSnapshot as CartVariant[]),
     canonicalOrderSnapshot,
     customer: { name: row.customerName, email: row.customerEmail },

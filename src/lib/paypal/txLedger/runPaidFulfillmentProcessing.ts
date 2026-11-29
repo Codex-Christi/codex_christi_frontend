@@ -648,6 +648,7 @@ export async function runPaidFulfillmentProcessing(
           orderToken: row.orderToken,
           receiptFileName: row.receiptFile,
           authData,
+          captureData: finalCapturedOrder,
           cart: canonicalOrderSnapshot ? undefined : (row.cartSnapshot as CartVariant[]),
           canonicalOrderSnapshot,
           customer,
