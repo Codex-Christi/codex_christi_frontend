@@ -13,8 +13,16 @@ export type { CartVariant, VariantDetail, VariantOption } from '@/lib/cart/types
 export type CartSyncPage = 'browse' | 'cart' | 'checkout' | 'outside-shop';
 
 const BROWSE_POLL_MS = 120_000;
+const UNFOCUSED_BROWSE_POLL_MS = 300_000;
 const CART_POLL_MS = 30_000;
+const UNFOCUSED_CART_POLL_MS = 60_000;
 const FOREGROUND_EVENT_WINDOW_MS = 150;
+
+function cartPollInterval(page: CartSyncPage, focused: boolean) {
+  if (page === 'browse') return focused ? BROWSE_POLL_MS : UNFOCUSED_BROWSE_POLL_MS;
+  if (page === 'cart' && !focused) return UNFOCUSED_CART_POLL_MS;
+  return CART_POLL_MS;
+}
 
 interface CartState extends CartView {
   addToCart: (line: CartVariant) => Promise<void>;
@@ -56,7 +64,8 @@ export function connectCartLifecycle(
   initialPage: CartSyncPage,
 ) {
   let page = initialPage;
-  let interval: ReturnType<typeof setInterval> | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pageEnteredAt = performance.now();
   let lastRefreshAt = -Infinity;
   const syncSession = () => {
     const session = readSession();
@@ -80,14 +89,19 @@ export function connectCartLifecycle(
     }
   };
   const resetPoll = () => {
-    clearInterval(interval);
-    if (document.visibilityState !== 'hidden') {
-      interval = setInterval(refresh, page === 'browse' ? BROWSE_POLL_MS : CART_POLL_MS);
-    }
+    clearTimeout(pollTimer);
+    if (document.visibilityState === 'hidden') return;
+    const interval = cartPollInterval(page, document.hasFocus());
+    // Repeated focus events should not postpone the next check without a refresh.
+    const dueAt = Math.max(pageEnteredAt, lastRefreshAt) + interval;
+    pollTimer = setTimeout(() => {
+      refresh();
+      resetPoll();
+    }, Math.max(0, dueAt - performance.now()));
   };
   const onForeground = () => {
-    resetPoll();
     if (performance.now() - lastRefreshAt >= FOREGROUND_EVENT_WINDOW_MS) refresh();
+    resetPoll();
   };
   const onNetworkChange = () => {
     refresh();
@@ -96,6 +110,7 @@ export function connectCartLifecycle(
   const unsubscribe = subscribe(syncSession);
   window.addEventListener('online', onNetworkChange);
   window.addEventListener('offline', onNetworkChange);
+  window.addEventListener('blur', resetPoll);
   window.addEventListener('focus', onForeground);
   document.addEventListener('visibilitychange', onForeground);
   resetPoll();
@@ -104,17 +119,19 @@ export function connectCartLifecycle(
     setPage(nextPage: CartSyncPage) {
       if (page === nextPage) return;
       page = nextPage;
-      resetPoll();
+      pageEnteredAt = performance.now();
       if (page === 'cart' && useCartStore.getState().hydrated) refresh();
+      resetPoll();
     },
     dispose() {
       unsubscribe();
       channel?.close();
       broadcast = undefined;
-      clearInterval(interval);
+      clearTimeout(pollTimer);
       cartController.dispose();
       window.removeEventListener('online', onNetworkChange);
       window.removeEventListener('offline', onNetworkChange);
+      window.removeEventListener('blur', resetPoll);
       window.removeEventListener('focus', onForeground);
       document.removeEventListener('visibilitychange', onForeground);
     },
