@@ -11,6 +11,7 @@ import {
   trySendQueuedUrgentCustomerNotification,
 } from '@/lib/paypal/txLedger/customerNotificationOutbox';
 import { runPaidFulfillmentProcessing } from '@/lib/paypal/txLedger/runPaidFulfillmentProcessing';
+import { runPayPalRecoveryScanner } from '@/lib/paypal/txLedger/recoveryScanner';
 import { VERIFIED_MERCHIZE_DELIVERY_STATUS } from './customerTracking';
 import { readExternalOrderProgress } from './externalOrderProgress';
 import { readSupplierInvoice } from './supplierInvoice';
@@ -424,8 +425,20 @@ test('scheduled sync observes funding and package milestones without paying, imp
   }
 });
 
-test('a matched invalid US address sends one correction notice without releasing the order', async (t) => {
+for (const reply of ['invalid_address', 'timeout'] as const) {
+  const invalidAddress = reply === 'invalid_address';
+  test(invalidAddress
+    ? 'a matched invalid US address sends one correction notice without releasing the order'
+    : 'after a lost push reply, overlapping admin and scheduled retries verify one release and send one email',
+    async (t) => exerciseReleaseRetry(t, invalidAddress));
+}
+
+async function exerciseReleaseRetry(t: TestContext, invalidAddress: boolean) {
   isolatedEnvironment(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date() });
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay?: number) =>
+    timer(callback, delay === 1_500 || delay === 3_000 ? 0 : delay));
   process.env.MERCHIZE_FULFILLMENT_PUSH_ENABLED = 'true';
   const now = new Date();
   const address = {
@@ -448,7 +461,7 @@ test('a matched invalid US address sends one correction notice without releasing
       shipping_city: address.city, shipping_state: address.state, zip_code: address.postal_code,
       shipping_country: 'USA',
     },
-    cartSnapshot: [],
+    cartSnapshot: [{ itemDetail: { sku: 'FIXTURE-M' }, quantity: 1 }],
     merchizeFulfillmentResponsePayload: {
       status: 201, success: true, data: {
         processing_status: 'completed',
@@ -475,6 +488,11 @@ test('a matched invalid US address sends one correction notice without releasing
     merchizeFulfillmentOrder: {
       ...orders,
       upsert: async () => ({ ...providerOrder }),
+      findMany: async (query: { where: Row; include?: { syncAttempts?: { where: Row } } }) =>
+        (await orders.findMany(query)).map(row => ({
+          ...row, syncAttempts: attempts.filter(attempt => query.include?.syncAttempts &&
+            matches(attempt, query.include.syncAttempts.where)),
+        })),
       findFirst: async (query: { where: Row; include?: { syncAttempts?: { where: Row } } }) => {
         const row = await orders.findFirst(query);
         const filter = query.include?.syncAttempts?.where;
@@ -497,35 +515,48 @@ test('a matched invalid US address sends one correction notice without releasing
     if (mail.to[0]?.email_address.address === purchase.customerEmail) buyerMessages.push(mail.subject);
     return {};
   });
+  let pushCount = 0;
+  let providerConfirmsRelease = false;
+  let onVerificationRead: (() => Promise<void>) | undefined;
   const unexpected: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    t.mock.timers.tick(1);
     const url = new URL(String(input));
     const endpoint = url.pathname.split('/').at(-1);
     const deny = () => { unexpected.push(`${url.hostname} ${endpoint}`); throw Error('Unexpected fixture request'); };
     const ok = (data: unknown) => Response.json({ success: true, data });
     if (url.hostname !== 'merchize.example.test') return deny();
+    if (endpoint === 'push' && !invalidAddress) {
+      assert.equal(init?.method, 'POST');
+      assert.ok(attempts.some((entry) => entry.action === 'push_to_fulfillment' && entry.status === 'running'));
+      pushCount++;
+      throw new DOMException('Fixture timeout after dispatch', 'AbortError');
+    }
     if (init?.method !== 'GET' && endpoint !== 'list-orders-ticket') return deny();
-    const item = { _id: 'fixture-item', ffm_map_item_status: 'mapped', variant: { is_active: true } };
+    const item = { _id: 'fixture-item', quantity: 1, ffm_mapped_catalog_sku: 'FIXTURE-M', ffm_map_item_status: 'mapped', variant: { is_active: true } };
     if (endpoint === 'order-detail') return ok({
       ...invoiceRow, _id: providerOrder.merchizeOrderId,
-      order_status: 'unfulfilled', items: [item],
+      order_status: providerConfirmsRelease ? 'fulfilled' : 'unfulfilled', items: [item],
     });
     if (endpoint === providerOrder.merchizeOrderId) return ok({
       ...invoiceRow, _id: providerOrder.merchizeOrderId, order_status: 'open',
-      validate_shipping_address: 'street_undefined',
+      validate_shipping_address: invalidAddress ? 'street_undefined' : 'valid',
       artwork_status: 'ready', paid_at: now.toISOString(),
-      fulfillment_status: 'unfulfilled',
-      has_push_fulfill: false,
+      fulfillment_status: providerConfirmsRelease ? 'fulfilled' : 'unfulfilled',
+      has_push_fulfill: providerConfirmsRelease,
       estimated_ffm_cost: { total: 21.3 },
-      push_to_fulfillment_progress: '', items: [item],
+      push_to_fulfillment_progress: providerConfirmsRelease ? 'pushed' : '', items: [item],
     });
     if (endpoint === 'buyerdetails') {
       return ok({ shipping_address: address });
     }
     if (endpoint === 'order-invoice') return ok([{ ...invoiceRow, fulfillment_cost: 0 }]);
-    if (endpoint === 'send-to-fulfillment-date') return ok({ is_pushed: false, is_failed: false });
+    if (endpoint === 'send-to-fulfillment-date') {
+      if (onVerificationRead) await onVerificationRead();
+      return ok({ is_pushed: providerConfirmsRelease, is_failed: false });
+    }
     if (endpoint === 'order-progress') return ok([{ ...invoiceRow, order_progress: [{
-      event: 'pushed_order', status: 'pending', actual: new Date().toISOString(),
+      event: 'pushed_order', status: providerConfirmsRelease ? 'done' : 'pending', actual: new Date().toISOString(),
     }] }]);
     if (endpoint === 'unfulfilled') return ok([item]);
     if (endpoint === 'histories') return ok([{ event: 'map_item' }, { event: 'order_imported' }]);
@@ -534,14 +565,65 @@ test('a matched invalid US address sends one correction notice without releasing
     return deny();
   });
 
-  await runPaidFulfillmentProcessing(orderToken, { executionScope: 'merchize_fulfillment_only' });
-  assert.equal(purchase.lastErrorCode, 'MERCHIZE_ADDRESS_INVALID');
-  assert.equal(purchase.status, 'fulfillment_attention_required');
-  assert.deepEqual(customerNotices.map(({ type, status }) => ({ type, status })), [
-    { type: 'paid_order_address_correction_required', status: 'sent' },
-  ]);
-  assert.deepEqual(await sendPendingCustomerNotifications(), []);
+  const retryFromAdmin = () => runPaidFulfillmentProcessing(orderToken, {
+    triggerSource: 'manual_admin', executionScope: 'merchize_fulfillment_only',
+  });
+  const savedCapture = structuredClone(purchase.capturePayload);
+  await retryFromAdmin();
+  if (invalidAddress) {
+    assert.equal(purchase.lastErrorCode, 'MERCHIZE_ADDRESS_INVALID');
+    assert.equal(purchase.status, 'fulfillment_attention_required');
+    assert.deepEqual(customerNotices.map(({ type, status }) => ({ type, status })), [
+      { type: 'paid_order_address_correction_required', status: 'sent' },
+    ]);
+    assert.deepEqual(await sendPendingCustomerNotifications(), []);
+    assert.equal(buyerMessages.length, 1);
+    assert.match(buyerMessages[0], /^Check your delivery address/u);
+    assert.equal(pushCount, 0);
+    assert.deepEqual(unexpected, []);
+    return;
+  }
+  assert.equal(purchase.lastErrorCode, 'MERCHIZE_PUSH_VERIFICATION_PENDING');
+  assert.ok(attempts.some((entry) => entry.action === 'push_to_fulfillment' && entry.status === 'unconfirmed'));
+  assert.equal(pushCount, 1);
+  for (const owner of ['recovery_scanner', 'manual_admin'] as const) {
+    t.mock.timers.tick(20 * 60_000);
+    const reading = Promise.withResolvers<void>();
+    const replyAllowed = Promise.withResolvers<void>();
+    onVerificationRead = () => {
+      onVerificationRead = undefined;
+      reading.resolve();
+      return replyAllowed.promise;
+    };
+    const first = owner === 'recovery_scanner' ? runPayPalRecoveryScanner() : retryFromAdmin();
+    try {
+      await Promise.race([reading.promise, first.then(() => assert.fail('Expected a provider read before the retry ended'))]);
+      const lock = purchase.postProcessingLockId;
+      assert.ok(lock);
+      assert.equal(purchase.processingTriggerSource, owner);
+      if (owner === 'recovery_scanner') assert.equal(await retryFromAdmin(), undefined);
+      else assert.deepEqual((await runPayPalRecoveryScanner()).candidates, []);
+      assert.equal(purchase.postProcessingLockId, lock);
+      assert.equal(pushCount, 1);
+      assert.deepEqual(await sendPendingCustomerNotifications(), []);
+      assert.deepEqual(buyerMessages, []);
+    } finally {
+      replyAllowed.resolve();
+      await first;
+    }
+    assert.equal(purchase.lastErrorCode, 'MERCHIZE_PUSH_VERIFICATION_PENDING');
+  }
+  providerConfirmsRelease = true;
+  t.mock.timers.tick(20 * 60_000);
+  await runPayPalRecoveryScanner();
+  assert.equal(purchase.status, 'completed');
+  assert.ok(providerOrder.pushVerifiedAt instanceof Date);
+  assert.equal(pushCount, 1);
+  assert.deepEqual(purchase.capturePayload, savedCapture);
+  assert.deepEqual(buyerMessages, []);
+  await sendPendingCustomerNotifications();
+  await sendPendingCustomerNotifications();
   assert.equal(buyerMessages.length, 1);
-  assert.match(buyerMessages[0], /^Check your delivery address/u);
+  assert.match(buyerMessages[0], /^Your order was sent for preparation/u);
   assert.deepEqual(unexpected, []);
-});
+}
