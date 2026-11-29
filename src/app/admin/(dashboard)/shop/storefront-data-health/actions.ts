@@ -926,10 +926,7 @@ export async function generateShopSeoManifestAction() {
 function revalidatePaths(paths: string[]) {
   const uniquePaths = [...new Set(['/shop', ...paths])];
 
-  for (const path of uniquePaths) {
-    if (/^\/shop\/product\/[^/]+$/.test(path)) revalidatePath(path, 'layout');
-    else revalidatePath(path);
-  }
+  for (const path of uniquePaths) revalidatePath(path);
 
   return uniquePaths;
 }

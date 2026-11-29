@@ -19,10 +19,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await generateShopSeoManifest();
-    for (const path of result.affectedRoutes) {
-      if (/^\/shop\/product\/[^/]+$/.test(path)) revalidatePath(path, 'layout');
-      else revalidatePath(path);
-    }
+    for (const path of result.affectedRoutes) revalidatePath(path);
 
     return NextResponse.json(result, { status: result.ok ? 200 : 207 });
   } catch (error) {
