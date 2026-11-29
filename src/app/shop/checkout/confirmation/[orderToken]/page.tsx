@@ -4,6 +4,10 @@ import { use, useCallback, useEffect, useRef, useState } from 'react';
 import CheckoutConfirmationView from '@/components/UI/Shop/Checkout/CheckoutConfirmationView';
 import CheckoutAccessRecovery from '@/components/UI/Shop/Checkout/CheckoutAccessRecovery';
 import CustomerAddressCorrection from '@/components/UI/Shop/Checkout/CustomerAddressCorrection';
+import {
+  confirmationPollingPlan,
+  createConfirmationPollingAllowance,
+} from '@/lib/shop/checkout/confirmationPolling';
 import CheckoutStorageNotice from '@/components/UI/Shop/Checkout/CheckoutStorageNotice';
 import RestoreOriginalCheckout from '@/components/UI/Shop/Checkout/RestoreOriginalCheckout';
 import { useAuthStore } from '@/stores/authStore';
@@ -45,10 +49,10 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
   const [payload, setPayload] = useState<PayPalTxPaymentStatusResponse | null>(null);
   const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
   const [cartError, setCartError] = useState<string | null>(null);
-  const [retry, setRetry] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
   const consumed = useRef(new Set<string>());
+  const refreshStatus = useRef<(() => void) | null>(null);
   const consumePurchase = useCartStore((state) => state.consumePurchase);
   const data =
     payload?.orderToken === orderToken && payloadOwner === authenticatedOwner ? payload : null;
@@ -59,7 +63,7 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
   const state = data ? mapLedgerToProcessingState(data) : null;
   const paid = Boolean(data?.cartPurchase || data?.paidAmountLabel);
   const refunded = data?.status === 'refunded';
-  const refresh = () => setRetry((version) => version + 1);
+  const refresh = () => refreshStatus.current?.();
 
   const consumeConfirmedPurchase = useCallback(
     async (purchase: NonNullable<PayPalTxPaymentStatusResponse['cartPurchase']>) => {
@@ -80,20 +84,42 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
 
   useEffect(() => {
     let cancelled = false;
+    const allowance = createConfirmationPollingAllowance();
+    let plan: ReturnType<typeof confirmationPollingPlan> = {
+      phase: 'payment',
+      delay: 5000,
+      limit: 24,
+    };
+    let reading = false;
+    let manualQueued = false;
+    let hidden = document.hidden;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let holdChecks = 0;
     const controller = new AbortController();
-    const poll = async () => {
-      setRefreshing(true);
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!plan || cancelled || document.hidden || reading || !allowance.canRead(plan)) return;
+      timer = setTimeout(() => void poll(false), plan.delay);
+    };
+    const poll = async (manual: boolean) => {
+      if (cancelled || (!manual && document.hidden)) return;
+      if (reading) {
+        if (manual) {
+          manualQueued = true;
+          setRefreshing(true);
+        }
+        return;
+      }
+      if (!manual && !allowance.takeRead(plan)) return;
+      clearTimeout(timer);
+      reading = true;
+      if (manual) setRefreshing(true);
       try {
-        if (authenticatedOwner && !viewingEarlierOrder && holdChecks === 0)
-          await claimCurrentCheckout();
+        if (authenticatedOwner && !viewingEarlierOrder) await claimCurrentCheckout();
         if (cancelled) return;
-        const response = await readCheckoutStatus(orderToken, {
-          signal: controller.signal,
-        });
+        const response = await readCheckoutStatus(orderToken, { signal: controller.signal });
         if (cancelled) return;
         if (response.status === 403 || response.status === 404) {
+          plan = null;
           setPayload(null);
           setLookupResult({
             orderToken,
@@ -122,20 +148,7 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
               );
           }
         }
-        const mapped = mapLedgerToProcessingState(next);
-        if (
-          (next.fulfillmentOnHold || next.addressCorrection === 'checking') &&
-          next.status !== 'refunded'
-        ) {
-          if (holdChecks++ < 20) timer = setTimeout(() => void poll(), 30_000);
-          return;
-        }
-        if (
-          mapped.flowStatus === 'completed' ||
-          mapped.flowStatus === 'error' ||
-          next.status === 'refunded'
-        )
-          return;
+        plan = confirmationPollingPlan(next, mapLedgerToProcessingState(next).flowStatus);
       } catch (error) {
         if (cancelled || controller.signal.aborted) return;
         console.warn('[checkout] Status unavailable', error);
@@ -146,17 +159,39 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
           error: 'We couldn’t load the order status. Please try again.',
         });
       } finally {
-        if (!cancelled) setRefreshing(false);
+        reading = false;
+        if (!cancelled) {
+          if (manualQueued) {
+            manualQueued = false;
+            void poll(true);
+          } else {
+            if (manual) setRefreshing(false);
+            schedule();
+          }
+        }
       }
-      if (!cancelled) timer = setTimeout(() => void poll(), 5000);
     };
-    void poll();
+    const onVisibilityChange = () => {
+      if (hidden === document.hidden) return;
+      hidden = document.hidden;
+      clearTimeout(timer);
+      if (!hidden && !reading && allowance.canRead(plan)) {
+        void poll(false);
+      }
+    };
+    const requestRefresh = () => void poll(true);
+    refreshStatus.current = requestRefresh;
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    void poll(true);
     return () => {
       cancelled = true;
+      manualQueued = false;
+      if (refreshStatus.current === requestRefresh) refreshStatus.current = null;
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [orderToken, retry, consumeConfirmedPurchase, authenticatedOwner, viewingEarlierOrder]);
+  }, [orderToken, consumeConfirmedPurchase, authenticatedOwner, viewingEarlierOrder]);
 
   const downloadReceipt = () => {
     if (!state?.receiptLink || !state.receiptFileName) return;
