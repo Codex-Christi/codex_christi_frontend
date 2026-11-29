@@ -585,6 +585,34 @@ Customer order emails use `/checkout/confirmation/…` or `/track-order` on the 
 shop domain, and retain `/shop` on the main site and localhost. These are viewing links, not
 proof of ownership or instructions to retry a payment.
 
+#### Buyer keyboard and zoom rehearsal (offline, 2026-11-29)
+
+From the repository root, run `node scripts/rehearse-buyer-keyboard.mjs` with the project
+dependencies, local Playwright and its matching full Chromium installed. If needed, set
+`UI_REVIEW_PLAYWRIGHT` to the installed Playwright entry file. The command downloads nothing
+and needs no server or credentials. It builds the shop components with fake orders, blocks
+outside requests and opens a temporary browser profile. It prints the location of its JSON
+results and saves screenshots there for failed checks. A failed check gives a nonzero exit.
+
+| Buyer screen | Keyboard checks |
+| --- | --- |
+| Checkout contact | Tab and Shift+Tab between fields. Open the state selector, close it with Escape and check that focus returns. Submit an incomplete form; each invalid field points to an error and focus returns to First name. |
+| Payment review and email verification | Space accepts the review and selects a fake payment method. Type a fake code, submit, see its rejection and tab in both directions within the dialog. |
+| Paid confirmation | Reach and activate status, receipt and copy controls. Follow Details and tracking by keyboard. Receipt and status actions use test callbacks. |
+| Guest tracking | Navigate the access form and reference help. With access, open a fake order, reach the carrier link and return to the order list. |
+| Account tracking | Reach the receipt, tracking refresh, copy-number and carrier controls. Expand and close the full reference. |
+
+**Local result:** All seven screen states passed at actual Chromium zoom of 100%, 200% and 400%
+(21 combinations; 39 keyboard check groups). No tested screen needed horizontal page scrolling,
+including the 320 CSS pixel view at 400%. This is not a screen-reader check, a receipt download,
+or a test of PayPal's hosted controls.
+
+**Release distinction:** The passing local screens include uncommitted UI work. Running the same
+checks against the committed app showed two missing controls at all three zoom levels:
+**Details and tracking** on confirmation and **Copy tracking number** in account tracking.
+Keep those assertions. Rerun against the release candidate once the UI changes land; do not
+treat the working-tree result as a deployed pass.
+
 #### Repeatable two-size checkout through delivery (offline, 2026-11-28)
 
 From the repository root, run `node scripts/rehearse-two-size-delivery.mjs` with the project
