@@ -14,6 +14,8 @@ import {
   type ProductOptionLayoutGroup,
 } from '@/lib/merchizeStorefront/productOptionLayout';
 import { Skeleton } from '../../primitives/skeleton';
+import ProductSizeGuide from './ProductSizeGuide';
+import styles from './ProductDetails.module.css';
 
 interface VariantAttributeSelectorProps {
   title: string;
@@ -74,7 +76,7 @@ const VariantAttributeSelector = ({
   if (radioOptions.length === 0) return null;
 
   return (
-    <div className='space-y-1'>
+    <div className={`${styles.optionGroup} space-y-1`}>
       <h4 className='text-xl'>{title}</h4>
       <RadioButtonGroup
         options={radioOptions}
@@ -82,6 +84,7 @@ const VariantAttributeSelector = ({
         onChange={onChange}
         groupLabel={title}
       />
+      {attribute === 'size' && <ProductSizeGuide />}
     </div>
   );
 };
@@ -92,7 +95,7 @@ const ignorePlaceholderSelection = () => {};
 
 export function VariantAttributeSkeleton({ title, options }: ProductOptionLayoutGroup) {
   return (
-    <div className='space-y-1'>
+    <div className={`${styles.optionGroup} space-y-1`}>
       <Skeleton className='w-fit bg-white/10'>
         <h4 className='invisible text-xl'>{title}</h4>
       </Skeleton>
