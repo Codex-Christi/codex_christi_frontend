@@ -30,6 +30,8 @@ import type {
 import type { ShopOpsDataTargetView } from '@/lib/prisma/shop/shopOpsDataTarget';
 import { getMerchizeReleaseReview } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import ShopOpsDataTargetBadge from './ShopOpsDataTargetBadge';
+import { isRecoverySandboxTestAvailable } from '@/lib/paypal/txLedger/recoverySandboxTest';
+import PaidOrderRecoveryPreview from './PaidOrderRecoveryPreview';
 import MerchizeImportCheck from './MerchizeImportCheck';
 
 type PaidOrderRecoveryDetailPanelProps = {
@@ -212,12 +214,18 @@ function RecoveryActionsPanel({
         </p>
       </div>
       <div className='p-4 sm:p-5'>
+        <PaidOrderRecoveryPreview
+          preview={detail.recoveryPreview}
+          scannerState={detail.scannerState}
+          canRunFixture={isRecoverySandboxTestAvailable()}
+        />
         <AdminPaidOrderRecoveryActionsPanel
           orderToken={recovery.orderToken}
           isCompleted={recovery.status === 'completed'}
           needsProviderDetailSync={detail.needsProviderDetailSync}
           requiresManualRelease={detail.requiresManualRelease}
           releaseVerificationPending={releaseVerificationPending}
+          localFirstPushEstimateUsd={detail.localFirstPushEstimateUsd}
           canConfirmProviderAddress={canConfirmProviderAddress}
           manualReleaseReadinessWarning={manualReleaseReadinessWarning}
           retryMode={detail.buyerAddressCorrectionState ? 'none' : detail.retryMode}

@@ -56,7 +56,7 @@ function getStageCopy(stage: ActivePayPalCheckoutStage, paymentLabel: string) {
 
   return {
     title: 'Recent checkout attempt found',
-    description: `If you left the ${paymentLabel} early, we can check whether anything moved.`,
+    description: `Check your earlier ${paymentLabel} before trying to pay again.`,
   };
 }
 
@@ -95,7 +95,12 @@ export default function ActivePayPalCheckoutRecoveryBanner({
         : null,
     [attempt, storedActive],
   );
-  const [unpaid, setUnpaid] = useState<PayPalTxPaymentStatusResponse | null>(null);
+  const scope = originalCheckoutScope();
+  const [checked, setChecked] = useState<{
+    scope: string;
+    status: PayPalTxPaymentStatusResponse;
+  } | null>(null);
+  const verifiedStatus = checked?.scope === scope ? checked.status : null;
   const [confirmSeparate, setConfirmSeparate] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const paymentLabel = activeCheckout?.paymentSurface === 'card' ? 'card form' : 'PayPal checkout';
@@ -111,7 +116,7 @@ export default function ActivePayPalCheckoutRecoveryBanner({
     const current = () => isCurrentCheckoutAttempt(captured) && originalCheckoutScope() === scope;
     await claimCurrentCheckout();
     if (!current()) return null;
-    const { data: status } = await readCheckoutStatus(captured.orderToken!);
+    const { data: status } = await readCheckoutStatus(captured.orderToken!, { verifyPayPal: true });
     if (!current()) return null;
     if (!status) throw new Error('Payment status is temporarily unavailable.');
     return status;
@@ -122,12 +127,14 @@ export default function ActivePayPalCheckoutRecoveryBanner({
     const attempt = captureCheckoutAttempt(activeCheckout.orderToken);
     if (!attempt) return;
 
+    setChecked(null);
+    setConfirmSeparate(null);
+    setStatusMessage(null);
     setIsChecking(true);
     try {
       const status = await loadStatus(attempt);
       if (!status) return;
-      setUnpaid(canStartSeparateCheckout(attempt, status) ? status : null);
-      setConfirmSeparate(null);
+      setChecked({ scope, status });
       const shouldOpenConfirmation =
         status.customerRecoveryStatus === 'paid_unresolved' ||
         CONFIRMATION_STATUSES.has(status.status);
@@ -138,11 +145,29 @@ export default function ActivePayPalCheckoutRecoveryBanner({
         return;
       }
 
-      setStatusMessage(
-        canStartSeparateCheckout(attempt, status)
-          ? 'The earlier checkout is awaiting payment approval. Continue it, or explicitly start a separate order with your current cart.'
-          : 'The earlier payment still needs review. Open its order status before starting another order.',
-      );
+      if (
+        status.paypalRecoveryState === 'resumable' &&
+        canReopenCheckoutPayment(activeCheckout.stage)
+      ) {
+        setStatusMessage(
+          'PayPal is still waiting for approval. Review your original purchase to continue.',
+        );
+      } else if (canStartSeparateCheckout(attempt, status)) {
+        setStatusMessage(
+          'PayPal closed the earlier order without a payment. You can review a separate order.',
+        );
+      } else if (
+        status.paypalRecoveryState === 'progressed' ||
+        status.paypalRecoveryState === 'resumable'
+      ) {
+        setStatusMessage(
+          'The earlier payment needs review. Open its order status before trying again.',
+        );
+      } else {
+        setStatusMessage(
+          'We could not confirm that PayPal can reopen this payment. Try checking again before paying.',
+        );
+      }
     } catch {
       if (!isCurrentCheckoutAttempt(attempt)) return;
       errorToast({
@@ -153,7 +178,7 @@ export default function ActivePayPalCheckoutRecoveryBanner({
     } finally {
       setIsChecking(false);
     }
-  }, [activeCheckout, loadStatus, push]);
+  }, [activeCheckout, loadStatus, push, scope]);
 
   const confirmNewOrder = async () => {
     if (!attempt || confirmSeparate !== attempt.orderToken) return;
@@ -163,7 +188,7 @@ export default function ActivePayPalCheckoutRecoveryBanner({
       const status = await loadStatus(captured);
       if (!status) return;
       if (!startSeparateCheckout(captured, status)) {
-        setUnpaid(null);
+        setChecked(null);
         setConfirmSeparate(null);
         setStatusMessage(
           'This payment still needs review. Check its order status before starting another order.',
@@ -173,10 +198,13 @@ export default function ActivePayPalCheckoutRecoveryBanner({
       onStartSeparateOrder?.();
       await flushCheckoutStorage('paypal-intent-store');
     } catch {
-      if (isCurrentCheckoutAttempt(captured))
+      if (isCurrentCheckoutAttempt(captured)) {
+        setChecked(null);
+        setConfirmSeparate(null);
         setStatusMessage(
           'We could not confirm that this checkout is unpaid. Check its status before starting another order.',
         );
+      }
     } finally {
       setIsChecking(false);
     }
@@ -203,7 +231,7 @@ export default function ActivePayPalCheckoutRecoveryBanner({
               {statusMessage}
             </p>
           )}
-          {attempt && unpaid && canStartSeparateCheckout(attempt, unpaid) && (
+          {attempt && verifiedStatus && canStartSeparateCheckout(attempt, verifiedStatus) && (
             <div className='mt-3 rounded-xl border border-white/20 p-3 text-sm leading-6'>
               {confirmSeparate === attempt.orderToken ? (
                 <>
@@ -252,19 +280,21 @@ export default function ActivePayPalCheckoutRecoveryBanner({
               ) : (
                 <SearchCheck size={14} />
               )}
-              Check status
+              Check PayPal status
             </Button>
-            {canReopenCheckoutPayment(activeCheckout.stage) && (
-              <Button
-                name={reviewLabel}
-                aria-controls={originalOpen ? reviewId : undefined}
-                onClick={onContinueOriginal}
-                disabled={reviewing || isChecking}
-                className='h-auto rounded-full border border-white/25 bg-white/[0.045] px-4 py-2 text-xs font-semibold text-white hover:bg-white/[0.08]'
-              >
-                {reviewLabel}
-              </Button>
-            )}
+            {verifiedStatus?.orderToken === activeCheckout.orderToken &&
+              verifiedStatus.paypalRecoveryState === 'resumable' &&
+              canReopenCheckoutPayment(activeCheckout.stage) && (
+                <Button
+                  name={reviewLabel}
+                  aria-controls={originalOpen ? reviewId : undefined}
+                  onClick={onContinueOriginal}
+                  disabled={reviewing || isChecking}
+                  className='h-auto rounded-full border border-white/25 bg-white/[0.045] px-4 py-2 text-xs font-semibold text-white hover:bg-white/[0.08]'
+                >
+                  {reviewLabel}
+                </Button>
+              )}
             <CustomShopLink
               href={`/shop/checkout/confirmation/${encodeURIComponent(activeCheckout.orderToken)}`}
               className='inline-flex min-h-11 items-center text-xs font-semibold underline'

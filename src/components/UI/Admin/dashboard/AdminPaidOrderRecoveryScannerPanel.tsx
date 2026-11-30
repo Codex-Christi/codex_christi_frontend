@@ -129,14 +129,14 @@ export default function AdminPaidOrderRecoveryScannerPanel({
             icon={Play}
             tone='cyan'
             onClick={() => runSelected(selectedTokens)}
-            disabled={isPending || selectedTokens.length === 0}
+            disabled={isPending || scan?.enabled !== true || selectedTokens.length === 0}
           >
             Run Selected
           </ScannerButton>
           <ScannerButton
             icon={RotateCw}
             onClick={() => runSelected(candidates.map((candidate) => candidate.orderToken))}
-            disabled={isPending || candidates.length === 0}
+            disabled={isPending || scan?.enabled !== true || candidates.length === 0}
           >
             Run Visible
           </ScannerButton>
@@ -144,6 +144,11 @@ export default function AdminPaidOrderRecoveryScannerPanel({
       </div>
 
       <div className='grid gap-3 p-4'>
+        {scan && !scan.enabled && (
+          <p role='status' className='text-sm text-amber-200'>
+            Scheduled recovery is off. These results are a preview only.
+          </p>
+        )}
         <div className='grid gap-2 sm:grid-cols-4'>
           <ScannerMetric label='Min age' value={scan ? `${scan.minAgeMinutes}m` : '—'} />
           <ScannerMetric label='Batch' value={scan ? String(scan.batchSize) : '—'} />

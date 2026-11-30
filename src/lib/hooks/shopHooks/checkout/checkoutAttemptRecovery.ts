@@ -7,7 +7,7 @@ import {
 import type { PayPalTxPaymentStatusResponse } from '@/lib/paypal/txLedger/mapLedgerToProcessingState';
 import { isPayPalAttemptFinalizing } from './finalizePayPalAttempt';
 
-/** A separate order requires fresh unpaid evidence and an explicit customer action. */
+/** A replacement needs a closed provider order, not just silence in the ledger. */
 export function canStartSeparateCheckout(
   attempt: CheckoutAttempt,
   status: PayPalTxPaymentStatusResponse,
@@ -20,6 +20,7 @@ export function canStartSeparateCheckout(
       ['paypal_order_created', 'paypal_window_opened', 'paypal_cancelled'].includes(stage)) &&
     status.orderToken === attempt.orderToken &&
     status.status === 'intent_created' &&
+    status.paypalRecoveryState === 'closed_unpaid' &&
     status.paymentProgressed === false &&
     !status.error &&
     !status.cartPurchase &&

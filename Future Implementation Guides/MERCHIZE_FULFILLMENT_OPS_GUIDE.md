@@ -542,7 +542,7 @@ an unpaid checkout, authorizing, or making a new capture. Missing or unreadable 
 evidence stops payment. Checkout does not save the signed file links: the paid worker
 reads fresh links at handoff. Returning an already recorded capture does not require artwork.
 
-Offline rehearsal: `src/lib/paypal/txLedger/mixedItemCheckout.test.ts` takes S and 2XL
+The **Mixed-size checkout** section of the [Django handoff suite](../src/lib/paypal/txLedger/djangoHandoff.test.ts) takes S and 2XL
 through checkout with fake services. When the fake Django handoff imports the items but its
 reply times out, the next scan does not resend the import. Payment stays captured and the
 order needs reconciliation; a missing reply is not proof of supplier acceptance or failure.

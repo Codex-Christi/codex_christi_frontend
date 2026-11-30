@@ -15,7 +15,13 @@ export const profileTextUpdateSchema = z
     country: text(100),
     address: text(255),
     bio: text(1000),
-    date_of_birth: z.iso.date().optional(),
+    date_of_birth: z.iso
+      .date()
+      .refine(
+        (date) => date <= new Date().toISOString().slice(0, 10),
+        'Birthday cannot be in the future.',
+      )
+      .optional(),
     currency: z
       .string()
       .trim()
@@ -27,7 +33,16 @@ export const profileTextUpdateSchema = z
       .regex(/^\+[1-9]\d{1,14}$/)
       .optional(),
     gender: z.enum(['male', 'female']).optional(),
-    website: z.string().trim().url().max(2048).optional(),
+    website: z
+      .string()
+      .trim()
+      .url()
+      .max(2048)
+      .refine(
+        (value) => /^https?:\/\//i.test(value),
+        'Use a website address beginning with https:// or http://.',
+      )
+      .optional(),
   })
   .strict();
 

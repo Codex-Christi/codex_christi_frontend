@@ -7,7 +7,9 @@ import {
   getMainRefreshTokenFromCookieValue,
   REFRESH_TOKEN_COOKIE_NAME,
   type AuthCookieDefinition,
+  getExpiredAuthCookieOptions,
 } from './session-cookies';
+import { ACCOUNT_SECURITY_COOKIE } from '../account-security/constants';
 import {
   assertSessionRefreshActive,
   refreshDjangoSessionTokens,
@@ -50,6 +52,7 @@ export async function createSession(
   });
 
   await writeAuthCookies(builtCookies.cookies);
+  await clearAccountSecurityBinding();
 
   return {
     userID: builtCookies.userID,
@@ -103,6 +106,13 @@ export async function deleteSession() {
   const requestHeaders = await headers();
 
   await writeAuthCookies(buildExpiredAuthCookies(requestHeaders));
+  await clearAccountSecurityBinding();
+}
+
+async function clearAccountSecurityBinding() {
+  const jar = await cookies();
+  if (jar.has(ACCOUNT_SECURITY_COOKIE))
+    jar.set(ACCOUNT_SECURITY_COOKIE, '', getExpiredAuthCookieOptions(await headers()));
 }
 
 export const getCookie = async (name: string) => {

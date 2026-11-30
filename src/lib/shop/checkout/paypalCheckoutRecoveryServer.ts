@@ -4,7 +4,7 @@ import { getPayPalClient } from '@/lib/paymentClients/paypalClient';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import type { PayPalCheckoutRecoveryState } from '@/lib/paypal/txLedger/mapLedgerToProcessingState';
 import type { CanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/types';
-import { CheckoutRequestError } from './serverRequest';
+import { PayPalCheckoutRecoveryError } from './serverRequest';
 import { requireSavedCheckoutAvailability } from './savedCheckoutAvailability';
 
 const progressedFields = [
@@ -126,11 +126,5 @@ export async function requireResumablePayPalCheckout(
 ) {
   const state = await checkPayPalCheckoutRecovery(row, signal);
   if (state === 'resumable') return requireSavedCheckoutAvailability(snapshot, signal);
-  throw new CheckoutRequestError(
-    state === 'uncertain'
-      ? 'We could not confirm that PayPal can reopen this payment. Check its status before trying again.'
-      : 'This PayPal payment cannot be reopened. Check the original order status before paying.',
-    state === 'uncertain' ? 503 : 409,
-    'PAYPAL_CHECKOUT_NOT_RESUMABLE',
-  );
+  throw new PayPalCheckoutRecoveryError(state);
 }

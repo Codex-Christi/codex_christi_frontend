@@ -2894,6 +2894,19 @@ Why this is safe:
 
 # 28) Testing Matrix (local/sandbox/live)
 
+## Offline payment reconciliation
+
+Extend the [payment reconciliation suite](../src/lib/paypal/txLedger/paymentReconciliationLedgerTransitions.test.ts)
+for changes to payment evidence or ledger transitions. From the repository root, this command runs
+the transition cases offline. Each case should pass. Use another `describe` name from the same
+file to select a different section.
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx \
+  --test --test-name-pattern='^PayPal reconciliation transitions$' \
+  src/lib/paypal/txLedger/paymentReconciliationLedgerTransitions.test.ts
+```
+
 ## Local dev (no reliable webhook)
 
 - Create intent from checkout.

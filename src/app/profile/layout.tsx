@@ -1,4 +1,4 @@
-import ProfileSidebar from '@/components/UI/profile/ProfileSidebar';
+import ProfileLayoutShell from '@/components/UI/profile/ProfileLayoutShell';
 import ServerAccountBoundary from '@/components/UI/Auth/ServerAccountBoundary';
 import '../route-utilities.css';
 import dynamic from 'next/dynamic';
@@ -8,13 +8,7 @@ const ProfileLayout = ({ children }: { children: React.ReactNode }) => {
   return (
     <ServerAccountBoundary>
       <CometsContainer>
-        <div className='md:flex md:items-start'>
-          <div className='hidden lg:contents'>
-            <ProfileSidebar />
-          </div>
-
-          {children}
-        </div>
+        <ProfileLayoutShell>{children}</ProfileLayoutShell>
       </CometsContainer>
     </ServerAccountBoundary>
   );

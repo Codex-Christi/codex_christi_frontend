@@ -9,7 +9,9 @@ import {
   type CheckoutAttempt,
 } from '@/stores/shop_stores/checkoutStore/paypalIntentStore';
 import {
+  getPayPalCheckoutRecoveryMessage,
   ORIGINAL_CHECKOUT_REVIEW_REQUIRED,
+  PAYPAL_CHECKOUT_NOT_RESUMABLE,
   type OriginalCheckout,
 } from '@/lib/shop/checkout/originalCheckout';
 import { boundedCheckoutRequest } from './boundedCheckoutRequest';
@@ -106,19 +108,28 @@ export async function restoreOriginalCheckout(
       throw new Error('This checkout changed. Reopen its order status.');
   };
   assertCurrent();
-  const { data: status } = await readCheckoutStatus(orderToken, { ...options, verifyPayPal: true });
+  const { data: status, status: statusCode } = await readCheckoutStatus(orderToken, {
+    ...options,
+    verifyPayPal: true,
+  }).catch(() => {
+    assertCurrent();
+    throw new Error(getPayPalCheckoutRecoveryMessage('uncertain'));
+  });
   assertCurrent();
+  if (statusCode === 401 || statusCode === 403)
+    throw new Error('Sign in to the account that owns this checkout to continue.');
+  if (!status) throw new Error(getPayPalCheckoutRecoveryMessage('uncertain'));
   if (
-    !status ||
     status.status !== 'intent_created' ||
-    status.paymentProgressed !== false ||
-    status.paypalRecoveryState !== 'resumable' ||
+    status.paymentProgressed === true ||
     status.cartPurchase ||
     status.paidAmountLabel
   )
-    throw new Error(
-      'We couldn’t confirm that this payment can reopen. Check its order status before trying again.',
-    );
+    throw new Error(getPayPalCheckoutRecoveryMessage('progressed'));
+  if (status.paymentProgressed !== false)
+    throw new Error(getPayPalCheckoutRecoveryMessage('uncertain'));
+  if (status.paypalRecoveryState !== 'resumable')
+    throw new Error(getPayPalCheckoutRecoveryMessage(status.paypalRecoveryState));
   const result = await boundedCheckoutRequest(async (signal) => {
     const response = await (options.request ?? fetch)(
       `/next-api/shop/checkout/${encodeURIComponent(orderToken)}/resume?restore=1`,
@@ -236,8 +247,15 @@ export async function resumeOriginalPayPalOrder(
         signal,
       },
     );
-    if (!response.ok)
+    if (!response.ok) {
+      const failure = (await response.json().catch(() => null)) as {
+        code?: string;
+        paypalRecoveryState?: unknown;
+      } | null;
+      if (failure?.code === PAYPAL_CHECKOUT_NOT_RESUMABLE)
+        throw new Error(getPayPalCheckoutRecoveryMessage(failure.paypalRecoveryState));
       throw new Error('We couldn’t save your review. Reopen the purchase and try again.');
+    }
     return (await response.json()) as {
       ok?: boolean;
       reviewKey?: string;

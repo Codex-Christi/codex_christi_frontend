@@ -8,7 +8,7 @@ const STATUS_STYLES: Record<string, string> = {
   suppressed: 'border-slate-300/15 bg-slate-300/8 text-slate-300',
 };
 
-export function NotificationStatusBadge({ status }: { status: string }) {
+export function NotificationStatusBadge({ status, label = status }: { status: string; label?: string }) {
   return (
     <span
       className={cn(
@@ -16,7 +16,7 @@ export function NotificationStatusBadge({ status }: { status: string }) {
         STATUS_STYLES[status] ?? 'border-white/15 bg-white/[0.04] text-slate-300',
       )}
     >
-      {status}
+      {label}
     </span>
   );
 }

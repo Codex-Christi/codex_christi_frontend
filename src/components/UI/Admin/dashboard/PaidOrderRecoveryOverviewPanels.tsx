@@ -617,6 +617,10 @@ function getRecommendedAction(
     return 'No recovery action is required. Review the audit trail and close the case.';
   }
 
+  if (detail.localFirstPushEstimateUsd != null) {
+    return 'Review the first release and its supplier estimate. Confirmation checks Merchize again before sending.';
+  }
+
   if (getMerchizeReleaseReview(detail.merchizeFulfillmentOps).verificationPending) {
     return 'Refresh Merchize state to verify release. Do not send another push request yet.';
   }

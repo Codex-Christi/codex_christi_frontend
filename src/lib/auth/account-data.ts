@@ -23,6 +23,13 @@ const profile = z.object({
   date_updated: optionalText,
   gender: optionalText,
   website: optionalText,
+  next_username_update: optionalText,
+  next_first_name_update: optionalText,
+  next_last_name_update: optionalText,
+  next_email_update: optionalText,
+  next_dob_update: optionalText,
+  next_country_update: optionalText,
+  next_gender_update: optionalText,
 });
 
 const profileEnvelope = z.object({ success: z.literal(true), data: profile });

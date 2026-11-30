@@ -46,6 +46,14 @@ export function mapCompatibleMerchizeVariants({
       return [];
     }
 
+    const storefrontSku = variant.sku.trim();
+    // Merchize can return the catalog SKU in `sku` and the store's SKU in `sku_seller`.
+    const sellerSku =
+      variant.sku_seller?.trim() ||
+      (storefrontSku && storefrontSku.toUpperCase() !== proof.supplierSku.trim().toUpperCase()
+        ? storefrontSku
+        : null);
+
     return [
       {
         variantId: variant._id,
@@ -55,7 +63,7 @@ export function mapCompatibleMerchizeVariants({
         // Supplier identity drives catalog, shipping, and fulfillment. The storefront SKU stays
         // separate as the seller/display identity that the customer selected.
         sku: proof.supplierSku,
-        sellerSku: variant.sku.trim() || variant.sku_seller?.trim() || null,
+        sellerSku,
         title: variant.title,
         selectedOptions: normalizeSelectedOptions(variant.options),
         imageUrl: toMerchizeThumbnailUrl(firstStringValue(variant.image_uris)),
