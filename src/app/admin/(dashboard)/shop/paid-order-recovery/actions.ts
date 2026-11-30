@@ -48,6 +48,7 @@ import { getAdminOpsLedgerPrisma } from '@/lib/prisma/adminOpsLedger/adminOpsLed
 import { registerAcceptedMerchizeFulfillmentProcess } from '@/lib/merchizeFulfillmentOps/registerAcceptedMerchizeFulfillmentProcess';
 import { syncMerchizeFulfillmentOrder } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOrder';
 import { syncMerchizeFulfillmentOperationalSnapshots } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOperationalSnapshots';
+import { reconcileVerifiedFulfillmentRelease } from '@/lib/paypal/txLedger/reconcileVerifiedFulfillmentRelease';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/lib/merchizeFulfillmentOps/merchizeMapper';
 import { isMerchizeLookupPendingProviderProcessingError } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { CODEX_CHRISTI_FULFILLMENT_IDENTIFIER } from '@/lib/merchizeFulfillmentOps/fulfillmentIdentifier';
@@ -55,6 +56,7 @@ import { applyMerchizeFulfillmentAddressCorrection } from '@/lib/merchizeFulfill
 import { getAddressCorrectionFeedback } from '@/lib/merchizeFulfillmentOps/addressCorrectionFeedback';
 import { markMerchizeFulfillmentAddressValid } from '@/lib/merchizeFulfillmentOps/markMerchizeFulfillmentAddressValid';
 import { getMerchizeBuyerAddressExpectationFromLedger } from '@/lib/merchizeFulfillmentOps/addressCorrectionVerification';
+import { isLocalFirstPushLedgerCandidate, localFirstPushCostLimit } from '@/lib/merchizeFulfillmentOps/localFirstPushReview';
 import {
   customerAddressCorrectionState,
   CUSTOMER_ADDRESS_CORRECTION_REQUESTED,
@@ -587,7 +589,9 @@ export async function scanAdminPaidOrderRecoveryCandidatesAction(): Promise<Admi
 
     return {
       ok: true,
-      message: candidateCount
+      message: !scan.enabled
+        ? `Scheduled recovery is off. Preview found ${candidateCount} eligible ${candidateCount === 1 ? 'order' : 'orders'}.`
+        : candidateCount
         ? `Found ${candidateCount} recoverable row${candidateCount === 1 ? '' : 's'}.`
         : 'No recoverable rows found.',
       scan,
@@ -639,7 +643,7 @@ export async function runSelectedAdminPaidOrderRecoveryAction({
       actor: admin,
       action: 'shop.paid_order_recovery.run_selected',
       targetType: 'orderTokenBatch',
-      outcome: scan.ok ? 'success' : 'failure',
+      outcome: scan.ok && scan.enabled ? 'success' : 'failure',
       metadata: {
         ...targetMetadata,
         requestedCount: orderTokens.length,
@@ -647,6 +651,10 @@ export async function runSelectedAdminPaidOrderRecoveryAction({
         ...toScannerAuditMetadata(scan),
       },
     });
+
+    if (!scan.enabled) {
+      return { ok: false, error: 'Recovery is disabled. No orders were processed.', scan };
+    }
 
     if (!scan.ok) {
       return {
@@ -1177,10 +1185,12 @@ export async function releaseMerchizeFulfillmentToProductionAction({
   orderToken,
   password,
   reason,
+  localFirstPushEstimateUsd,
 }: {
   orderToken: string;
   password: string;
   reason: string;
+  localFirstPushEstimateUsd?: number;
 }): Promise<AdminNotificationActionResult> {
   const action = 'shop.paid_order_recovery.release_fulfillment_to_production';
 
@@ -1208,7 +1218,17 @@ export async function releaseMerchizeFulfillmentToProductionAction({
     assertShopOpsMutationAllowed({
       localProductionMasterConfirmed: targetStatus.isLocalProductionTarget,
     });
-    const targetMetadata = getShopOpsAuditMetadata(targetStatus);
+    const reviewingLocalFirstPush = localFirstPushEstimateUsd !== undefined;
+    if (reviewingLocalFirstPush) {
+      const limit = localFirstPushCostLimit(orderToken);
+      if (!limit || !Number.isFinite(localFirstPushEstimateUsd) ||
+        localFirstPushEstimateUsd <= 0 || localFirstPushEstimateUsd > limit)
+        return { ok: false, error: 'This one-order release review is no longer available.' };
+    }
+    const targetMetadata = {
+      ...getShopOpsAuditMetadata(targetStatus),
+      ...(reviewingLocalFirstPush ? { localFirstPushEstimateUsd } : {}),
+    };
 
     await writeAdminAuditLog({
       actor: admin,
@@ -1290,13 +1310,14 @@ export async function releaseMerchizeFulfillmentToProductionAction({
       merchizeOpsGate?.productionGateStatus ===
         MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.MANUAL_RELEASE_REQUIRED;
 
-    if (
-      existing.status !== PAYPAL_LEDGER_STATUS.FULFILLMENT_ATTENTION_REQUIRED ||
-      (!isManualReleaseGate &&
-        !['MERCHIZE_PUSH_DISABLED_BY_CONFIG', 'MERCHIZE_MANUAL_RELEASE_REQUIRED'].includes(
+    const ordinaryManualRelease =
+      existing.status === PAYPAL_LEDGER_STATUS.FULFILLMENT_ATTENTION_REQUIRED &&
+      (isManualReleaseGate ||
+        ['MERCHIZE_PUSH_DISABLED_BY_CONFIG', 'MERCHIZE_MANUAL_RELEASE_REQUIRED'].includes(
           existing.lastErrorCode ?? '',
-        ))
-    ) {
+        ));
+    const eligibleLocalFirstPush = isLocalFirstPushLedgerCandidate(existing);
+    if (reviewingLocalFirstPush ? !eligibleLocalFirstPush : !ordinaryManualRelease) {
       return rejectAfterStepUp('This order is not waiting on a master-admin production release.');
     }
 
@@ -1311,10 +1332,11 @@ export async function releaseMerchizeFulfillmentToProductionAction({
 
     const processing = await runPaidFulfillmentProcessing(orderToken, {
       overrideMerchizeFulfillmentPushDisabled: true,
-      allowStaleMerchizeOrderManualRelease: true,
+      allowStaleMerchizeOrderManualRelease: !reviewingLocalFirstPush,
+      localFirstPushEstimateUsd,
       executionScope: 'merchize_fulfillment_only',
       localProductionMasterConfirmed: targetStatus.isLocalProductionTarget,
-      triggerDetail: 'admin_manual_production_release',
+      triggerDetail: reviewingLocalFirstPush ? 'admin_local_first_push_review' : 'admin_manual_production_release',
       triggerSource: 'manual_admin',
     });
 
@@ -1358,7 +1380,7 @@ export async function releaseMerchizeFulfillmentToProductionAction({
 
     const pendingMessage =
       processing?.status === 'push_verification_pending'
-        ? getPushVerificationPendingMessage(processing.newPushAcknowledged)
+        ? getPushVerificationPendingMessage(processing.pushRequestOutcome)
         : updated && getPendingFulfillmentRetryMessage({
             status: updated.status,
             lastErrorCode: updated.lastErrorCode,
@@ -1372,7 +1394,7 @@ export async function releaseMerchizeFulfillmentToProductionAction({
         ...targetMetadata,
         pending: true,
         errorCode: updated?.lastErrorCode ?? null,
-        ...(processing ? { newPushAcknowledged: processing.newPushAcknowledged } : {}),
+        ...(processing ? { pushRequestOutcome: processing.pushRequestOutcome } : {}),
       };
       await writeMerchizeFulfillmentAdminAction({
         orderToken,
@@ -1812,6 +1834,9 @@ export async function syncAdminMerchizeProviderDetailsAction({
     const reportedRelease = readiness.ok && readiness.readiness.providerPushState === 'pushed';
     const verifiedRelease = reportedRelease && (Boolean(readiness.pushVerifiedAt) ||
       (await verifyMerchizeFulfillmentPush(existing.orderToken, { retryDelaysMs: [0] })).status === 'verified');
+    const adoptedVerifiedRelease = verifiedRelease
+      ? await reconcileVerifiedFulfillmentRelease(existing.orderToken)
+      : false;
 
     await writeAdminAuditLog({
       actor: admin,
@@ -1823,6 +1848,7 @@ export async function syncAdminMerchizeProviderDetailsAction({
         readinessStatus: readiness.ok ? readiness.readiness.status : null,
         providerPushState: readiness.ok ? readiness.readiness.providerPushState : null,
         reopenedCompletedLedger,
+        adoptedVerifiedRelease,
       },
     });
     revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);

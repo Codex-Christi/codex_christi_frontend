@@ -533,6 +533,11 @@ function getCostDialogCopy(
 }
 
 function buildOperationalItems(summary: MerchizeFulfillmentOpsAdminSummary): EvidenceItem[] {
+  const packageCount = summary.trackingPackageCount ?? 0;
+  const trackedCount = summary.trackedPackageCount ?? 0;
+  const trackingStatus = packageCount
+    ? 'Packages recorded'
+    : summary.lastTrackingSyncAt ? 'Checked, not available' : 'Not synced';
   return [
     {
       label: 'Progress',
@@ -549,21 +554,20 @@ function buildOperationalItems(summary: MerchizeFulfillmentOpsAdminSummary): Evi
     },
     {
       label: 'Tracking',
-      value: humanizeStatus(
-        summary.deliveryStatus,
-        summary.lastTrackingSyncAt ? 'Checked, not available' : 'Not synced',
-      ),
-      detail: summary.lastTrackingSyncAt ?? 'No tracking snapshot stored',
+      value: humanizeStatus(summary.deliveryStatus, trackingStatus),
+      detail: packageCount
+        ? `${trackedCount} of ${packageCount} with carrier tracking${summary.lastTrackingSyncAt ? ` · ${summary.lastTrackingSyncAt}` : ''}`
+        : summary.lastTrackingSyncAt ?? 'No tracking snapshot stored',
       icon: Truck,
       tone: getDeliveryTone(summary.deliveryStatus),
       meaning: summary.deliveryStatus
         ? `The latest provider delivery state is ${humanizeStatus(summary.deliveryStatus).toLowerCase()}.`
         : summary.lastTrackingSyncAt
-          ? 'Tracking was checked, but the provider has not published a shipment update.'
+          ? 'Tracking was checked, but no carrier number or link was available.'
           : 'No tracking snapshot has been requested yet.',
       nextStep: summary.deliveryStatus
         ? 'Continue monitoring the provider delivery state.'
-        : 'Refresh Merchize state after the order ships to request tracking evidence.',
+        : 'Refresh Merchize state to check for published carrier tracking.',
     },
     {
       label: 'Invoice',

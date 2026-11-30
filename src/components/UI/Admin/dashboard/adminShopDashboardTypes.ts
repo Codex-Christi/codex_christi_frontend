@@ -164,6 +164,8 @@ export type MerchizeFulfillmentOpsAdminSummary = {
   lastDetailSyncAt: string | null;
   lastProgressSyncAt: string | null;
   lastTrackingSyncAt: string | null;
+  trackingPackageCount?: number;
+  trackedPackageCount?: number;
   lastHistorySyncAt: string | null;
   lastTicketSyncAt: string | null;
   lastSyncErrorCode: string | null;
@@ -176,6 +178,7 @@ export type PaidOrderRecoveryScannerState = {
 };
 
 export type PaidOrderRecoveryDetail = {
+  localFirstPushEstimateUsd?: number | null;
   buyerAddressCorrectionState?: import('@/lib/shop/checkout/customerAddressCorrection').CustomerAddressCorrectionState | null;
   customerName: string;
   customerEmail: string;
@@ -195,6 +198,11 @@ export type PaidOrderRecoveryDetail = {
   paymentEvidence: PaidOrderRecoveryPaymentEvidence;
   webhookEvents: PaidOrderRecoveryWebhookEvent[];
   scannerState: PaidOrderRecoveryScannerState;
+  recoveryPreview: {
+    scannerEnabled: boolean | null;
+    checkpoint: string;
+    nextStep: string;
+  };
   retryMode: PaidOrderRetryMode;
   importReviewVersion?: string | null;
   hasSavedHandoffConfirmation?: boolean;

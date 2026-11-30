@@ -27,7 +27,9 @@ export default async function AdminPaidOrderRecoveryDetailPage({
     returnPath: `/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`,
   });
 
-  const recovery = await getAdminPaidOrderRecoveryDetail(orderToken);
+  const recovery = await getAdminPaidOrderRecoveryDetail(orderToken, {
+    includeLocalFirstPushReview: isMasterAdminRole(admin.role),
+  });
   const shopOpsDataTarget = getShopOpsDataTargetView();
 
   if (!recovery) {

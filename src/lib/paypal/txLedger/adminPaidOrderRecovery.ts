@@ -9,7 +9,10 @@ import {
 import { formatDistanceToNowStrict } from 'date-fns';
 
 import { formatAdminSystemTimestamp } from '@/lib/admin/formatAdminSystemTimestamp';
-import { getRecoveryScannerMinAgeMinutes } from '@/lib/paypal/txLedger/processingPolicy';
+import {
+  getRecoveryScannerMinAgeMinutes,
+  isRecoveryScannerEnabled,
+} from '@/lib/paypal/txLedger/processingPolicy';
 import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureCompletion';
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
@@ -31,7 +34,9 @@ import {
 } from '@/lib/merchizeFulfillmentOps/status';
 import { isMerchizeLookupPendingProviderProcessingError } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { safeLogErrorMessage } from '@/lib/merchizeFulfillmentOps/redaction';
+import { shipmentSummary } from '@/lib/merchizeFulfillmentOps/customerTracking';
 import { projectAdminProviderTimeline } from '@/lib/merchizeFulfillmentOps/adminProviderTimeline';
+import { isLocalFirstPushLedgerCandidate, readLocalFirstPushReview } from '@/lib/merchizeFulfillmentOps/localFirstPushReview';
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import { getMerchizeFulfillmentRetryEligibility } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import { resolvePaidOrderRecoveryIssue } from '@/lib/paypal/txLedger/recoveryIssuePrecedence';
@@ -640,6 +645,7 @@ function mapMerchizeFulfillmentOpsSummary(row: {
   duplicateDetectedAt: Date | null;
 }, hasMultipleMatches: boolean): MerchizeFulfillmentOpsAdminSummary {
   const readiness = getStoredReadinessSummary(row.merchizeProductionReadinessPayload);
+  const packages = shipmentSummary(row.merchizeTrackingPayload, row.merchizeExternalOrderNumber).packages;
 
   return {
     syncStatus: row.syncStatus,
@@ -680,6 +686,8 @@ function mapMerchizeFulfillmentOpsSummary(row: {
     lastDetailSyncAt: row.lastDetailSyncAt ? formatLongDate(row.lastDetailSyncAt) : null,
     lastProgressSyncAt: row.lastProgressSyncAt ? formatLongDate(row.lastProgressSyncAt) : null,
     lastTrackingSyncAt: row.lastTrackingSyncAt ? formatLongDate(row.lastTrackingSyncAt) : null,
+    trackingPackageCount: packages.length,
+    trackedPackageCount: packages.filter((pack) => pack.trackingNumber || pack.trackingUrl).length,
     lastHistorySyncAt: row.lastHistorySyncAt ? formatLongDate(row.lastHistorySyncAt) : null,
     lastTicketSyncAt: row.lastTicketSyncAt ? formatLongDate(row.lastTicketSyncAt) : null,
     lastSyncErrorCode: row.lastSyncErrorCode,
@@ -1052,8 +1060,8 @@ function getScannerState(
     return { eligible: false, reason: `Status ${row.status} is not automatic-scanner eligible.` };
   }
 
-  if (!row.capturePayload) {
-    return { eligible: false, reason: 'Capture payload is missing.' };
+  if (!row.capturePayload || !row.authorizePayload) {
+    return { eligible: false, reason: 'Saved PayPal authorization or capture evidence is missing.' };
   }
 
   const captureCompletion = getPayPalCaptureCompletion(row.capturePayload);
@@ -1074,7 +1082,12 @@ function getScannerState(
     return { eligible: false, reason: 'A post-processing lock is active.' };
   }
 
-  const minAgeMinutes = getRecoveryScannerMinAgeMinutes();
+  let minAgeMinutes: number;
+  try {
+    minAgeMinutes = getRecoveryScannerMinAgeMinutes();
+  } catch {
+    return { eligible: false, reason: 'The scanner minimum age is not configured correctly.' };
+  }
   const ageMs = Date.now() - row.updatedAt.getTime();
   if (ageMs < minAgeMinutes * 60_000) {
     return { eligible: false, reason: `Row is newer than ${minAgeMinutes} minutes.` };
@@ -1177,6 +1190,32 @@ function buildDetail(
     hasMerchizeExternalOrderNumber: Boolean(acceptedMerchizeExternalOrderNumber),
     hasPersistedReceipt: Boolean(row.receiptLink && row.receiptFile),
   });
+  const scannerState = getScannerState(row);
+  let scannerEnabled: boolean | null = null;
+  try {
+    scannerEnabled = isRecoveryScannerEnabled();
+  } catch {
+    // Invalid configuration cannot be shown as an enabled scanner.
+  }
+  const nextStep = row.processingCompletedAt || row.status === PAYPAL_LEDGER_STATUS.COMPLETED
+    ? 'None. Processing is complete.'
+    : djangoReview
+      ? importReviewVersion
+        ? 'Check whether Merchize received the same items. Do not resend the order.'
+        : 'Verify the existing Django record before any retry.'
+      : !row.authorizePayload || !captureCompletion.ok || !canonicalPaymentChain.ok
+        ? 'Review payment evidence. Do not recapture from recovery.'
+        : requiresManualRelease
+          ? 'Review the fulfillment release hold.'
+          : fulfillmentRetryEligibility.eligible
+            ? 'Check the existing Merchize order and its release status.'
+            : {
+                capture: 'Review payment evidence.',
+                receipt: 'Generate and upload the receipt.',
+                django_payment_save: 'Save the completed payment to Django.',
+                django_fulfillment_handoff: 'Send the fulfillment handoff to Django.',
+                merchize_external_order: 'Reconcile the missing Merchize order reference.',
+              }[fulfillmentRetryEligibility.missingCheckpoint];
   const captureAmount = asNumber(captureCompletion.amount?.value);
   const inferredProcessingSource = getPayPalLedgerInferredProcessingSourceDisplay({
     checkoutSurfaceLabel: row.checkoutSurfaceLabel,
@@ -1278,7 +1317,7 @@ function buildDetail(
         label: 'Latest webhook delivery status',
         value: row.webhookEvents[0]?.processingStatus ?? null,
       },
-      { label: 'Scanner eligibility', value: getScannerState(row).reason },
+      { label: 'Scanner eligibility', value: scannerState.reason },
     ],
     activity: buildActivity(row),
     paymentEvidence: {
@@ -1297,7 +1336,8 @@ function buildDetail(
       proof: captureCompletion.reason,
     },
     webhookEvents: row.webhookEvents,
-    scannerState: getScannerState(row),
+    scannerState,
+    recoveryPreview: { scannerEnabled, checkpoint: row.status, nextStep },
     importReviewVersion,
     hasSavedHandoffConfirmation: Boolean(importReviewVersion && savedDjangoImportConfirmation(row)),
     retryMode:
@@ -1331,7 +1371,7 @@ function buildDetail(
       fulfillmentRetryEligibility,
       captureCompletion,
       canonicalPaymentChain,
-      scannerState: getScannerState(row),
+      scannerState,
       webhookEvents: row.webhookEvents,
       processingTriggerSource: row.processingTriggerSource,
       processingTriggerDetail: row.processingTriggerDetail,
@@ -1392,7 +1432,10 @@ export async function listAdminPaidOrderRecoveryRows({
   };
 }
 
-export async function getAdminPaidOrderRecoveryDetail(orderToken: string) {
+export async function getAdminPaidOrderRecoveryDetail(
+  orderToken: string,
+  { includeLocalFirstPushReview = false } = {},
+) {
   const decodedOrderToken = decodeURIComponent(orderToken);
   const row = await paypalTxLedger.paypalIntent.findFirst({
     where: {
@@ -1445,6 +1488,17 @@ export async function getAdminPaidOrderRecoveryDetail(orderToken: string) {
     } catch {
       detail.importLinkHistoryUnavailable = true;
     }
+  }
+  if (
+    includeLocalFirstPushReview && !detail.importLinkedAt && !detail.importLinkHistoryUnavailable &&
+    row.orderToken === decodedOrderToken &&
+    isLocalFirstPushLedgerCandidate(row) &&
+    detail.retryMode === 'retry_merchize_fulfillment' &&
+    (!row.postProcessingLockExpiresAt || row.postProcessingLockExpiresAt <= new Date())
+  ) {
+    detail.localFirstPushEstimateUsd = await readLocalFirstPushReview(
+      row.orderToken, row.djangoPaymentSaveCustomId,
+    );
   }
 
   return {
