@@ -15,14 +15,49 @@ record, acknowledgement checkbox, approval step, or user-linking workflow.
 
 The domain guides remain authoritative for their detailed contracts:
 
-- `PAYPAL_TX_LEDGER_GUIDE.md`
-- `PAYPAL_WEBHOOK_REGISTRATION_AND_RECOVERY_GUIDE.md`
-- `MERCHIZE_FULFILLMENT_OPS_GUIDE.md`
-- `ADMIN_RECOVERY_TOOLING_GUIDE.md`
-- `SHOP_CHECKOUT_RECOVERY_IMPLEMENTATION_GUIDE.md`
+- [PayPal transaction ledger](PAYPAL_TX_LEDGER_GUIDE.md)
+- [PayPal webhook registration and recovery](PAYPAL_WEBHOOK_REGISTRATION_AND_RECOVERY_GUIDE.md)
+- [Merchize fulfillment operations](MERCHIZE_FULFILLMENT_OPS_GUIDE.md)
+- [Admin recovery](ADMIN_RECOVERY_TOOLING_GUIDE.md)
+- [Customer checkout recovery](SHOP_CHECKOUT_RECOVERY_IMPLEMENTATION_GUIDE.md)
 
 When a domain guide contains an older "next", "imminent", or open-decision section, the priority and
 resolved product decisions in this guide take precedence.
+
+## Continuing the shop alpha work
+
+Start with the [current checkpoints](#current-implementation-and-acceptance-status), the
+[remaining work](#remaining-alpha-work) and the [release gates](#14-release-gates).
+Each checkpoint names its source and outstanding acceptance checks. For Order desk
+(`/shop/track-order`) and Parcel Studio (`/shop/bulk-order`), use the
+[tracking and bulk-order verification record](SHOP_TRACKING_AND_BULK_UX_PLAN.md#2-source-evidence-and-implementation-checkpoint).
+
+- **Current assignment.** The release chat reviews the work and maintains this guide.
+  **Merchize fulfillment Ops -Core** owns the adapters, artwork mapping, readiness checks, push
+  and address recovery. The [P0.6 handoff](#read-only-p06-gap-check--2026-11-25) records the
+  separate admin-feedback change, the eight open findings and the files each chat may edit.
+  The [P0.8 review](#offline-message-and-link-review--2026-11-25) names the email, tracking
+  and payment owners for its follow-ups. Run `git status --short` from the repository root to
+  see pending work. Check with the owner before editing shared files. Commit only the requested
+  work when the user asks.
+- **Current test scope.** Use offline checks. Emails, new orders, payment authorization or capture,
+  provider or recovery operations, database or schema commands, migrations and deployment require
+  renewed user direction. Sandbox payments can create real downstream orders even with push
+  disabled. Follow the [live-test boundary](#migration-and-live-test-boundary) before any change
+  to this scope. For a later approved read-only check, use an existing authorized test purchase.
+  Full browser receipt download, live guest email, native zoom and physical-device checks remain
+  open. The user deferred native screen-reader checks. Leave demo rows in place during source cleanup.
+  Run `yarn test:ui` from the repository root for shared component behavior. Keep tests that
+  provision a database (`*.integration.test.ts`) outside the ordinary storefront run.
+- **Shared UI.** Keep the shop logo, Inter/OCR/Nico fonts, black comets, blue accents, header,
+  subnavigation and charcoal glass with solid fallbacks. Reuse the shared components and keep
+  focused offline checks for them. The [checkpoint](#3-current-codebase-checkpoint) records the
+  Next.js, Tailwind and React conventions. Review copy and layouts under [the project
+  instructions](../AGENTS.md).
+- **Decision boundaries.** Follow the [product decisions](#2-resolved-product-and-architecture-decisions),
+  [payment and fulfillment contracts](#4-non-negotiable-safety-invariants) and
+  [deferred work](#15-explicitly-deferred). Changes to auth, destination coverage, tax or storage
+  require separate product direction. Source cleanup does not authorize schema changes.
 
 ---
 
@@ -787,10 +822,11 @@ remains the MVP route. The approved rules must survive any later cleanup or acti
   Fragment/email-client compatibility still needs acceptance; the current protected email button
   carries no viewing credential.
 
-Sources and durable regression checks:
-[core](../src/lib/shop/checkout/orderViewingAccess.ts) / [tests](../src/lib/shop/checkout/orderViewingAccess.test.ts),
-[request flow](../src/lib/shop/checkout/orderViewingFlow.ts) / [tests](../src/lib/shop/checkout/orderViewingFlow.test.ts),
-and [injected store](../src/lib/shop/checkout/orderViewingStore.ts) / [tests](../src/lib/shop/checkout/orderViewingStore.test.ts).
+The [checkout suite](../src/lib/shop/checkout/checkout.test.ts) covers the
+[access rules](../src/lib/shop/checkout/orderViewingAccess.ts),
+[request flow](../src/lib/shop/checkout/orderViewingFlow.ts) and
+[injected store](../src/lib/shop/checkout/orderViewingStore.ts) in the named sections
+`order viewing access`, `order viewing flow` and `order viewing store`.
 The store has no generated-client or connection import. A future real delegate must select the
 complete record, preserve millisecond dates, reject malformed rows and support conditional writes;
 a type cast must not hide incompatibility.
@@ -855,8 +891,8 @@ not change country coverage, prices, tax behavior, admin permissions or provider
 | `2c879767` | Paid Order Recovery projects saved provider dates, known history labels and matched package progress through the [admin timeline](../src/lib/merchizeFulfillmentOps/adminProviderTimeline.ts). Pending events and estimates do not become completed events; conflicting or duplicate package references are suppressed. | This reads saved evidence. It does not fix the readiness classifier or prove a real production release. |
 | `1098f792` | Account Order History and Order desk share [buyer shipment progress](../src/components/UI/Shop/GlobalShopComponents/BuyerShipmentProgress.tsx). Tracking numbers are visible without an accordion. The [delivery timeline](../src/lib/shop/orderHistory/deliveryTimeline.ts) shows confirmed production, shipment and delivery milestones when their evidence is present. It keeps estimates separate and excludes supplier payment/import details. Saved reads retain account/email access checks and require release evidence before exposing packages. | No page-load provider call was added. Full deployed access, release and tracking acceptance remain pending. |
 
-All five [admin timeline tests](../src/lib/merchizeFulfillmentOps/adminProviderTimeline.test.ts)
-and four [buyer timeline tests](../src/lib/shop/orderHistory/deliveryTimeline.test.ts) passed in
+All five [admin timeline tests](../src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts)
+and four [buyer timeline tests](../src/lib/shop/orderHistory/orderHistory.test.ts) passed in
 that committed-source copy. They cover pending timestamps, matched order/package references,
 duplicates, holds, unsafe fields and incomplete delivery. Ops separately recorded 61 tests and a
 TypeScript check against its staged snapshot before `1098f792`; this review did not repeat that
@@ -916,7 +952,7 @@ existing **Refresh Merchize state** action. Only a successful, ready result says
 it does not claim production release. Initial-import feedback and blocked-order reasons remain.
 Permissions, correction/receipt processing and release rules are unchanged.
 
-All seven [offline regression tests](../src/lib/merchizeFulfillmentOps/addressCorrectionFeedback.test.ts)
+All seven [offline regression tests](../src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts)
 passed, including the real form's warning message, closing and refresh behavior with a mocked server
 action, captured toast calls and blocked network access. TypeScript, scoped ESLint and formatting checks passed.
 The test is included in `test:checkout`. Vale/Harper copy review flagged only the correct name
@@ -1007,6 +1043,58 @@ Admin notifications:
 - repeated lifecycle sync failure;
 - customer email retry exhaustion;
 - scanner/outbox heartbeat stale.
+
+#### Offline message and link review — 2026-11-25
+
+Status: **bounded review complete; P0.8 implementation and live acceptance remain open**.
+Reviewed order received, address action, production, tracking available, shipment and delivery.
+The source checkpoint is `c80cd2a3` plus Ops's working edits. Only the tracking-ready text is new
+in the reviewed [templates](../src/lib/shop/email/templates.ts); the other five builders already
+exist in HEAD. The expanded [fake-data fixtures](../src/lib/shop/email/fixtures.ts) are also
+uncommitted. Ops code, templates, sending functions and its working guide were left untouched.
+
+The existing [preview script](../scripts/preview-shop-emails.ts) generated local HTML/plain-text
+examples from a frozen copy of those files, using `.example.test` origins. Six messages passed
+24 Chromium checks: 320/600px, with images and in the generated no-image version. Headings,
+paragraphs, branding and fallback links remained readable with no horizontal overflow. All six
+order buttons were keyboard-focusable, with measured text contrast of **4.74:1**. Screenshots at
+both widths were inspected. This is browser-preview evidence, not Gmail/Outlook, screen-reader or
+live email acceptance.
+
+Six pure link checks also confirmed the configured fake shop origin, literal encoded order token,
+fixed `view=details` query and no URL fragment or embedded credentials. HTML buttons, fallback
+links and plain text used the same customer confirmation destination. No link was followed to the
+application. Vale/Harper review flagged only “production” across the production heading/body
+boundary; the repetition was intentional. Existing verification, preparing-email, escaping and
+receipt-pending fixes were preserved rather than reopened or counted as new work.
+
+**What the messages get right**
+
+- Order/payment received does not claim production release. Address action says not to pay again,
+  requires verified access and warns against replying with an address.
+- Tracking available does not mean the carrier has the package. Shipment says “at least part” of
+  the order; the delivery producer requires matching completed order/package evidence.
+- Links contain the local order reference and viewing mode, not payment/provider IDs, storage
+  URLs, access credentials or authority to change an order. The destination's access checks and
+  separate correction POST remain in place; this was checked in source, not through live requests.
+
+**Remaining gaps and smallest follow-ups**
+
+| Finding | Evidence and limit | Owner and next step |
+| --- | --- | --- |
+| Same-event messages are hard to distinguish across orders | All six message cases produced identical subjects for two different fake orders. No labelled local order reference appears outside the raw URL. Preparing already has a support-reference field and is separate completed work. | **Message owner, after coordinating the shared template file with Ops:** add a readable local order reference to these messages and a useful subject distinction. Use fake orders with a shared prefix in focused checks; never substitute provider/payment IDs. |
+| Missing references are not rejected by these builders | All six message cases accepted empty and whitespace references in 12 pure probes. Trusted callers currently use ledger order tokens; this is a missing boundary/coverage case, not proof that a broken email was sent. | **Message owner:** add a small shared nonempty-reference guard and focused cases alongside the reference-display change. Preserve literal encoding and the fixed query. |
+| Guest tracking promise and destination do not line up directly | Tracking/shipment messages link to confirmation and promise tracking details. The [status route](../src/app/api/paypal/tx-ledger/payments/[orderToken]/status/route.ts) includes package details only for account ownership, and the [confirmation page](../src/app/shop/checkout/confirmation/[orderToken]/page.tsx) gates tracking/history actions the same way. A verified guest must separately find Order desk and verify there. | **Confirmation/tracking owner with Ops:** make the existing protected tracking route discoverable from this journey, or align the message/link with that route. Preserve separate access verification; do not share grants or create another opening page. Security is intact; this is a navigation/copy gap. |
+| A queued lifecycle message can become stale before dispatch | The [producer](../src/lib/merchizeFulfillmentOps/notifyMerchizeLifecycle.ts) checks current saved milestones, release, holds and cancellation. The [sender](../src/lib/paypal/txLedger/customerNotificationOutbox.ts) rechecks payment, recipient and ledger completion, but not current lifecycle/hold/cancellation/package evidence. Address notices already have their own correction-state recheck. Neither function was invoked. | **Ops:** add focused delayed-send/state-change cases and decide which stale notices to suppress using saved evidence. Preserve existing claims, uncertain-delivery protection and retry limits; do not add provider reads to email links. |
+| “Order received” does not yet cover capture alone | Its [worker enqueue](../src/lib/paypal/txLedger/runPaidFulfillmentProcessing.ts) happens after an accepted Django fulfillment handoff. A captured order stalled earlier can lack this notice. The wording is accurate when sent, but the P0.8 capture-trigger requirement is still open. | **Payment/notification owner with Ops:** review the existing capture checkpoint and durable notification entry before adding the missing coverage. Do not build a second sender or replay payment/handoff work. |
+| Address button could name the task more clearly | The body explains correction and verification, while the button says **View your order**. | **Optional wording follow-up:** consider **Review delivery address**, keeping the same protected destination and verification. This is polish, not a release-safety finding. |
+
+The smallest later code batch is the coordinated local-reference display and missing-reference
+guard, with offline checks. The guest journey belongs with the confirmation/tracking owner;
+send-time eligibility and capture-stage coverage stay with Ops and the payment owner. This review
+does not complete the wider notification-trigger, per-package deduplication, retry or scheduling
+audit. No new sender, scheduler, viewing grant or schema change is proposed. No emails, orders,
+provider actions or migrations were performed; P0.2 deployed E2E and P0.6 live acceptance stay open.
 
 ### P0.9 Harden scheduled processing and request budgets
 
@@ -1782,7 +1870,7 @@ No automatic reconciliation or new repair endpoint is provided. Deploy the guard
 processing workers together; older runners do not enforce these markers and must not run alongside
 the new version or be restored while unresolved attempts remain.
 
-`djangoHandoff*.test.ts`, `djangoOrderRequest.test.ts`, and `paymentSaveResponse.test.ts` cover
+The [paid fulfillment and Django handoff suite](../src/lib/paypal/txLedger/djangoHandoff.test.ts) covers
 lost replies/checkpoints, restart fencing, mismatched identities, transport limits, and corrected
 definite rejections using in-memory storage and stubbed network responses. The real runner and
 recovery projection are exercised without live payment, supplier, email, or database writes.
