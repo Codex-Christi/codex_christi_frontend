@@ -9,7 +9,7 @@
 Both shop addresses use the same Next authentication code. Start with the
 [authentication implementation guide](Future%20Implementation%20Guides/nextjs-auth-shop-integration-hardening-plan.md)
 for routing, server/client boundaries, tests, deployment and remaining proxy work.
-The [original audit index](Future%20Implementation%20Guides/auth-session-shop-domain-audit-and-implementation-plan.md)
+The [original audit index](Future%20Implementation%20Guides/nextjs-auth-shop-integration-hardening-plan.md#original-session-and-shop-domain-audit)
 is historical, not a second implementation plan.
 
 ### Storefront
