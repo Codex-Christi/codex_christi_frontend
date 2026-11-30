@@ -312,6 +312,23 @@ When changing an image:
 
 ## Check a Change
 
+Run checks from the repository root. The [storefront suite](../src/lib/merchizeStorefront/storefront.test.ts)
+covers browsing, publication and product compatibility. The [supplier catalog suite](../src/lib/merchizeCatalog/catalog.test.ts)
+covers supplier evidence, provider reads, shipping bands and catalog refresh. The
+[storefront asset suite](../scripts/storefront-assets.test.ts) covers stylesheets and images.
+Use a section name for a focused run. This command runs the product search cases offline.
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Product search' src/lib/merchizeStorefront/storefront.test.ts
+```
+
+The default storefront and release checks include verified variant selection.
+Run the five standalone catalog generation checks from the repository root with the following command.
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Catalog generation proof' src/lib/merchizeCatalog/catalog.test.ts
+```
+
 Use Yarn. These checks do not rebuild the app or restart the running dev server:
 
 ```sh
