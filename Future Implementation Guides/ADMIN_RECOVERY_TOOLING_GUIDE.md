@@ -1966,13 +1966,16 @@ synthetic paid orders into a configured ledger. Removing the seeder does not del
 Do not run database cleanup, migrations, order creation, payment, or fulfillment as part of these
 checks. P0.2 deployed E2E remains pending in the release guide.
 
-Run the offline recovery and payment regression tests:
+From the repository root, run the ledger tests and the checkout section that
+maps recovery summaries. Both commands block live fetch requests.
 
 ```bash
+offline_fetch='data:text/javascript,globalThis.fetch=async()=>{throw new Error("Offline verification forbids live fetch");}'
 node --require next/dist/server/node-environment --conditions=react-server --import tsx \
-  --import 'data:text/javascript,globalThis.fetch=async()=>{throw new Error("Offline verification forbids live fetch");}' \
-  --test src/lib/paypal/txLedger/*.test.ts \
-  src/lib/shop/checkout/checkoutRecovery/mapRecoveryCheckoutSummary.test.ts
+  --import "$offline_fetch" --test src/lib/paypal/txLedger/*.test.ts
+node --require next/dist/server/node-environment --conditions=react-server --import tsx \
+  --import "$offline_fetch" --test --test-name-pattern='^map recovery checkout summary$' \
+  src/lib/shop/checkout/checkout.test.ts
 ```
 
 `yarn test:storefront` runs the ordinary storefront regressions and excludes
