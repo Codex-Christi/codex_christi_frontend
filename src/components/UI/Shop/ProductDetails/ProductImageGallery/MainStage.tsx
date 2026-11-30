@@ -1,5 +1,5 @@
 // MainStage.tsx
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   Carousel,
   CarouselApi,
@@ -34,21 +34,8 @@ function MainStage({
   setApi: (api: CarouselApi) => void;
   loader: ImageListLoaderReturnType;
 }) {
-  const imageKey = useMemo(() => images.join('|'), [images]);
-  const [deferredImageKey, setDeferredImageKey] = useState('');
-  const renderDeferredImages = deferredImageKey === imageKey;
-
-  useEffect(() => {
-    const scheduleDeferredImages = () => setDeferredImageKey(imageKey);
-
-    if ('requestIdleCallback' in window) {
-      const idleId = window.requestIdleCallback(scheduleDeferredImages, { timeout: 1200 });
-      return () => window.cancelIdleCallback(idleId);
-    }
-
-    const timeoutId = setTimeout(scheduleDeferredImages, 400);
-    return () => clearTimeout(timeoutId);
-  }, [imageKey]);
+  const [engagedImages, setEngagedImages] = useState<string[] | null>(null);
+  const prepareNeighbors = () => setEngagedImages(images);
 
   return (
     <div className={styles.mainStage}>
@@ -56,11 +43,16 @@ function MainStage({
         className='w-full min-w-0'
         opts={{ align: 'start', watchDrag: true, loop: true }}
         setApi={setApi}
+        onPointerDownCapture={prepareNeighbors}
+        onFocusCapture={prepareNeighbors}
       >
         <CarouselContent>
           {images.map((src, i) => {
             const isActive = i === activeIndex;
-            const shouldRenderImage = i === 0 || isActive || renderDeferredImages;
+            const distance = Math.abs(i - activeIndex);
+            // Prepare the adjacent slides when the shopper engages with the gallery.
+            const isNeighbor = distance === 1 || distance === images.length - 1;
+            const shouldRenderImage = i === 0 || isActive || (engagedImages === images && isNeighbor);
 
             return (
               <CarouselItem key={i} className='basis-full'>
@@ -74,7 +66,7 @@ function MainStage({
                       {...mainGalleryImageProps}
                       priority={i === 0}
                       fetchPriority={i === 0 ? 'high' : isActive ? 'auto' : 'low'}
-                      loading={i === 0 || isActive ? 'eager' : 'lazy'}
+                      loading='eager'
                       className={styles.mediaFill}
                       fill
                       src={loader.srcWithRetry(src, i)}

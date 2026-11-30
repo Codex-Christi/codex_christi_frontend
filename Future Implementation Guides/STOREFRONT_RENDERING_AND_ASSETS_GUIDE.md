@@ -275,6 +275,24 @@ remains `20rem`; the taller desktop artwork is only a background layer. The
 Keep its framing in the CSS module: an additional `object-center` utility can
 override desktop bottom alignment when stylesheet order changes.
 
+### Gallery Loading
+
+[MainStage.tsx](../src/components/UI/Shop/ProductDetails/ProductImageGallery/MainStage.tsx)
+loads the first and selected photos immediately. An ordinary page scroll can open
+the interactive gallery, but it no longer queues the other large photos. Touching,
+clicking, or focusing the carousel prepares only the neighboring slides. Thumbnails,
+image settings, and fullscreen source images stay unchanged.
+
+On November 30, 2026, a four-photo fixture in local production-mode Chrome used
+one main-image request after a scroll on each domain, down from three on mobile
+and two on desktop. All four thumbnails still loaded. Median time from swipe
+release to a decoded, settled photo was 494 ms on both mobile layouts (down from
+503 ms and 495 ms) and 532-533 ms on desktop (down from 533-549 ms). Both swipe
+directions were tested three times per domain and screen size, with fresh browser
+caches and a warm Next.js image optimizer. These are not live-site timings.
+Fullscreen opened the same original image in both builds. The zoom buttons were
+disabled in both builds with the fixture, so this run did not exercise zooming.
+
 ## Keep the Originals
 
 These hero files have different purposes, not duplicate contents:
