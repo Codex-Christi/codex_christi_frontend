@@ -30,14 +30,17 @@ export class InvalidHistoryQueryError extends Error {}
 
 const querySchema = z.object({
   filter: z.enum(['all', 'refunds']).default('all'),
+  sort: z.enum(['newest', 'oldest']).default('newest'),
   cursor: z
     .string()
     .max(256)
     .regex(/^[A-Za-z0-9_-]+$/u)
     .optional(),
 });
+type HistorySort = z.infer<typeof querySchema>['sort'];
 const cursorSchema = z.object({
   date: z.iso.datetime(),
+  sort: querySchema.shape.sort,
   id: z
     .string()
     .min(1)
@@ -45,22 +48,23 @@ const cursorSchema = z.object({
     .regex(/^[A-Za-z0-9_-]+$/u),
 });
 
-function parseHistoryQuery(input: { filter?: unknown; cursor?: unknown }) {
+function parseHistoryQuery(input: { filter?: unknown; sort?: unknown; cursor?: unknown }) {
   try {
     const query = querySchema.parse(input);
     const cursor = query.cursor
       ? cursorSchema.parse(JSON.parse(Buffer.from(query.cursor, 'base64url').toString('utf8')))
       : null;
-    return { filter: query.filter, cursor };
+    if (cursor && cursor.sort !== query.sort) throw new Error('Order sort changed.');
+    return { filter: query.filter, sort: query.sort, cursor };
   } catch {
     throw new InvalidHistoryQueryError('This order-history link is invalid.');
   }
 }
 
-function cursorFor(row: HistoryLedgerRow) {
-  return Buffer.from(JSON.stringify({ date: row.createdAt.toISOString(), id: row.id })).toString(
-    'base64url',
-  );
+function cursorFor(row: HistoryLedgerRow, sort: HistorySort) {
+  return Buffer.from(
+    JSON.stringify({ date: row.createdAt.toISOString(), id: row.id, sort }),
+  ).toString('base64url');
 }
 
 // Include reported post-capture records even when damaged evidence requires review.
@@ -162,22 +166,24 @@ export function createAccountOrderReader(deps: Dependencies) {
   }
 
   return {
-    async list(input: { filter?: unknown; cursor?: unknown } = {}) {
+    async list(input: { filter?: unknown; sort?: unknown; cursor?: unknown } = {}) {
       const session = await owner();
-      const { filter, cursor } = parseHistoryQuery(input);
+      const { filter, sort, cursor } = parseHistoryQuery(input);
+      const direction = sort === 'oldest' ? 'asc' : 'desc';
+      const comparison = sort === 'oldest' ? 'gt' : 'lt';
       const conditions: Prisma.PaypalIntentWhereInput[] = [purchaseWhere()];
       if (filter === 'refunds') conditions.push({ status: 'refunded' });
       if (cursor)
         conditions.push({
           OR: [
-            { createdAt: { lt: new Date(cursor.date) } },
-            { createdAt: new Date(cursor.date), id: { lt: cursor.id } },
+            { createdAt: { [comparison]: new Date(cursor.date) } },
+            { createdAt: new Date(cursor.date), id: { [comparison]: cursor.id } },
           ],
         });
       const rows = await deps.list({
         where: { userId: session.user_id, AND: conditions },
         select: historyListOrderSelect,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: [{ createdAt: direction }, { id: direction }],
         take: HISTORY_PAGE_SIZE + 1,
       });
       const page = rows.slice(0, HISTORY_PAGE_SIZE);
@@ -186,8 +192,9 @@ export function createAccountOrderReader(deps: Dependencies) {
       return {
         session,
         filter,
+        sort,
         orders: await listOrders(page),
-        nextCursor: rows.length > HISTORY_PAGE_SIZE ? cursorFor(page[page.length - 1]) : null,
+        nextCursor: rows.length > HISTORY_PAGE_SIZE ? cursorFor(page[page.length - 1], sort) : null,
       };
     },
     async owned(orderToken: string) {

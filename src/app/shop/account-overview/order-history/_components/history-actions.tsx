@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Check, Copy, Link2, Loader2, RefreshCw } from 'lucide-react';
 import { getAuthGeneration } from '@/lib/auth/session-generation';
+import CheckOrderTracking from '@/components/UI/Shop/GlobalShopComponents/CheckOrderTracking';
 import styles from '../orderHistory.module.css';
 
 export function CopyReference({ value }: { value: string }) {
@@ -34,53 +35,10 @@ export function CopyReference({ value }: { value: string }) {
 
 export function RefreshTracking({ orderToken }: { orderToken: string }) {
   const router = useRouter();
-  const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState('');
-  const abort = useRef<AbortController | null>(null);
-  useEffect(() => () => abort.current?.abort(), []);
   return (
-    <div className={styles.trackingAction}>
-      <button
-        type='button'
-        className={styles.command}
-        disabled={pending}
-        aria-busy={pending}
-        onClick={async () => {
-          if (abort.current) return;
-          const controller = new AbortController();
-          abort.current = controller;
-          const generation = getAuthGeneration();
-          setPending(true);
-          setMessage('Checking tracking…');
-          try {
-            const response = await fetch(
-              `/next-api/shop/account/orders/${encodeURIComponent(orderToken)}/tracking`,
-              { method: 'POST', signal: controller.signal },
-            );
-            const result = await response.json();
-            if (controller.signal.aborted || getAuthGeneration() !== generation) return;
-            setMessage(
-              typeof result.message === 'string'
-                ? result.message
-                : 'Tracking is temporarily unavailable.',
-            );
-            if (response.ok) router.refresh();
-          } catch {
-            if (!controller.signal.aborted)
-              setMessage('Tracking could not be checked. Your saved order is unchanged.');
-          } finally {
-            if (!controller.signal.aborted) setPending(false);
-            abort.current = null;
-          }
-        }}
-      >
-        {pending ? <Loader2 size={16} className={styles.spin} /> : <RefreshCw size={16} />} Check
-        tracking
-      </button>
-      <p role='status' className={styles.muted}>
-        {message}
-      </p>
-    </div>
+    <CheckOrderTracking key={orderToken} orderToken={orderToken} onChecked={() => router.refresh()}
+      className={styles.trackingAction} buttonClassName={styles.command}
+      messageClassName={styles.muted} />
   );
 }
 
@@ -154,7 +112,7 @@ export function LinkGuestOrder() {
           />
         </label>
         <label>
-          Checkout email
+          Email used at checkout
           <input
             name='email'
             type='email'

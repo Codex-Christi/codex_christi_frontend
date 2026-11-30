@@ -6,21 +6,27 @@ import {
   HistoryUnavailable,
   OrderIdentity,
   OrderLines,
+  OrderStatusLink,
   ReceiptLink,
 } from '../_components/orders';
 import HistoryOwnerBoundary from '../_components/history-owner-boundary';
 import styles from '../orderHistory.module.css';
 import { orderHistoryMetadata } from '../metadata';
+import { CopyReference } from '../_components/history-actions';
 import DeliveryUpdates from '../_components/delivery-updates';
+import type { OrderHistoryLocation } from '@/lib/shop/checkout/customerOrderPaths';
 
 export const metadata = orderHistoryMetadata;
 
 export default async function AccountOrderDetails({
   params,
+  searchParams,
 }: {
   params: Promise<{ orderToken: string }>;
+  searchParams: Promise<OrderHistoryLocation>;
 }) {
   const { orderToken } = await params;
+  const location = await searchParams;
   let result;
   try {
     result = await accountOrders.detail(orderToken);
@@ -33,9 +39,16 @@ export default async function AccountOrderDetails({
   const { order } = result;
   return (
     <HistoryOwnerBoundary session={result.session}>
-      <HistoryHeader detail />
+      <HistoryHeader detail location={location} />
       <article className={styles.details}>
         <OrderIdentity order={order} />
+        <div className={styles.orderLinks}>
+          <OrderStatusLink
+            orderToken={order.orderToken}
+            location={{ ...location, from: 'details' }}
+          />
+          <ReceiptLink order={order} />
+        </div>
         {order.needsReview && (
           <p role='status' className={styles.warning}>
             This purchase needs review. Keep your order reference when contacting support.
@@ -47,16 +60,15 @@ export default async function AccountOrderDetails({
           unavailable={result.unavailable}
           showHold={!order.refunded && Boolean(order.paidAmount)}
         />
-        <OrderLines order={order} />
+        <section className={styles.detailSection}>
+          <h2>Items</h2>
+          <OrderLines order={order} />
+        </section>
         {order.detailsSource === 'payment_record' && (
           <p className={styles.muted}>
             Some original product details are unavailable for this older order.
           </p>
         )}
-        <details className={styles.fullReference}>
-          <summary>Full order reference</summary>
-          <p className={styles.referenceText}>{order.reference}</p>
-        </details>
         <dl className={styles.amounts}>
           <div>
             <dt>Payment received</dt>
@@ -81,15 +93,13 @@ export default async function AccountOrderDetails({
             </div>
           )}
         </dl>
-        <div className={styles.actions}>
-          <ReceiptLink order={order} />
-          <a
-            className={styles.action}
-            href={`/shop/checkout/confirmation/${encodeURIComponent(order.orderToken)}?view=details`}
-          >
-            Open order confirmation
-          </a>
-        </div>
+        <details className={styles.fullReference}>
+          <summary>Full order reference</summary>
+          <div className={styles.reference}>
+            <span className={styles.referenceText}>{order.reference}</span>
+            <CopyReference value={order.reference} />
+          </div>
+        </details>
       </article>
     </HistoryOwnerBoundary>
   );
