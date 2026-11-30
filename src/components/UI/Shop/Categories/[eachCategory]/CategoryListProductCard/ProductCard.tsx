@@ -1,10 +1,6 @@
 import Image from 'next/image';
-import CustomShopLink from '@/components/UI/Shop/HelperComponents/CustomShopLink';
 import type { CategoryProductDetail } from '@/app/shop/category/[id]/categoryDetailsSSR';
-import GlobalProductPrice, {
-  PriceSkeleton,
-} from '../../../GlobalShopComponents/GlobalProductPrice';
-import { Suspense } from 'react';
+import { CategoryProductLink, CategoryProductPrice } from './CategoryGridPresentation';
 import SizeAndColorSelectorPopover from './SizeAndColorSelectorPopover';
 
 export type CategoryProductCardData = Pick<
@@ -27,9 +23,9 @@ export default function ProductCard({
                  border-[2px] border-white/50 overflow-hidden mx-auto w-full max-w-[310px]
                  lg:max-w-[350px] hover:scale-[1.03] !select-none'
     >
-      <CustomShopLink
-        href={`/shop/product/${_id}`}
-        aria-label={`${title} details`}
+      <CategoryProductLink
+        productId={_id}
+        label={`${title} details`}
         className='absolute inset-0 z-10'
       />
 
@@ -51,9 +47,7 @@ export default function ProductCard({
           <h3 className='font-semibold text-lg mb-1'>{product.title}</h3>
           <div className='flex justify-between items-center'>
             <h4 className='font-bold'>
-              <Suspense fallback={<PriceSkeleton className='h-5 w-24' />}>
-                <GlobalProductPrice usdAmount={Number(Number(product.retail_price).toFixed(2))} />
-              </Suspense>
+              <CategoryProductPrice usdAmount={Number(Number(product.retail_price).toFixed(2))} />
             </h4>
 
             {/* Keep the picker above the card-wide link. */}
