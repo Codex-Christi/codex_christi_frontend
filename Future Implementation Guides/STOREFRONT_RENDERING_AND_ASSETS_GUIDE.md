@@ -113,13 +113,18 @@ products. Search pages are `noindex,follow`; query rendering is dynamic only on
 the search page. Product, shop-home, and category ISR settings are unchanged.
 Search results and listed prices are not proof of stock, delivery, or checkout price.
 
-Every category supplier hop now has a 15-second deadline, including collection-ID
-lookup, metadata, and product listing. A cold lookup followed by a detail read can
-therefore take up to two deadlines. Existing fetch revalidation intervals remain.
+Category supplier calls normally have a 15-second deadline. A cold collection-ID
+lookup followed by a detail read can take up to two deadlines. For a configured
+public category with a saved Merchize ID, refreshing saved metadata or a complete
+saved page during browsing has a 1.5-second deadline. Missing or incomplete reads
+and forced admin refreshes keep the full deadline. Fetch revalidation intervals
+are unchanged.
+
 Responses are checked before mapping products or saving snapshots. Temporary
-network/provider failures and malformed payloads may use saved data; confirmed
-404/410 or an empty collection search remain not-found. Forced admin refreshes
-still fail explicitly rather than silently using saved data.
+network/provider failures and malformed payloads may use saved data without
+renewing its freshness. A confirmed 404/410 received before the deadline, or an
+empty collection search, still means not-found. Forced admin refreshes report
+failures instead of returning saved data.
 
 Saved category pages must have their exact expected positions and row count.
 Page freshness uses the oldest row's observation time; refreshing one page does

@@ -44,8 +44,12 @@ test('category and search reads use bounded provider calls and isolated display 
     await import('@/app/shop/category/[id]/categoryDetailsSSR');
   const { getProductSearchIndex, searchStorefrontProducts } = await import('./searchCatalog');
   const { GET: searchIndexResponse } = await import('@/app/api/shop/search-index/route');
-  const { upsertStorefrontCategoryPageSnapshot, upsertStorefrontCategorySnapshot } =
-    await import('./snapshot');
+  const {
+    getCategoryMetadataSnapshotState,
+    getCategoryProductsSnapshotState,
+    upsertStorefrontCategoryPageSnapshot,
+    upsertStorefrontCategorySnapshot,
+  } = await import('./snapshot');
   const product = {
     _id: 'product-1',
     title: 'Classic White Logo Hoodie',
@@ -124,7 +128,6 @@ test('category and search reads use bounded provider calls and isolated display 
   await t.test(
     'pages are stored independently, expired rows stay expired, and removed page members are pruned',
     async () => {
-      const { getCategoryProductsSnapshotState } = await import('./snapshot');
       const params = { category: 'jackets', page: 2, page_size: 15 };
       const savePage = (products: (typeof product)[], page = 2, total = 16) =>
         upsertStorefrontCategoryPageSnapshot({
@@ -187,11 +190,17 @@ test('category and search reads use bounded provider calls and isolated display 
         } else {
           await assert.rejects(
             () => fetchCategoryProducts(categoryParams),
-            (error) => error instanceof MerchizeProviderError && error.kind === 'not_found',
+            (error) =>
+              error instanceof MerchizeProviderError &&
+              error.kind === 'not_found' &&
+              error.status === status,
           );
           await assert.rejects(
             () => getCategoryMetadataFromMerchize('hoodies'),
-            (error) => error instanceof MerchizeProviderError && error.kind === 'not_found',
+            (error) =>
+              error instanceof MerchizeProviderError &&
+              error.kind === 'not_found' &&
+              error.status === status,
           );
         }
       }
@@ -232,39 +241,70 @@ test('category and search reads use bounded provider calls and isolated display 
   );
 
   await t.test(
-    'every category network hop aborts at its deadline and force refresh still fails',
+    'only usable saved public category reads have a short deadline',
     async (t) => {
+      await upsertStorefrontCategoryPageSnapshot({
+        categorySlug: 'headwears',
+        merchizeCategoryId: 'category-incomplete',
+        page: 2,
+        pageSize: 15,
+        total: 17,
+        totalPages: 2,
+        products: [product],
+      });
+      await upsertStorefrontCategorySnapshot({ categorySlug: 'launch-merch', name: 'Launch Merch' });
+      await upsertStorefrontCategorySnapshot({
+        categorySlug: 'unconfigured',
+        merchizeCategoryId: 'category-unconfigured',
+        name: 'Unconfigured',
+      });
+      await expire();
+      const incompletePage = { ...categoryParams, category: 'headwears', page: 2 };
+      assert.equal(await getCategoryProductsSnapshotState(incompletePage), null);
+
       t.mock.timers.enable({ apis: ['setTimeout'] });
       t.after(() => t.mock.timers.reset());
-      await db.storefrontCategoryProduct.updateMany({ data: { lastSeenAt: new Date(0) } });
-      for (const [read, hasFallback] of [
-        [() => fetchCategoryProducts(categoryParams), true],
-        [() => getCategoryMetadataFromMerchize('hoodies'), true],
-        [() => getCategoryMetadataFromMerchize('missing'), false],
-        [() => searchStorefrontProducts('Hoodie'), true],
-        [() => fetchCategoryProducts({ ...categoryParams, forceSnapshotRefresh: true }), false],
+      const full = STOREFRONT_LISTING_TIMEOUT_MS;
+      for (const [label, read, deadline, hasFallback] of [
+        ['saved page', () => fetchCategoryProducts(categoryParams), 1_500, true],
+        ['saved metadata', () => getCategoryMetadataFromMerchize('hoodies'), 1_500, true],
+        ['incomplete page', () => fetchCategoryProducts(incompletePage), full, false],
+        ['missing category', () => getCategoryMetadataFromMerchize('missing'), full, false],
+        ['no saved ID', () => getCategoryMetadataFromMerchize('launch-merch'), full, true],
+        ['unconfigured category', () => getCategoryMetadataFromMerchize('unconfigured'), full, true],
+        ['search', () => searchStorefrontProducts('Hoodie'), full, true],
+        [
+          'forced page',
+          () => fetchCategoryProducts({ ...categoryParams, forceSnapshotRefresh: true }),
+          full,
+          false,
+        ],
+        ['forced metadata', () => getCategoryMetadataFromMerchize('hoodies', true), full, false],
       ] as const) {
-        let started!: () => void;
-        const requestStarted = new Promise<void>((resolve) => {
+        let started!: (signal: AbortSignal) => void;
+        const requestStarted = new Promise<AbortSignal>((resolve) => {
           started = resolve;
         });
         globalThis.fetch = async (_url, init) =>
           new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-              once: true,
-            });
-            started();
+            const signal = init?.signal;
+            assert.ok(signal instanceof AbortSignal);
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            started(signal);
           });
-        const request = read();
-        await requestStarted;
-        t.mock.timers.tick(STOREFRONT_LISTING_TIMEOUT_MS);
-        if (hasFallback) await assert.doesNotReject(request);
-        else
-          await assert.rejects(
-            request,
-            (error) => error instanceof MerchizeProviderError && /timed out/.test(error.message),
-          );
+        const request = async () => read();
+        const outcome = hasFallback
+          ? assert.doesNotReject(request, label)
+          : assert.rejects(request, new RegExp(`timed out after ${deadline}ms`), label);
+        const signal = await requestStarted;
+        t.mock.timers.tick(deadline - 1);
+        assert.equal(signal.aborted, false, label);
+        t.mock.timers.tick(1);
+        assert.equal(signal.aborted, true, label);
+        await outcome;
       }
+      assert.equal((await getCategoryMetadataSnapshotState('hoodies'))?.lastFetchedAt?.getTime(), 0);
+      assert.equal((await getCategoryProductsSnapshotState(categoryParams))?.lastFetchedAt?.getTime(), 0);
     },
   );
 

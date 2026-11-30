@@ -569,13 +569,14 @@ export async function getCategoryProductsSnapshotState({
   page_size: number;
 }): Promise<{
   products: SnapshotCategoryProductsResponse;
+  merchizeCategoryId: string | null;
   isFresh: boolean;
   lastFetchedAt: Date | null;
 } | null> {
   const categorySlug = normalizeStorefrontCategorySlug(category);
   const snapshot = await merchizeCatalogPrisma.storefrontCategorySnapshot.findUnique({
     where: { categorySlug },
-    select: { id: true, totalProducts: true, lastProductsFetchAt: true },
+    select: { id: true, merchizeCategoryId: true, totalProducts: true, lastProductsFetchAt: true },
   });
 
   if (!snapshot?.lastProductsFetchAt) return null;
@@ -618,6 +619,7 @@ export async function getCategoryProductsSnapshotState({
       totalPages,
       count,
     },
+    merchizeCategoryId: snapshot.merchizeCategoryId,
     isFresh: isFresh(pageFetchedAt),
     lastFetchedAt: pageFetchedAt,
   };
