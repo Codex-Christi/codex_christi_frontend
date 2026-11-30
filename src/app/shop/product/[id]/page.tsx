@@ -153,7 +153,8 @@ async function getDevLiveProductMetadata(productId: string) {
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const startedAt = Date.now();
   const { id } = await params;
-  const unpublishedMetadata = await getUnpublishedProductMetadata(id).catch((err) => {
+  const snapshotOptions = { reuseWithinRender: true };
+  const unpublishedMetadata = await getUnpublishedProductMetadata(id, snapshotOptions).catch((err) => {
     console.warn(
       '[product.generateMetadata] snapshot metadata lookup failed:',
       err instanceof Error ? err.message : String(err),
@@ -187,7 +188,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     return toProductMetadataFromManifest(manifestEntry);
   }
 
-  const productMetaData = await getBasicProductFromSnapshot(id).catch((err) => {
+  const productMetaData = await getBasicProductFromSnapshot(id, snapshotOptions).catch((err) => {
     console.warn(
       '[product.generateMetadata] snapshot metadata lookup failed:',
       err instanceof Error ? err.message : String(err),

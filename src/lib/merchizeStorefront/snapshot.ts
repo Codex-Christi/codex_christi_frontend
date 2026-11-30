@@ -440,14 +440,6 @@ export async function upsertStorefrontCategoryPageSnapshot(input: CategoryPageSn
   }
 }
 
-export async function getBasicProductFromSnapshot(productIDorSlug: string) {
-  const snapshot = await merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
-    where: productSnapshotWhere(productIDorSlug),
-  });
-
-  return snapshot ? toBasicProductData(snapshot) : null;
-}
-
 async function readProductSnapshot(productIDorSlug: string) {
   return merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
     where: productSnapshotWhere(productIDorSlug),
@@ -456,9 +448,40 @@ async function readProductSnapshot(productIDorSlug: string) {
 
 const readProductSnapshotForRender = cache(readProductSnapshot);
 
+type ProductSnapshotReadOptions = { reuseWithinRender?: boolean };
+
+export async function getBasicProductFromSnapshot(
+  productIDorSlug: string,
+  { reuseWithinRender = false }: ProductSnapshotReadOptions = {},
+) {
+  const read = reuseWithinRender ? readProductSnapshotForRender : readProductSnapshot;
+  const snapshot = await read(productIDorSlug);
+  return snapshot ? toBasicProductData(snapshot) : null;
+}
+
+function readProductPublicationSnapshot(productIDorSlug: string) {
+  return merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
+    where: productSnapshotWhere(productIDorSlug),
+    select: { rawProductJson: true },
+  });
+}
+
+export async function getProductSnapshotPublication(
+  productIDorSlug: string,
+  { reuseWithinRender = false }: ProductSnapshotReadOptions = {},
+) {
+  // A failure reading gallery data must not prevent the visibility-only check.
+  const snapshot = reuseWithinRender
+    ? await readProductSnapshotForRender(productIDorSlug).catch(() =>
+        readProductPublicationSnapshot(productIDorSlug),
+      )
+    : await readProductPublicationSnapshot(productIDorSlug);
+  return getStorefrontPublication(snapshot?.rawProductJson);
+}
+
 export async function getBasicProductSnapshotState(
   productIDorSlug: string,
-  { reuseWithinRender = false }: { reuseWithinRender?: boolean } = {},
+  { reuseWithinRender = false }: ProductSnapshotReadOptions = {},
 ) {
   const snapshot = await (reuseWithinRender ? readProductSnapshotForRender : readProductSnapshot)(
     productIDorSlug,

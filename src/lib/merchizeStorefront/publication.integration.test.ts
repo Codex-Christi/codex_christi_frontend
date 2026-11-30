@@ -42,7 +42,7 @@ test('publication visibility and request cancellation preserve ISR display fallb
     { env: process.env, stdio: 'pipe' },
   );
   const { fetchBaseProduct } = await import('@/app/shop/product/[id]/productDetailsSSR');
-  const { upsertStorefrontProductSnapshot } = await import('./snapshot');
+  const { getProductVariantsFromSnapshot, upsertStorefrontProductSnapshot } = await import('./snapshot');
   const { getUnpublishedStorefrontProductIds } = await import('./publicationSnapshot');
   const { searchStorefrontProducts } = await import('./searchCatalog');
   const { getUnpublishedProductMetadata } =
@@ -108,10 +108,28 @@ test('publication visibility and request cancellation preserve ISR display fallb
   await t.test(
     'old manifest content and local homepage fallbacks cannot revive a private product',
     async () => {
-      const metadata = await getUnpublishedProductMetadata(product._id);
-      assert.deepEqual(metadata?.robots, { index: false, follow: false });
-      assert.doesNotMatch(JSON.stringify(metadata), /Private title|Publication fixture|30|gallery/);
-      assert.ok(await getUnpublishedProductMetadata(product.slug));
+      for (const lookup of [product._id, product.slug]) {
+        const metadata = await getUnpublishedProductMetadata(lookup);
+        assert.deepEqual(metadata?.robots, { index: false, follow: false });
+        assert.doesNotMatch(JSON.stringify(metadata), /Private title|Publication fixture|30|gallery/);
+        assert.deepEqual(
+          await getUnpublishedProductMetadata(lookup, { reuseWithinRender: true }),
+          metadata,
+        );
+      }
+      await db.$executeRaw`
+        UPDATE StorefrontProductSnapshot SET variantsJson = ${'invalid JSON'}
+        WHERE merchizeProductId = ${product._id}
+      `;
+      try {
+        await assert.rejects(() => getProductVariantsFromSnapshot(product._id));
+        const metadata = await getUnpublishedProductMetadata(product._id, { reuseWithinRender: true });
+        assert.deepEqual(metadata?.robots, { index: false, follow: false });
+      } finally {
+        await db.$executeRaw`
+          UPDATE StorefrontProductSnapshot SET variantsJson = NULL WHERE merchizeProductId = ${product._id}
+        `;
+      }
       assert.equal(await hasChangedShopSearchPreviews(), true);
       const result = await generateShopSeoManifest();
       assert.equal(await readProductSeoManifestEntry(product._id), null);
@@ -195,6 +213,10 @@ test('publication visibility and request cancellation preserve ISR display fallb
       globalThis.fetch = async () => new Response('', { status: 410 });
       await assert.rejects(() => fetchBaseProduct(product._id), isNotFound);
       assert.equal(isStorefrontProductUnpublished((await saved()).rawProductJson), true);
+      assert.deepEqual(
+        (await getUnpublishedProductMetadata(product.slug, { reuseWithinRender: true }))?.robots,
+        { index: false, follow: false },
+      );
       await db.storefrontProductSnapshot.update({
         where: { merchizeProductId: product._id },
         data: { lastProductFetchAt: new Date(0) },
