@@ -12,6 +12,7 @@ import { getAdminActionErrorMessage, requireAdminAction } from '@/lib/admin/requ
 import { merchizeCatalogPrisma } from '@/lib/prisma/shop/merchize/merchizeCatalogPrisma';
 import { refreshMerchizeCatalog } from '@/lib/merchizeCatalog/sync';
 import { STOREFRONT_SNAPSHOT_CATEGORY_SLUGS } from '@/lib/merchizeStorefront/categories';
+import { scheduleStorefrontBrowseWarmup } from '@/lib/merchizeStorefront/warmBrowsePages';
 import {
   fetchCategoryProducts,
   getCategoryMetadataFromMerchize,
@@ -791,6 +792,7 @@ export async function refreshStorefrontSnapshotsAction() {
       seoManifest,
       revalidatedPaths,
     };
+    scheduleStorefrontBrowseWarmup(revalidatedPaths);
 
     console.info('[merchizeCatalogSnapshots.refreshStorefrontSnapshots] complete', {
       ok: result.ok,

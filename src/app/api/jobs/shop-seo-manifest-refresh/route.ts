@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
+import { scheduleStorefrontBrowseWarmup } from '@/lib/merchizeStorefront/warmBrowsePages';
 import {
   ShopSeoManifestGenerationLockError,
   generateShopSeoManifest,
@@ -20,6 +21,7 @@ export async function POST(req: NextRequest) {
   try {
     const result = await generateShopSeoManifest();
     for (const path of result.affectedRoutes) revalidatePath(path);
+    scheduleStorefrontBrowseWarmup(result.affectedRoutes);
 
     return NextResponse.json(result, { status: result.ok ? 200 : 207 });
   } catch (error) {
