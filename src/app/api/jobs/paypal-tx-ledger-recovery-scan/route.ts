@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { runPayPalRecoveryScanner } from '@/lib/paypal/txLedger/recoveryScanner';
 import { runMerchizeFulfillmentLifecycleScanner } from '@/lib/merchizeFulfillmentOps/fulfillmentLifecycleScanner';
+import { recoverMerchizeDeliveryNotices } from '@/lib/merchizeFulfillmentOps/notifyMerchizeLifecycle';
 import { sendPendingCustomerNotifications } from '@/lib/paypal/txLedger/customerNotificationOutbox';
 import { sendPendingAdminRecoveryNotifications } from '@/lib/paypal/txLedger/adminNotificationOutbox';
 import { recordScheduledRecoveryHealth } from '@/lib/paypal/txLedger/scheduledRecoveryHealth';
@@ -26,19 +27,21 @@ export async function POST(req: NextRequest) {
     ]);
     const paymentRecovery = payment.status === 'fulfilled' ? payment.value : { ok: false };
     const fulfillmentLifecycle = fulfillment.status === 'fulfilled' ? fulfillment.value : { ok: false };
-    let customerNotifications = { ok: true, enabled: false, sent: 0, failed: 0 };
+    let customerNotifications = { ok: true, enabled: false, sent: 0, failed: 0, deliveryNoticesDeferred: 0 };
     let adminNotifications = { ok: true, sent: 0 };
     if (isRecoveryScannerEnabled()) {
+      const delivery = await recoverMerchizeDeliveryNotices().catch(() => null);
       const emails = await sendPendingCustomerNotifications().catch(() => null);
       const admin = await sendPendingAdminRecoveryNotifications(25, true).catch(() => null);
       adminNotifications = { ok: !!admin && admin.every((r) => r.ok || 'skipped' in r), sent: admin?.filter((r) => r.ok).length ?? 0 };
       const sent = emails?.filter((email) => email.ok).length ?? 0;
       const failed = emails?.filter((email) => !email.ok && !('skipped' in email)).length ?? 0;
       customerNotifications = {
-        ok: emails !== null && failed === 0,
+        ok: delivery !== null && emails !== null && failed === 0,
         enabled: true,
         sent,
         failed,
+        deliveryNoticesDeferred: delivery?.deferred ?? 0,
       };
     }
     const result = {

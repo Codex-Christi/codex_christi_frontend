@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { getMerchizeFulfillmentOpsPrisma } from '@/lib/prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOpsPrisma';
+import {
+  getMerchizeFulfillmentOpsPrisma,
+  isMerchizeFulfillmentOpsDatabaseConfigured,
+} from '@/lib/prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOpsPrisma';
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
 import { getCanonicalPaymentProjectionState } from '@/lib/paypal/txLedger/canonicalPaymentProjectionState';
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
@@ -18,12 +21,14 @@ import { shipmentSummary, VERIFIED_MERCHIZE_DELIVERY_STATUS } from './customerTr
 import { readExternalOrderProgress, type ExternalOrderProgressReference } from './externalOrderProgress';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from './merchizeMapper';
 import { readSupplierInvoice } from './supplierInvoice';
+import { CUSTOMER_DELIVERY_NOTICE_ACTION } from './saveExternalOrderLifecycle';
 import { isMerchizeFulfillmentCanceled } from './status';
 
 const NOTICE_LOOKBACK_MS = 24 * 60 * 60_000;
 
 type SavedLifecycle = ExternalOrderProgressReference & {
   pushVerifiedAt: Date;
+  releasedToProductionAt?: Date | null;
   lastProgressSyncAt: Date | null;
   merchizeProgressPayload: unknown;
   merchizeTrackingPayload: unknown;
@@ -47,7 +52,7 @@ export function pickCustomerLifecycleNotice(
 
   // Don't mail old milestones on deployment, send an estimate, or announce a lower stage after delivery.
   const actual = progress.completedAt[event];
-  if (!actual || actual < order.pushVerifiedAt || actual > now ||
+  if (!actual || actual < (order.releasedToProductionAt ?? order.pushVerifiedAt) || actual > now ||
     now.getTime() - actual.getTime() > NOTICE_LOOKBACK_MS) return null;
   if (delivered) {
     const confirmed = order.deliveryStatus === VERIFIED_MERCHIZE_DELIVERY_STATUS &&
@@ -59,10 +64,15 @@ export function pickCustomerLifecycleNotice(
   return event === 'shipment_started' ? 'shipment' : 'production';
 }
 
-export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt: Date) {
+export async function notifyMerchizeLifecycle(
+  orderToken: string,
+  scanStartedAt: Date,
+  deliveryOrderId?: string,
+) {
   const orders = await getMerchizeFulfillmentOpsPrisma().merchizeFulfillmentOrder.findMany({
     where: { orderToken },
     select: {
+      id: true,
       merchizeExternalOrderNumber: true,
       merchizeIdentifier: true,
       merchizeOrderCode: true,
@@ -71,6 +81,7 @@ export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt:
       heldAt: true,
       productionGateStatus: true,
       pushVerifiedAt: true,
+      releasedToProductionAt: true,
       lastProgressSyncAt: true,
       lastTrackingSyncAt: true,
       lastCostCheckAt: true,
@@ -83,17 +94,19 @@ export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt:
     take: 2,
   });
   const order = orders[0];
-  if (orders.length !== 1 || !order?.pushVerifiedAt || order.duplicateDetectedAt ||
+  if (orders.length !== 1 || !order || order.duplicateDetectedAt ||
     isMerchizeFulfillmentCanceled(order.deliveryStatus) ||
-    order.productionGateStatus !== 'push_verified') return;
+    (deliveryOrderId && order.id !== deliveryOrderId)) return 'skipped';
+  if (!order.pushVerifiedAt || order.productionGateStatus !== 'push_verified') return 'retry';
 
-  const invoiceUnpaid = order.lastCostCheckAt && order.lastCostCheckAt >= scanStartedAt &&
+  const invoiceUnpaid = !deliveryOrderId && order.lastCostCheckAt && order.lastCostCheckAt >= scanStartedAt &&
     order.costReviewStatus === 'unpaid' &&
     readSupplierInvoice(order.merchizeFulfillmentCostPayload, order).state === 'unpaid';
-  const notice = order.heldAt || invoiceUnpaid ? null : pickCustomerLifecycleNotice({
+  // For saved delivery work, measure freshness when we first saw delivery, not when the worker caught up.
+  const notice = pickCustomerLifecycleNotice({
     ...order, pushVerifiedAt: order.pushVerifiedAt,
-  }, scanStartedAt);
-  const progressForTracking = order.lastTrackingSyncAt &&
+  }, scanStartedAt, deliveryOrderId ? scanStartedAt : new Date());
+  const progressForTracking = !deliveryOrderId && order.lastTrackingSyncAt &&
     order.lastTrackingSyncAt >= scanStartedAt && order.lastProgressSyncAt &&
     order.lastProgressSyncAt >= scanStartedAt
     ? readExternalOrderProgress(order.merchizeProgressPayload, order)
@@ -101,17 +114,33 @@ export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt:
   const trackingReady = progressForTracking && !progressForTracking.completed.includes('delivered') &&
     shipmentSummary(order.merchizeTrackingPayload, order.merchizeExternalOrderNumber)
       .packages.some((pack) => pack.status !== 'Shipment cancelled' && (pack.trackingNumber || pack.trackingUrl));
-  if (!invoiceUnpaid && (order.heldAt || (!notice && !trackingReady))) return;
+  if (deliveryOrderId && notice !== 'delivery') {
+    return order.deliveryStatus === VERIFIED_MERCHIZE_DELIVERY_STATUS ? 'skipped' : 'retry';
+  }
+  if (!deliveryOrderId && !invoiceUnpaid && notice === 'delivery') return 'skipped';
+  if (!invoiceUnpaid && !notice && !trackingReady) return 'skipped';
+  if (!invoiceUnpaid && order.heldAt) return 'retry';
 
-  const row = await paypalTxLedger.paypalIntent.findUnique({ where: { orderToken } });
-  if (row?.status !== 'completed' || !row.processingCompletedAt ||
+  const row = await paypalTxLedger.paypalIntent.findUnique({
+    where: { orderToken },
+    select: {
+      status: true, processingCompletedAt: true, djangoPaymentSaveCustomId: true,
+      djangoOrderIntentOrderId: true, merchizeFulfillmentResponsePayload: true,
+      authorizePayload: true, capturePayload: true, shippingSnapshot: true,
+      canonicalOrderSnapshot: true, canonicalOrderSnapshotVersion: true, canonicalOrderSnapshotHash: true,
+      paypalOrderId: true, customerName: true, customerEmail: true,
+    },
+  });
+  if (!row || row.status === 'refunded') return 'skipped';
+  if (row.status !== 'completed' || !row.processingCompletedAt) return 'retry';
+  if (
     row.djangoPaymentSaveCustomId !== order.djangoPaymentSaveCustomId ||
     !isAcceptedDjangoFulfillmentProcessResponse(row.merchizeFulfillmentResponsePayload) ||
     extractMerchizeExternalOrderNumberFromDjangoProcessResponse(
       row.merchizeFulfillmentResponsePayload, row.djangoOrderIntentOrderId,
-    ) !== order.merchizeExternalOrderNumber) return;
+    ) !== order.merchizeExternalOrderNumber) return 'skipped';
   const payment = getCanonicalPaymentProjectionState(row);
-  if (!payment.captureCompletion.ok || !payment.paymentSafeForPostProcessing) return;
+  if (!payment.captureCompletion.ok || !payment.paymentSafeForPostProcessing) return 'skipped';
 
   const contact = {
     orderToken,
@@ -141,4 +170,33 @@ export async function notifyMerchizeLifecycle(orderToken: string, scanStartedAt:
     }
   }
   return 'succeeded';
+}
+
+export async function recoverMerchizeDeliveryNotices() {
+  if (!isMerchizeFulfillmentOpsDatabaseConfigured()) return { checked: 0, deferred: 0 };
+  const db = getMerchizeFulfillmentOpsPrisma();
+  const work = await db.merchizeFulfillmentSyncAttempt.findMany({
+    where: {
+      action: CUSTOMER_DELIVERY_NOTICE_ACTION,
+      status: 'pending',
+      OR: [{ finishedAt: null }, { finishedAt: { lte: new Date(Date.now() - 15 * 60_000) } }],
+    },
+    orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
+    take: 10,
+    select: { id: true, orderToken: true, merchizeFulfillmentOrderId: true, startedAt: true },
+  });
+  let deferred = 0;
+  for (const item of work) {
+    const outcome = item.merchizeFulfillmentOrderId
+      ? await notifyMerchizeLifecycle(item.orderToken, item.startedAt, item.merchizeFulfillmentOrderId)
+          .catch(() => 'retry' as const)
+      : 'skipped';
+    if (outcome === 'retry') deferred++;
+    // Keep the first observation time; finishedAt throttles checks for unresolved work.
+    await db.merchizeFulfillmentSyncAttempt.updateMany({
+      where: { id: item.id, status: 'pending' },
+      data: { status: outcome === 'retry' ? 'pending' : outcome, finishedAt: new Date() },
+    });
+  }
+  return { checked: work.length, deferred };
 }
