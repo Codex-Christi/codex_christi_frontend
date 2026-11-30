@@ -10,11 +10,13 @@ import {
   isMerchizeFulfillmentOpsDatabaseConfigured,
 } from '@/lib/prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOpsPrisma';
 import type { CustomerPostPurchaseStage } from './customerPostPurchaseStage';
+import type { CustomerOrderPackage } from './customerOrderStatus';
 
 export type SavedFulfillmentMilestone = {
   stage: CustomerPostPurchaseStage | null;
   checkedAt: Date | null;
   onHold: boolean;
+  packages?: CustomerOrderPackage[];
 };
 
 type SavedFulfillment = {
@@ -64,6 +66,7 @@ const milestoneSelect = {
 export function projectCustomerFulfillmentMilestone(
   row: SavedFulfillment,
   addressChangedAt: Date | null,
+  includeTracking = false,
 ): SavedFulfillmentMilestone | null {
   if (row.duplicateDetectedAt) return null;
   if (isMerchizeFulfillmentCanceled(row.deliveryStatus)) {
@@ -79,12 +82,15 @@ export function projectCustomerFulfillmentMilestone(
   if (row.pushVerifiedAt && row.productionGateStatus === 'push_verified') {
     const progress = readExternalOrderProgress(row.merchizeProgressPayload, row);
     const orderDeliveryConfirmed = row.deliveryStatus === VERIFIED_MERCHIZE_DELIVERY_STATUS;
+    const tracking = (includeTracking || orderDeliveryConfirmed)
+      ? shipmentSummary(row.merchizeTrackingPayload, row.merchizeExternalOrderNumber, {
+          orderDeliveryConfirmed,
+        })
+      : null;
     const delivered =
       orderDeliveryConfirmed &&
       progress?.completed.includes('delivered') &&
-      shipmentSummary(row.merchizeTrackingPayload, row.merchizeExternalOrderNumber, {
-        orderDeliveryConfirmed,
-      }).delivered;
+      tracking?.delivered;
     const stage =
       delivered
         ? 'delivered'
@@ -93,10 +99,13 @@ export function projectCustomerFulfillmentMilestone(
           : progress?.completed.includes('in_production')
             ? 'production_started'
             : 'sent_for_preparation';
-    return withHold(
-      stage,
-      stage === 'sent_for_preparation' ? row.pushVerifiedAt : row.lastProgressSyncAt,
-    );
+    return {
+      ...withHold(stage, stage === 'sent_for_preparation' ? row.pushVerifiedAt : row.lastProgressSyncAt),
+      ...(includeTracking && tracking?.packages.length ? {
+        packages: tracking.packages.map(({ carrier, status, trackingNumber, trackingUrl }) =>
+          ({ carrier, status, trackingNumber, trackingUrl })),
+      } : {}),
+    };
   }
 
   const checkedAt = row.lastReadinessCheckAt;
@@ -135,7 +144,10 @@ export function projectCustomerFulfillmentMilestone(
 }
 
 /** Call only after order access, payment, and the Django handoff are verified. */
-export async function readCustomerFulfillmentMilestones(orders: CustomerFulfillmentLookup[]) {
+export async function readCustomerFulfillmentMilestones(
+  orders: CustomerFulfillmentLookup[],
+  includeTracking = false,
+) {
   const milestones = new Map<string, SavedFulfillmentMilestone>();
   if (!orders.length || !isMerchizeFulfillmentOpsDatabaseConfigured()) return milestones;
 
@@ -163,7 +175,7 @@ export async function readCustomerFulfillmentMilestones(orders: CustomerFulfillm
         continue;
       }
       seen.add(row.orderToken);
-      const milestone = projectCustomerFulfillmentMilestone(row, order.addressChangedAt);
+      const milestone = projectCustomerFulfillmentMilestone(row, order.addressChangedAt, includeTracking);
       if (milestone) milestones.set(row.orderToken, milestone);
     }
     return milestones;
@@ -173,6 +185,6 @@ export async function readCustomerFulfillmentMilestones(orders: CustomerFulfillm
   }
 }
 
-export async function readCustomerFulfillmentMilestone(order: CustomerFulfillmentLookup) {
-  return (await readCustomerFulfillmentMilestones([order])).get(order.orderToken) ?? null;
+export async function readCustomerFulfillmentMilestone(order: CustomerFulfillmentLookup, includeTracking = false) {
+  return (await readCustomerFulfillmentMilestones([order], includeTracking)).get(order.orderToken) ?? null;
 }
