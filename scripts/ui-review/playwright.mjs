@@ -1,10 +1,24 @@
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir } from 'node:fs/promises';
 
 const require = createRequire(import.meta.url);
+
+export async function reviewReportDirectory(...parts) {
+  const relative = path.join(...parts);
+  if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+    throw new Error('The review label must stay inside the results folder.');
+  }
+  const root =
+    process.env.UI_REVIEW_REPORT_ROOT ||
+    (await mkdtemp(path.join(tmpdir(), 'codex-christi-ui-review-')));
+  const folder = path.resolve(root, relative);
+  await mkdir(folder, { recursive: true });
+  console.log('UI review results: ' + folder);
+  return folder;
+}
 
 export async function localPlaywright() {
   if (process.env.UI_REVIEW_PLAYWRIGHT) {
