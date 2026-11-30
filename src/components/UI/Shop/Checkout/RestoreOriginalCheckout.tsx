@@ -6,7 +6,22 @@ import {
   checkoutAuthenticationScope,
   restoreOriginalCheckout,
 } from '@/lib/hooks/shopHooks/checkout/originalCheckout';
-import { flushCheckoutStorage } from '@/stores/shop_stores/checkoutStore/storage';
+import {
+  flushCheckoutStorage,
+  getCheckoutStorageIssues,
+} from '@/stores/shop_stores/checkoutStore/storage';
+
+function restorationErrorMessage(failure: unknown) {
+  if (!(failure instanceof Error) || !failure.message.trim())
+    return 'We couldn’t reopen this checkout. Please try again.';
+  if (
+    /^(?:failed to fetch|fetch failed|load failed|network request failed|networkerror when attempting to fetch resource)\.?$/iu.test(
+      failure.message.trim(),
+    )
+  )
+    return 'We couldn’t reopen this checkout. Check your connection and try again.';
+  return failure.message;
+}
 
 export default function RestoreOriginalCheckout({ orderToken }: { orderToken: string }) {
   const { push } = useShopRouter();
@@ -31,13 +46,23 @@ export default function RestoreOriginalCheckout({ orderToken }: { orderToken: st
     try {
       await restoreOriginalCheckout(orderToken);
       if (!current()) return;
-      await flushCheckoutStorage();
+      try {
+        await flushCheckoutStorage();
+      } catch (failure) {
+        const reported =
+          failure instanceof Error &&
+          getCheckoutStorageIssues().some(
+            (issue) => issue.severity === 'error' && issue.message === failure.message,
+          );
+        if (current() && !reported)
+          setError(
+            'We couldn’t save this checkout on this device. Keep this page open and try again.',
+          );
+        return;
+      }
       if (current()) push(`/shop/checkout?resume=${encodeURIComponent(orderToken)}`);
     } catch (failure) {
-      if (current())
-        setError(
-          failure instanceof Error ? failure.message : 'Please try reopening this checkout.',
-        );
+      if (current()) setError(restorationErrorMessage(failure));
     } finally {
       inFlight.current = false;
       if (current()) setPending(false);
