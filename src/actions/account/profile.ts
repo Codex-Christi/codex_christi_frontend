@@ -12,6 +12,7 @@ import {
 } from '@/lib/auth/account-service';
 import type { UserProfileDataInterface } from '@/lib/types/user-profile/main-user-profile';
 import type { IUserShopProfile } from '@/lib/types/user-shop-interface';
+import { getProfileFieldAvailability, PROFILE_COOLDOWNS } from '@/lib/auth/profile-editability';
 
 export async function readMyProfile(): Promise<AccountResult<UserProfileDataInterface>> {
   try {
@@ -30,6 +31,12 @@ export async function readMyShopProfile(): Promise<AccountResult<IUserShopProfil
 export async function updateMyProfile(
   input: FormData,
 ): Promise<AccountResult<UserProfileDataInterface>> {
+  if (input instanceof FormData && input.has('email'))
+    return {
+      success: false,
+      code: 'invalid_input',
+      error: 'Change your email in Settings → Security and confirm the new address first.',
+    };
   let body: FormData;
   try {
     body = await profileUpdateForm(input);
@@ -41,6 +48,21 @@ export async function updateMyProfile(
     };
   }
   try {
+    const current = await getMainAccountProfile({ writable: true });
+    const availability = getProfileFieldAvailability(current);
+    for (const key of body.keys()) {
+      if (Object.hasOwn(PROFILE_COOLDOWNS, key)) {
+        const field = availability[key as keyof typeof PROFILE_COOLDOWNS];
+        if (!field.editable)
+          return {
+            success: false,
+            code: 'invalid_input',
+            error: field.availableAt
+              ? `This field cannot be changed until ${field.availableAt.slice(0, 10)}.`
+              : field.reason || 'This field cannot be changed right now.',
+          };
+      }
+    }
     return {
       success: true,
       data: await requestAccountData(

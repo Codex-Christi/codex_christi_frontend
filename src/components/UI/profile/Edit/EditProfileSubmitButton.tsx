@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { type RefObject, useCallback, useState } from 'react';
 import { Button } from '../../primitives/button';
 import {
   useValidateUserEditData,
@@ -29,19 +29,27 @@ const patchUser = async (formData: FormData): Promise<UserPatchResponse> => {
 };
 
 // Main Component
-const EditProfileSubmitButton = ({ onClose }: { onClose?: () => void }) => {
+const EditProfileSubmitButton = ({
+  emailInputRef,
+  onClose,
+}: {
+  emailInputRef: RefObject<HTMLInputElement | null>;
+  onClose?: () => void;
+}) => {
   // Hooks
   const { validate } = useValidateUserEditData();
   const [isLoading, setIsLoading] = useState(false);
   const clearEditData = useEditUserMainProfileStore((state) => state.clearEditData);
   const setUserMainProfile = useUserMainProfileStore((state) => state.setUserMainProfile);
-  const pendingEdits = useEditUserMainProfileStore((state) => state.userEditData);
 
   // Submit Patch Data
   const submitPatchData = useCallback(async () => {
-    if (!pendingEdits || Object.keys(pendingEdits).length === 0) {
-      errorToast({ message: 'You have not made any changes.' });
-      return;
+    // Include the visible email even if the browser did not fire a change event.
+    // Reconcile it before validation reads the current store snapshot.
+    if (emailInputRef.current) {
+      useEditUserMainProfileStore
+        .getState()
+        .updateUserEditField('email', emailInputRef.current.value);
     }
 
     const submissionData = validate();
@@ -103,7 +111,7 @@ const EditProfileSubmitButton = ({ onClose }: { onClose?: () => void }) => {
       toast.dismiss(loadingToastID);
       setIsLoading(false);
     }
-  }, [clearEditData, onClose, pendingEdits, setUserMainProfile, validate]);
+  }, [clearEditData, emailInputRef, onClose, setUserMainProfile, validate]);
 
   // Main JSx
   return (

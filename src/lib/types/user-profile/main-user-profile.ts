@@ -22,4 +22,11 @@ export interface UserProfileDataInterface {
 	date_updated?: string | null; // Date updated (ReadOnly, DateTime)
 	gender?: string | null;
 	website?: string | null;
+	next_username_update?: string | null;
+	next_first_name_update?: string | null;
+	next_last_name_update?: string | null;
+	next_email_update?: string | null;
+	next_dob_update?: string | null;
+	next_country_update?: string | null;
+	next_gender_update?: string | null;
 }

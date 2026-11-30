@@ -1,0 +1,40 @@
+datasource db {
+  provider = "postgresql"
+  // URL is selected for this schema only in prisma.config.ts.
+}
+
+generator userSecurity {
+  provider = "prisma-client"
+  output   = "../../src/lib/prisma/userSecurity/generated/userSecurity"
+}
+
+// Next-owned account operations. userId is the immutable Django account UUID.
+model AccountSecurityChallenge {
+  id             String    @id @default(uuid())
+  userId         String
+  bindingHash    String
+  currentEmail   String
+  targetEmail    String
+  codeHash       String?
+  purpose        String
+  state          String
+  attemptCount   Int       @default(0)
+  expiresAt      DateTime
+  proofExpiresAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([userId, state])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+model AccountSecurityAttempt {
+  id        String   @id @default(uuid())
+  userId    String
+  scope     String
+  createdAt DateTime @default(now())
+
+  @@index([userId, scope, createdAt])
+  @@index([createdAt])
+}

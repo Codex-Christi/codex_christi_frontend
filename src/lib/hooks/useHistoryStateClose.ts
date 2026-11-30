@@ -29,13 +29,18 @@ export const useHistoryStateClose = ({
   }, [onRequestClose]);
 
   useEffect(() => {
+    const clearHistoryEntry = () => {
+      if (!hasHistoryEntry.current) return;
+      hasHistoryEntry.current = false;
+      const currentState = getHistoryState();
+      if (!Object.hasOwn(currentState, historyKey)) return;
+      const nextState = { ...currentState };
+      delete nextState[historyKey];
+      window.history.replaceState(nextState, '', window.location.href);
+    };
+
     if (!isOpen) {
-      if (hasHistoryEntry.current) {
-        const nextState = { ...getHistoryState() };
-        delete nextState[historyKey];
-        window.history.replaceState(nextState, '', window.location.href);
-        hasHistoryEntry.current = false;
-      }
+      clearHistoryEntry();
       return;
     }
 
@@ -46,17 +51,26 @@ export const useHistoryStateClose = ({
       const didClose = onRequestCloseRef.current();
 
       if (!didClose) {
-        window.history.pushState({ ...getHistoryState(), [historyKey]: true }, '', window.location.href);
+        window.history.pushState(
+          { ...getHistoryState(), [historyKey]: true },
+          '',
+          window.location.href,
+        );
         hasHistoryEntry.current = true;
       }
     };
 
-    window.history.pushState({ ...getHistoryState(), [historyKey]: true }, '', window.location.href);
+    window.history.pushState(
+      { ...getHistoryState(), [historyKey]: true },
+      '',
+      window.location.href,
+    );
     hasHistoryEntry.current = true;
     window.addEventListener('popstate', handlePopState);
 
     return () => {
       window.removeEventListener('popstate', handlePopState);
+      clearHistoryEntry();
     };
   }, [historyKey, isOpen]);
 };

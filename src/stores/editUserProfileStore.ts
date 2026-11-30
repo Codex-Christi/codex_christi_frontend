@@ -52,7 +52,11 @@ export const useEditUserMainProfileStore = create<UserEditProfileStoreType>((set
       if (areValuesEqual) {
         delete existingData[field];
       } else {
-        existingData[field] = nextValue === '' ? undefined : nextValue;
+        if (field === 'email' && nextValue === '') {
+          existingData.email = '';
+        } else {
+          existingData[field] = nextValue === '' ? undefined : nextValue;
+        }
       }
 
       return {
@@ -79,10 +83,11 @@ export const useEditUserMainProfileStore = create<UserEditProfileStoreType>((set
 
 export const useValidateUserEditData = () => {
   // Hooks
-  const currentEditData = useEditUserMainProfileStore((state) => state.userEditData);
-  const { setFieldErrors, fieldErrors: errors } = useEditUserMainProfileStore((state) => state);
+  const setFieldErrors = useEditUserMainProfileStore((state) => state.setFieldErrors);
+  const errors = useEditUserMainProfileStore((state) => state.fieldErrors);
 
   const validate = useCallback(() => {
+    const currentEditData = useEditUserMainProfileStore.getState().userEditData;
     if (!currentEditData || Object.keys(currentEditData).length === 0) {
       const noChangeError = { undefined: 'You have not made any changes.' };
       setFieldErrors(noChangeError);
@@ -111,7 +116,7 @@ export const useValidateUserEditData = () => {
     //   Return the errors
     setFieldErrors(fieldErrors);
     return { success: false as const, errors: fieldErrors };
-  }, [currentEditData, setFieldErrors]);
+  }, [setFieldErrors]);
 
   return { validate, errors };
 };
