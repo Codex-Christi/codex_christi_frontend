@@ -16,7 +16,11 @@ import {
 } from '@/lib/utils/shop/checkout/normalizeCountryToIso3';
 import { checkoutAddressHash } from './checkoutProof';
 import { currencyExponent } from './orderMoney';
-import type { OriginalCheckout } from './originalCheckout';
+import {
+  ORIGINAL_CHECKOUT_REVIEW_REQUIRED,
+  type OriginalCheckout,
+  type SavedCheckoutAvailability,
+} from './originalCheckout';
 import { requireCheckoutAccess } from './serverAccess';
 import { checkoutEmail, checkoutString, CheckoutRequestError, record } from './serverRequest';
 import { CHECKOUT_REVIEW_VERSION, canonicalReviewItemsHash } from './checkoutReviewLines';
@@ -81,7 +85,7 @@ function reviewRequired(): never {
   throw new CheckoutRequestError(
     'This checkout needs a payment status check before it can continue.',
     409,
-    'ORIGINAL_CHECKOUT_REVIEW_REQUIRED',
+    ORIGINAL_CHECKOUT_REVIEW_REQUIRED,
   );
 }
 
@@ -196,6 +200,21 @@ export function toOriginalCheckout(row: OriginalCheckoutRow): OriginalCheckout {
     };
   } catch {
     return reviewRequired();
+  }
+}
+
+/** Check saved details only. The caller checks ownership; PayPal is checked when continuing. */
+export function getOriginalCheckoutAvailability(
+  row: OriginalCheckoutRow,
+): SavedCheckoutAvailability | undefined {
+  if (!isUnprogressedCheckoutPayment(row)) return undefined;
+  try {
+    toOriginalCheckout(row);
+    return 'available';
+  } catch (error) {
+    if (error instanceof CheckoutRequestError && error.code === ORIGINAL_CHECKOUT_REVIEW_REQUIRED)
+      return 'incomplete';
+    throw error;
   }
 }
 

@@ -8,7 +8,10 @@ import {
   type ActivePayPalCheckoutStage,
   type CheckoutAttempt,
 } from '@/stores/shop_stores/checkoutStore/paypalIntentStore';
-import type { OriginalCheckout } from '@/lib/shop/checkout/originalCheckout';
+import {
+  ORIGINAL_CHECKOUT_REVIEW_REQUIRED,
+  type OriginalCheckout,
+} from '@/lib/shop/checkout/originalCheckout';
 import { boundedCheckoutRequest } from './boundedCheckoutRequest';
 import { claimCurrentCheckout } from './claimCurrentCheckout';
 import { readCheckoutStatus } from './readCheckoutStatus';
@@ -121,12 +124,16 @@ export async function restoreOriginalCheckout(
       `/next-api/shop/checkout/${encodeURIComponent(orderToken)}/resume?restore=1`,
       { cache: 'no-store', signal },
     );
-    if (!response.ok)
-      throw new Error(
-        response.status === 403
-          ? 'Sign in to the account that owns this checkout to continue.'
-          : REVIEW_LOAD_FAILED,
-      );
+    if (response.status === 403)
+      throw new Error('Sign in to the account that owns this checkout to continue.');
+    if (response.status === 409) {
+      const failure = (await response.json().catch(() => null)) as { code?: string } | null;
+      if (failure?.code === ORIGINAL_CHECKOUT_REVIEW_REQUIRED)
+        throw new Error(
+          'This saved checkout can’t be reopened. Check your order status before trying another payment.',
+        );
+    }
+    if (!response.ok) throw new Error(REVIEW_LOAD_FAILED);
     return (await response.json()) as { checkout?: unknown };
   }, options.timeoutMs);
   assertCurrent();

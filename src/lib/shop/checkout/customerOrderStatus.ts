@@ -1,6 +1,7 @@
 import type { CartPurchase } from '@/lib/cart/types';
 import type { CustomerPostPurchaseStage } from './customerPostPurchaseStage';
 import type { CustomerAddressCorrectionState } from './customerAddressCorrection';
+import type { SavedCheckoutAvailability } from './originalCheckout';
 
 const paymentProgressFields = [
   'paypalAuthorizationId',
@@ -44,6 +45,7 @@ export type CustomerOrderStatusRow = {
 export type CustomerOrderStatusFields = {
   addressCorrection?: CustomerAddressCorrectionState | null;
   status: string;
+  savedCheckoutAvailability?: SavedCheckoutAvailability;
   receiptLink?: string | null;
   receiptFile?: string | null;
   paidAmountLabel?: string | null;
@@ -61,6 +63,7 @@ export type CustomerOrderStatus = {
   addressCorrection?: CustomerAddressCorrectionState;
   orderToken: string;
   status: string;
+  savedCheckoutAvailability?: SavedCheckoutAvailability;
   receiptReady: boolean;
   paymentSaved: boolean;
   paymentProgressed: boolean;
@@ -108,6 +111,9 @@ export function toCustomerOrderStatus(
     orderToken: row.orderToken,
     // Older clients inferred an untouched intent from the fields now removed from this response.
     status: fields.status === 'intent_created' && paymentProgressed ? 'pending' : fields.status,
+    ...(fields.savedCheckoutAvailability && !paymentProgressed
+      ? { savedCheckoutAvailability: fields.savedCheckoutAvailability }
+      : {}),
     receiptReady: Boolean(receiptLink && receiptFile),
     paymentSaved: hasText(row.djangoPaymentSaveCustomId),
     paymentProgressed,

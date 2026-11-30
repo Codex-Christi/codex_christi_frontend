@@ -19,6 +19,7 @@ import {
   POST as acknowledge,
 } from '@/app/api/shop/checkout/[orderToken]/resume/route';
 import { POST as createOrResumeIntent } from '@/app/api/paypal/tx-ledger/intent/route';
+import { GET as status } from '@/app/api/paypal/tx-ledger/payments/[orderToken]/status/route';
 import {
   CHECKOUT_BROWSER_COOKIE,
   checkoutAddressHash,
@@ -294,8 +295,8 @@ function inRequest(
   origin = 'http://localhost:3001',
   handler?: (request: Request) => Promise<Response>,
   query = '',
+  path = handler ? 'paypal/tx-ledger/intent' : `shop/checkout/${orderToken}/resume`,
 ) {
-  const path = handler ? 'paypal/tx-ledger/intent' : `shop/checkout/${orderToken}/resume`;
   const req = new NextRequest(`http://localhost:3001/next-api/${path}${query ? `?${query}` : ''}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
@@ -681,4 +682,172 @@ test('an existing intent cannot return or recreate a PayPal order for an unavail
     assert.equal((await response.json()).code, 'CHECKOUT_ITEMS_UNAVAILABLE');
   }
   assert.equal(paypal.lookup.mock.callCount(), 1);
+});
+
+test('ordinary status exposes saved checkout availability only to its unprogressed account owner', async (t) => {
+  const previousClient = global.__paypalTxLedger__;
+  const previousSecret = process.env.SESSION_SECRET;
+  process.env.SESSION_SECRET = 'saved-checkout-status-test-secret-at-least-32-bytes';
+  t.after(() => {
+    global.__paypalTxLedger__ = previousClient;
+    if (previousSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = previousSecret;
+  });
+  const original = { ...originalCheckoutRow(), userId: 'owner-a' };
+  let row: OriginalCheckoutRow = { ...original };
+  const write = t.mock.fn(async () => assert.fail('Status availability cannot change an order'));
+  global.__paypalTxLedger__ = {
+    paypalIntent: {
+      findUnique: async ({ where }: { where: { orderToken: string } }) =>
+        where.orderToken === original.orderToken ? row : null,
+      create: write,
+      update: write,
+      updateMany: write,
+      delete: write,
+    },
+  } as unknown as PrismaClient;
+  const provider = mockPayPalCheckoutLookup(t, row);
+  const network = t.mock.method(globalThis, 'fetch', async () =>
+    assert.fail('Saved checkout availability must not contact a service'),
+  );
+  const owner = await accountCookie('owner-a');
+  const otherOwner = await accountCookie('owner-b');
+  const grant = (mode: 'payment' | 'status', viewerId: string | null = null) =>
+    `${checkoutGrantCookieName(row.orderToken)}=${createCheckoutGrant(row, mode, viewerId)}`;
+  const read = async (cookie = owner, verify = false, orderToken = original.orderToken) => {
+    const before = structuredClone(row);
+    const response = await inRequest(
+      cookie,
+      orderToken,
+      undefined,
+      undefined,
+      (request) => status(request, { params: Promise.resolve({ orderToken }) }),
+      verify ? 'verifyPayPal=1' : '',
+      `paypal/tx-ledger/payments/${orderToken}/status`,
+    );
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.equal(response.headers.get('set-cookie'), null);
+    const payload = await response.json();
+    assert.doesNotMatch(
+      JSON.stringify(payload),
+      /PAYPAL-ORIGINAL|private-supplier|PRIVATE-SKU|customer@example\.com|12 Main Road|django-intent|paypalOrderId|shippingSnapshot|canonicalOrderSnapshot|addressHash|userId/,
+    );
+    assert.deepEqual(row, before, 'Reading availability cannot mutate the saved checkout');
+    return { status: response.status, payload };
+  };
+
+  await t.test(
+    'valid saved snapshot and verified proof are available without a provider lookup',
+    async () => {
+      assert.equal(toOriginalCheckout(row).orderToken, original.orderToken);
+      const result = await read();
+      assert.equal(result.status, 200);
+      assert.equal(result.payload.savedCheckoutAvailability, 'available');
+      assert.equal(result.payload.status, 'intent_created');
+      assert.equal(result.payload.paymentProgressed, false);
+      assert.equal(result.payload.paypalRecoveryState, undefined);
+      assert.equal(provider.lookup.mock.callCount(), 0);
+      assert.equal(network.mock.callCount(), 0);
+    },
+  );
+
+  const incomplete: Array<[string, Partial<OriginalCheckoutRow>]> = [
+    [
+      'legacy checkout without canonical details',
+      {
+        canonicalOrderSnapshot: null,
+        canonicalOrderSnapshotVersion: null,
+        canonicalOrderSnapshotHash: null,
+      },
+    ],
+    ['missing snapshot', { canonicalOrderSnapshot: null }],
+    ['malformed snapshot', { canonicalOrderSnapshot: { altered: true } }],
+    ['corrupted snapshot hash', { canonicalOrderSnapshotHash: 'a'.repeat(64) }],
+    ['missing verified proof', { djangoOrderIntentPayload: null }],
+    ['unverified proof', { djangoOrderIntentPayload: { proof: { verified: false } } }],
+    ['mismatched proof intent', { djangoOrderIntentUuid: 'another-intent' }],
+    ['mismatched proof order', { djangoOrderIntentOrderId: 'another-order' }],
+    ['mismatched customer email', { customerEmail: 'another@example.test' }],
+    ['missing customer name', { customerName: '' }],
+    ['malformed delivery address', { shippingSnapshot: { broken: true } }],
+    ['missing provider reference', { paypalOrderId: null }],
+  ];
+  for (const [label, change] of incomplete) {
+    await t.test(label, async () => {
+      row = { ...original, ...change };
+      rejectsResume(row);
+      const result = await read();
+      assert.equal(result.status, 200, 'Incomplete saved details must not become an access error');
+      assert.equal(result.payload.savedCheckoutAvailability, 'incomplete');
+      assert.equal(result.payload.paymentProgressed, false);
+      assert.equal(result.payload.paidAmountLabel, null);
+      assert.equal(result.payload.cartPurchase, null);
+    });
+  }
+
+  await t.test(
+    'granted status access cannot expose an owned checkout’s saved-data eligibility',
+    async () => {
+      row = { ...original };
+      const result = await read(`${otherOwner}; ${grant('status', 'owner-b')}`);
+      assert.equal(result.status, 200);
+      assert.equal(Object.hasOwn(result.payload, 'savedCheckoutAvailability'), false);
+      const denied = await read(otherOwner);
+      assert.equal(denied.status, 403);
+      assert.equal(Object.hasOwn(denied.payload, 'savedCheckoutAvailability'), false);
+    },
+  );
+
+  await t.test('guest status and payment grants omit account-owner availability', async () => {
+    row = { ...original, userId: null };
+    for (const cookie of [grant('status'), grant('payment'), `${owner}; ${grant('payment')}`]) {
+      const result = await read(cookie);
+      assert.equal(result.status, 200);
+      assert.equal(Object.hasOwn(result.payload, 'savedCheckoutAvailability'), false);
+    }
+  });
+
+  for (const change of [
+    { status: 'authorized' },
+    { status: 'captured' },
+    { status: 'pending' },
+    { status: 'completed' },
+    { status: 'refunded' },
+    { paypalAuthorizationId: 'PRIVATE_AUTHORIZATION' },
+    { authorizePayload: {} },
+    { capturePayload: { status: 'COMPLETED' } },
+    { retryCount: 1 },
+    { lastEventType: 'CHECKOUT.ORDER.APPROVED' },
+  ]) {
+    await t.test(`progressed evidence ${JSON.stringify(change)}`, async () => {
+      row = { ...original, ...change };
+      const result = await read();
+      assert.equal(result.status, 200);
+      assert.equal(result.payload.paymentProgressed, true);
+      assert.equal(Object.hasOwn(result.payload, 'savedCheckoutAvailability'), false);
+    });
+  }
+
+  await t.test('missing orders omit eligibility and ordinary reads stay offline', async () => {
+    row = { ...original };
+    const result = await read(owner, false, 'missing-order');
+    assert.equal(result.status, 404);
+    assert.equal(Object.hasOwn(result.payload, 'savedCheckoutAvailability'), false);
+    assert.equal(provider.lookup.mock.callCount(), 0);
+    assert.equal(network.mock.callCount(), 0);
+  });
+
+  await t.test(
+    'an explicit PayPal verification response omits saved-data availability',
+    async () => {
+      row = { ...original };
+      const result = await read(owner, true);
+      assert.equal(result.status, 200);
+      assert.equal(result.payload.paypalRecoveryState, 'resumable');
+      assert.equal(Object.hasOwn(result.payload, 'savedCheckoutAvailability'), false);
+      assert.equal(provider.lookup.mock.callCount(), 1);
+    },
+  );
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(write.mock.callCount(), 0);
 });

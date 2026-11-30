@@ -205,47 +205,79 @@ test('a verified signed-in owner sees the saved order without an access code for
   `);
 });
 
-test('only a signed-in viewer of an unprogressed unpaid order receives the restore action', async () => {
+test('saved checkout availability controls owner restoration without changing paid or access states', async () => {
   await checkConfirmationPage(`
-    let result = {status:200,data:{orderToken:'earlier-order',status:'intent_created',paymentProgressed:false}};
-    globalThis.__readStatus = async () => result;
-    const resume = () => container.querySelector('[data-resume-order]');
-    const refreshStatus = async () => {
-      await act(async () => {
-        [...container.querySelectorAll('button')].find(button => button.textContent.trim() === 'Check order status').click();
-        await new Promise(setImmediate);
-      });
-    };
-    await render();
-    assert.equal(resume().getAttribute('data-resume-order'),'earlier-order');
-    assert.equal(resume().textContent,'Continue this checkout');
-    assert.equal(container.querySelector('input'),null);
-    assertReadOnly();
+  const unpaid = {orderToken:'earlier-order',status:'intent_created',paymentProgressed:false};
+  let result = {status:200,data:{...unpaid,savedCheckoutAvailability:'available'}};
+  globalThis.__readStatus = async () => result;
+  const resume = () => container.querySelector('[data-resume-order]');
+  const unavailableCopy = 'This saved checkout is missing details needed to continue. Keep your order reference if you contact support.';
+  const unavailableNote = () => [...container.querySelectorAll('p')].find(node => node.textContent.replace(/\\s+/gu,' ').trim() === unavailableCopy);
+  const refreshStatus = async () => {
+    await act(async () => {
+      [...container.querySelectorAll('button')].find(button => button.textContent.trim() === 'Check order status').click();
+      await new Promise(setImmediate);
+    });
+  };
+  await render();
+  assert.equal(resume().getAttribute('data-resume-order'),'earlier-order');
+  assert.equal(resume().textContent,'Continue this checkout');
+  assert.equal(unavailableNote(),undefined);
+  assert.equal(container.querySelector('input'),null);
+  assertReadOnly();
 
-    for (const data of [
-      {...result.data,paymentProgressed:true},
-      {...result.data,paymentProgressed:undefined},
-      {...result.data,status:'authorized'},
-      globalThis.__paidStatus,
-    ]) {
-      result = {status:200,data};
-      await refreshStatus();
-      assert.equal(resume(),null);
-      assertReadOnly();
-    }
-    globalThis.__auth = {isAuthenticated:false,accountOwnerId:null};
-    result = {status:200,data:{orderToken:'earlier-order',status:'intent_created',paymentProgressed:false}};
-    await render();
-    assert.equal(resume(),null,'Guest status access must not expose account restoration');
-    assertReadOnly();
+  result = {status:200,data:{...unpaid,savedCheckoutAvailability:'incomplete'}};
+  await refreshStatus();
+  assert.equal(resume(),null,'An incomplete saved checkout must not offer restoration');
+  assert.ok(unavailableNote());
+  const statusButton = [...container.querySelectorAll('button')].find(button => button.textContent.trim() === 'Check order status');
+  assert.ok(statusButton.parentElement.parentElement.contains(unavailableNote()),'The explanation belongs in the order action area');
+  assert.equal(container.querySelector('input'),null);
+  assertReadOnly();
 
-    globalThis.__auth = {isAuthenticated:true,accountOwnerId:'owner-b'};
-    result = {status:403,data:null};
-    await render();
+  result = {status:200,data:unpaid};
+  await refreshStatus();
+  assert.equal(resume(),null,'An absent availability value must not imply a recoverable checkout');
+  assert.equal(unavailableNote(),undefined,'An absent value must not imply missing saved details');
+  assertReadOnly();
+
+  for (const data of [
+    {...unpaid,paymentProgressed:true,savedCheckoutAvailability:'available'},
+    {...unpaid,paymentProgressed:undefined,savedCheckoutAvailability:'available'},
+    {...unpaid,status:'authorized',savedCheckoutAvailability:'available'},
+    {...unpaid,paymentProgressed:true,savedCheckoutAvailability:'incomplete'},
+    {...unpaid,status:'authorized',savedCheckoutAvailability:'incomplete'},
+    {...globalThis.__paidStatus,savedCheckoutAvailability:'available'},
+    {...globalThis.__paidStatus,savedCheckoutAvailability:'incomplete'},
+    {...unpaid,status:'refunded',savedCheckoutAvailability:'available'},
+    {...unpaid,status:'refunded',savedCheckoutAvailability:'incomplete'},
+  ]) {
+    result = {status:200,data};
+    await refreshStatus();
     assert.equal(resume(),null);
-    assert.match(container.textContent,/Verify access to this order/u);
+    assert.equal(unavailableNote(),undefined);
     assertReadOnly();
-  `);
+  }
+
+  globalThis.__auth = {isAuthenticated:false,accountOwnerId:null};
+  result = {status:200,data:{...unpaid,savedCheckoutAvailability:'available'}};
+  await render();
+  assert.equal(resume(),null,'Guest status access must not expose account restoration');
+  assert.equal(unavailableNote(),undefined);
+  result = {status:200,data:{...unpaid,savedCheckoutAvailability:'incomplete'}};
+  await refreshStatus();
+  assert.equal(resume(),null);
+  assert.equal(unavailableNote(),undefined,'Guest status access must not expose the owner-only availability explanation');
+  assertReadOnly();
+
+  globalThis.__auth = {isAuthenticated:true,accountOwnerId:'owner-b'};
+  result = {status:403,data:null};
+  await render();
+  assert.equal(resume(),null);
+  assert.equal(unavailableNote(),undefined);
+  assert.match(container.textContent,/Verify access to this order/u);
+  assertReadOnly();
+`);
 });
 
 test('temporary status failures offer retry instead of a missing-link message or code form', async () => {

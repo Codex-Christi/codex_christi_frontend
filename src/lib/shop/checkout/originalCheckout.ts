@@ -1,5 +1,9 @@
 import type { ShopCheckoutStoreInterface } from '@/stores/shop_stores/checkoutStore';
 
+export const ORIGINAL_CHECKOUT_REVIEW_REQUIRED = 'ORIGINAL_CHECKOUT_REVIEW_REQUIRED';
+
+export type SavedCheckoutAvailability = 'available' | 'incomplete';
+
 /** Display-only projection of one existing, payment-authorized checkout. */
 export type OriginalCheckout = {
   orderToken: string;

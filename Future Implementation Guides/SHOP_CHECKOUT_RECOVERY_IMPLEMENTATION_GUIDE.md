@@ -247,6 +247,11 @@ src/lib/shop/checkout/serverEmailProofCookies.ts
 - Resume requires an untouched `intent_created` row, valid canonical purchase data, and matching
   stored verification/address evidence. Authorization, capture, errors, processing, or fulfillment
   evidence require status recovery instead. Legacy/damaged rows have no payment-resume fallback.
+- The confirmation page offers **Continue this checkout** when the signed-in owner's saved details
+  pass the same validation as the resume endpoint. Incomplete records show an explanation and keep
+  the order reference available for support. The status read uses the row it already loaded.
+  Continuing checks PayPal again. If the saved record changed, the resume error asks the customer
+  to check the order status, while temporary failures still allow a retry.
 - The original-purchase view is independent of the merged cart's quote and conflicts. It displays
   saved items, delivery, and total, and requires a fresh acknowledgement. PayPal uses that purchase's
   currency/country and original delivery address for same-as-delivery billing.
@@ -262,6 +267,12 @@ duplicate approvals, account changes, protected resume access, and guest-cart ad
 original-order consumption. Sandbox browser checks use an inert temporary UI fixture, removed
 after verification; they do not substitute for a new live sign-in/payment test. Fulfillment,
 post-payment runners, and webhook processing stay disabled during this verification.
+
+On November 30, 2026, `yarn test:checkout` passed 766 offline tests. The original checkout
+sections cover complete and incomplete saved records, owner and viewer access, and permanent
+versus temporary resume errors. The confirmation page section checks that only an eligible
+signed-in owner sees the Continue button. Offline browser checks at 375 px and 1280 px confirmed
+the action and explanation for complete, incomplete, and unavailable checkout states.
 
 ### Known Django Backend Contract Gap
 

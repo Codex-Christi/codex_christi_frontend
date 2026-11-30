@@ -63,6 +63,13 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
   const state = data ? mapLedgerToProcessingState(data) : null;
   const paid = Boolean(data?.cartPurchase || data?.paidAmountLabel);
   const refunded = data?.status === 'refunded';
+  const savedCheckoutAvailability =
+    authenticatedOwner &&
+    data?.status === 'intent_created' &&
+    data.paymentProgressed === false &&
+    !paid
+      ? data.savedCheckoutAvailability
+      : undefined;
   const refresh = () => refreshStatus.current?.();
 
   const consumeConfirmedPurchase = useCallback(
@@ -223,14 +230,16 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
       copied={copied}
       storageNotice={<CheckoutStorageNotice />}
       resumeCheckout={
-        authenticatedOwner &&
-        data?.status === 'intent_created' &&
-        data.paymentProgressed === false &&
-        !paid ? (
+        savedCheckoutAvailability === 'available' ? (
           <RestoreOriginalCheckout
             key={`${orderToken}:${authenticatedOwner}`}
             orderToken={orderToken}
           />
+        ) : savedCheckoutAvailability === 'incomplete' ? (
+          <p className='text-sm leading-6 text-white/75'>
+            This saved checkout is missing details needed to continue. Keep your order reference if
+            you contact support.
+          </p>
         ) : null
       }
       recovery={

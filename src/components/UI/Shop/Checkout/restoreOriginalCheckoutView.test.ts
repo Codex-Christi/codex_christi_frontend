@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { build } from 'esbuild';
 
-async function checkRestoreView(contents: string, withStorageNotice = false) {
+async function checkRestoreView(contents: string, withStorageNotice: boolean | 'mock' = false) {
   const bundled = await build({
     stdin: {
       resolveDir: process.cwd(),
@@ -19,7 +19,7 @@ async function checkRestoreView(contents: string, withStorageNotice = false) {
 
         async function verify() {
           globalThis.fetch = async () => assert.fail('Recovery view tests cannot contact a service');
-          const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>',{url:'https://shop.example.test'});
+          const dom = new JSDOM('<!doctype html><html><body><button id="other-action">Another action</button><div id="app"></div></body></html>',{url:'https://shop.example.test'});
           globalThis.window = dom.window;
           globalThis.document = dom.window.document;
           globalThis.HTMLElement = dom.window.HTMLElement;
@@ -31,19 +31,51 @@ async function checkRestoreView(contents: string, withStorageNotice = false) {
           };
           const restoreGate = deferred();
           const flushGate = deferred();
-          const calls = {restore:[],flush:0,navigate:[]};
+          const retryGate = deferred();
+          const calls = {restore:[],flush:0,retry:0,navigate:[]};
           globalThis.__restoreView = {
             scope:'owner-a:1',
+            issues:[],
+            storageListeners:new Set(),
             restore: orderToken => {calls.restore.push(orderToken);return restoreGate.promise;},
             flush: () => {calls.flush++;return flushGate.promise;},
+            retry: () => {calls.retry++;return retryGate.promise;},
             push: path => calls.navigate.push(path),
           };
+          const setStorageIssues = issues => {
+            globalThis.__restoreView.issues=issues;
+            for (const listener of globalThis.__restoreView.storageListeners) listener();
+          };
+          const showStorageError = async () => {
+            await act(async () => setStorageIssues([{purpose:'fixture-storage',severity:'error',message:'Checkout changes could not be saved on this device. Keep this page open and try again before paying.'}]));
+          };
           const container = document.getElementById('app');
+          const otherAction = document.getElementById('other-action');
           const root = createRoot(container);
           const render = async () => {
-            await act(async () => root.render(<>{${withStorageNotice} && <CheckoutStorageNotice/>}<RestoreOriginalCheckout orderToken='fixture/order'/></>));
+            await act(async () => root.render(<>{${Boolean(withStorageNotice)} && <CheckoutStorageNotice/>}<RestoreOriginalCheckout orderToken='fixture/order'/></>));
           };
           const button = () => [...container.querySelectorAll('button')].find(node => ['Continue this checkout','Opening saved checkout…'].includes(node.textContent.trim()));
+          const retryButton = () => [...container.querySelectorAll('button')].find(node => ['Retry saving','Retrying…'].includes(node.textContent.trim()));
+          const assertBusyFocusable = node => {
+            assert.equal(node.disabled,false,'Busy actions stay natively enabled');
+            assert.equal(node.hasAttribute('disabled'),false);
+            assert.equal(node.tabIndex,0);
+            assert.equal(node.getAttribute('aria-disabled'),'true');
+            assert.equal(node.getAttribute('aria-busy'),'true');
+          };
+          // JSDOM does not generate default keyboard activation, so include its native click result.
+          const activate = (node,key) => {
+            if (!key) {node.click();return;}
+            node.dispatchEvent(new window.KeyboardEvent('keydown',{key,bubbles:true}));
+            if (key === ' ') node.dispatchEvent(new window.KeyboardEvent('keyup',{key,bubbles:true}));
+            node.dispatchEvent(new window.MouseEvent('click',{bubbles:true,detail:0}));
+          };
+          const moveFocusElsewhere = node => {
+            node.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Tab',bubbles:true}));
+            otherAction.focus();
+            assert.equal(document.activeElement,otherAction);
+          };
           await render();
           assert.equal(button().type,'button');
           assert.equal(button().disabled,false);
@@ -80,13 +112,17 @@ async function checkRestoreView(contents: string, withStorageNotice = false) {
             `,
             '@/stores/shop_stores/checkoutStore/storage': `
                 export const EMPTY_CHECKOUT_STORAGE_ISSUES = [];
-                export const getCheckoutStorageIssues = () => EMPTY_CHECKOUT_STORAGE_ISSUES;
-                export const subscribeCheckoutStorageIssues = () => () => {};
-                export const retryCheckoutStorage = async () => {};
+                export const getCheckoutStorageIssues = () => globalThis.__restoreView.issues;
+                export const subscribeCheckoutStorageIssues = listener => {
+                  globalThis.__restoreView.storageListeners.add(listener);
+                  return () => globalThis.__restoreView.storageListeners.delete(listener);
+                };
+                export const retryCheckoutStorage = () => globalThis.__restoreView.retry();
                 export const flushCheckoutStorage = () => globalThis.__restoreView.flush();
               `,
           };
-          if (withStorageNotice) delete mocks['@/stores/shop_stores/checkoutStore/storage'];
+          if (withStorageNotice === true)
+            delete mocks['@/stores/shop_stores/checkoutStore/storage'];
           builder.onResolve({ filter: /.*/ }, (args) =>
             Object.hasOwn(mocks, args.path)
               ? { path: args.path, namespace: 'restore-view-mock' }
@@ -111,26 +147,38 @@ async function checkRestoreView(contents: string, withStorageNotice = false) {
   assert.match(run.stdout, /restore checkout view checks passed/);
 }
 
-test('restoring a saved purchase waits for storage and ignores repeated mouse activation', async () => {
+test('busy restoration stays focusable and ignores repeated pointer and keyboard activation through storage flush', async () => {
   await checkRestoreView(`
-    button().focus();
-    assert.equal(document.activeElement,button());
+    const originalButton=button();
+    originalButton.focus();
+    assert.equal(document.activeElement,originalButton);
     await act(async () => {
-      button().click();
-      button().click();
+      activate(originalButton);
+      activate(originalButton,'Enter');
+      activate(originalButton,' ');
       await new Promise(setImmediate);
     });
     assert.deepEqual(calls.restore,['fixture/order']);
-    assert.equal(button().disabled,true);
-    assert.equal(button().getAttribute('aria-busy'),'true');
+    assertBusyFocusable(button());
+    assert.equal(button(),originalButton);
+    assert.equal(document.activeElement,originalButton);
     assert.equal(button().textContent.trim(),'Opening saved checkout…');
     assert.equal(container.querySelector('[role="alert"]'),null);
     assert.deepEqual(calls.navigate,[]);
     await act(async () => {restoreGate.resolve();await new Promise(setImmediate);});
     assert.equal(calls.flush,1);
+    assertBusyFocusable(button());
+    await act(async () => {
+      activate(button());activate(button(),'Enter');activate(button(),' ');
+      await new Promise(setImmediate);
+    });
+    assert.deepEqual(calls.restore,['fixture/order'],'The guard remains active while browser storage finishes');
+    assert.equal(calls.flush,1);
     assert.deepEqual(calls.navigate,[],'Navigation must wait for saved browser state');
+    moveFocusElsewhere(button());
     await act(async () => {flushGate.resolve();await new Promise(setImmediate);});
     assert.deepEqual(calls.navigate,['/shop/checkout?resume=fixture%2Forder']);
+    assert.equal(document.activeElement,otherAction,'Successful restoration does not reclaim focus after deliberate navigation');
   `);
 });
 
@@ -141,8 +189,14 @@ test('a failed restoration announces the error and allows a focused button retry
       button().dispatchEvent(new window.MouseEvent('click',{bubbles:true,detail:0}));
       await new Promise(setImmediate);
     });
+    const pendingButton=button();
+    assertBusyFocusable(pendingButton);
+    assert.equal(document.activeElement,pendingButton);
     await act(async () => {restoreGate.reject(new Error('Sign in to the account that owns this checkout to continue.'));await new Promise(setImmediate);});
     assert.equal(button().disabled,false);
+    assert.equal(button(),pendingButton);
+    assert.equal(document.activeElement,pendingButton,'Failure retains the same focused action');
+    assert.equal(button().getAttribute('aria-disabled'),'false');
     assert.equal(button().getAttribute('aria-busy'),'false');
     assert.equal(button().textContent.trim(),'Continue this checkout');
     assert.match(container.querySelector('[role="alert"]').textContent,/Sign in to the account that owns this checkout/u);
@@ -164,10 +218,12 @@ test('a failed restoration announces the error and allows a focused button retry
 test('changing accounts during restoration prevents a late checkout navigation or old-account error', async () => {
   await checkRestoreView(`
     await act(async () => {button().click();await new Promise(setImmediate);});
+    moveFocusElsewhere(button());
     globalThis.__restoreView.scope='owner-b:2';
     await act(async () => {restoreGate.resolve();flushGate.resolve();await new Promise(setImmediate);});
     assert.deepEqual(calls.navigate,[]);
     assert.equal(container.querySelector('[role="alert"]'),null);
+    assert.equal(document.activeElement,otherAction);
   `);
 });
 
@@ -176,9 +232,11 @@ test('changing accounts while browser storage finishes prevents stale navigation
     await act(async () => {button().click();await new Promise(setImmediate);});
     await act(async () => {restoreGate.resolve();await new Promise(setImmediate);});
     assert.equal(calls.flush,1);
+    moveFocusElsewhere(button());
     globalThis.__restoreView.scope='owner-b:2';
     await act(async () => {flushGate.resolve();await new Promise(setImmediate);});
     assert.deepEqual(calls.navigate,[]);
+    assert.equal(document.activeElement,otherAction);
   `);
 });
 
@@ -186,9 +244,26 @@ test('a browser storage failure leaves a retryable action instead of navigating'
   await checkRestoreView(`
     await act(async () => {button().click();await new Promise(setImmediate);});
     await act(async () => {restoreGate.resolve();await new Promise(setImmediate);});
+    moveFocusElsewhere(button());
     await act(async () => {flushGate.reject(new Error('Saved checkout could not be stored.'));await new Promise(setImmediate);});
     assert.equal(button().disabled,false);
     assert.equal(container.querySelector('[role="alert"]').textContent,'We couldn’t save this checkout on this device. Keep this page open and try again.');
+    assert.deepEqual(calls.navigate,[]);
+    assert.equal(document.activeElement,otherAction,'A storage failure does not move focus back to Continue');
+  `);
+});
+
+test('a failed restoration does not reclaim focus after the customer moves to another control', async () => {
+  await checkRestoreView(`
+    button().focus();
+    await act(async () => {activate(button(),'Enter');await new Promise(setImmediate);});
+    assertBusyFocusable(button());
+    moveFocusElsewhere(button());
+    await act(async () => {restoreGate.reject(new TypeError('Failed to fetch'));await new Promise(setImmediate);});
+    assert.equal(document.activeElement,otherAction);
+    assert.equal(button().getAttribute('aria-disabled'),'false');
+    assert.equal(button().getAttribute('aria-busy'),'false');
+    assert.equal(container.querySelector('[role="alert"]').textContent,'We couldn’t reopen this checkout. Check your connection and try again.');
     assert.deepEqual(calls.navigate,[]);
   `);
 });
@@ -281,13 +356,97 @@ test('a reported storage failure has one warning that clears after Retry saving 
   );
 });
 
+test('busy Retry saving stays focusable, guards rapid activation, and retains focus on failure', async () => {
+  await checkRestoreView(
+    `
+    await showStorageError();
+    const originalButton=retryButton();
+    originalButton.focus();
+    await act(async () => {
+      activate(originalButton);activate(originalButton,'Enter');activate(originalButton,' ');
+      await new Promise(setImmediate);
+    });
+    assert.equal(calls.retry,1,'The immediate guard stops activation before React updates pending state');
+    assertBusyFocusable(retryButton());
+    assert.equal(retryButton(),originalButton);
+    assert.equal(document.activeElement,originalButton);
+    await act(async () => {
+      activate(retryButton());activate(retryButton(),'Enter');activate(retryButton(),' ');
+      await new Promise(setImmediate);
+    });
+    assert.equal(calls.retry,1,'Repeated activation while saving cannot start another retry');
+    await act(async () => {retryGate.reject(new Error('Synthetic storage retry failure'));await new Promise(setImmediate);});
+    assert.equal(retryButton(),originalButton);
+    assert.equal(document.activeElement,originalButton,'Failure preserves the same focused Retry saving button');
+    assert.equal(retryButton().disabled,false);
+    assert.equal(retryButton().getAttribute('aria-disabled'),'false');
+    assert.equal(retryButton().getAttribute('aria-busy'),'false');
+    assert.equal(container.querySelectorAll('[role="alert"]').length,1);
+    assert.match(container.querySelector('[role="alert"]').textContent,/Saving is still unavailable/u);
+    const secondRetry=deferred();
+    globalThis.__restoreView.retry=() => {calls.retry++;return secondRetry.promise;};
+    await act(async () => {activate(retryButton(),' ');await new Promise(setImmediate);});
+    assert.equal(calls.retry,2,'Failure releases the guard for a later explicit retry');
+    assertBusyFocusable(retryButton());
+    moveFocusElsewhere(retryButton());
+    await act(async () => {secondRetry.reject(new Error('Synthetic repeated storage failure'));await new Promise(setImmediate);});
+    assert.equal(document.activeElement,otherAction,'A later failed save does not override deliberate navigation');
+    assert.equal(retryButton().getAttribute('aria-busy'),'false');
+    assert.deepEqual(calls.restore,[]);
+    assert.deepEqual(calls.navigate,[]);
+  `,
+    'mock',
+  );
+});
+
+test('successful Retry saving removes its notice without stealing focus from another control', async () => {
+  await checkRestoreView(
+    `
+    await showStorageError();
+    retryButton().focus();
+    await act(async () => {activate(retryButton(),'Enter');await new Promise(setImmediate);});
+    assertBusyFocusable(retryButton());
+    moveFocusElsewhere(retryButton());
+    await act(async () => {setStorageIssues([]);retryGate.resolve();await new Promise(setImmediate);});
+    assert.equal(retryButton(),undefined);
+    assert.equal(container.querySelector('[role="alert"]'),null);
+    assert.equal(document.activeElement,otherAction,'Removing the saved warning must not move focus to Continue');
+    assert.equal(calls.retry,1);
+    assert.deepEqual(calls.restore,[]);
+    assert.deepEqual(calls.navigate,[]);
+  `,
+    'mock',
+  );
+});
+
+test('leaving during Retry saving prevents a late failure from moving focus', async () => {
+  await checkRestoreView(
+    `
+    await showStorageError();
+    retryButton().focus();
+    await act(async () => {activate(retryButton(),' ');await new Promise(setImmediate);});
+    assertBusyFocusable(retryButton());
+    moveFocusElsewhere(retryButton());
+    await act(async () => root.unmount());
+    await act(async () => {retryGate.reject(new Error('Synthetic late storage failure'));await new Promise(setImmediate);});
+    assert.equal(document.activeElement,otherAction);
+    assert.equal(container.childElementCount,0);
+    assert.equal(calls.retry,1);
+    assert.deepEqual(calls.navigate,[]);
+  `,
+    'mock',
+  );
+});
+
 test('leaving the page during restoration prevents late storage work and navigation', async () => {
   await checkRestoreView(`
     await act(async () => {button().click();await new Promise(setImmediate);});
+    moveFocusElsewhere(button());
     await act(async () => root.unmount());
     await act(async () => {restoreGate.resolve();await new Promise(setImmediate);});
     assert.equal(calls.flush,0);
     assert.deepEqual(calls.navigate,[]);
+    assert.equal(document.activeElement,otherAction);
   `);
 });
 
@@ -296,8 +455,10 @@ test('leaving while browser storage finishes cannot reopen the checkout page', a
     await act(async () => {button().click();await new Promise(setImmediate);});
     await act(async () => {restoreGate.resolve();await new Promise(setImmediate);});
     assert.equal(calls.flush,1);
+    moveFocusElsewhere(button());
     await act(async () => root.unmount());
     await act(async () => {flushGate.resolve();await new Promise(setImmediate);});
     assert.deepEqual(calls.navigate,[]);
+    assert.equal(document.activeElement,otherAction);
   `);
 });

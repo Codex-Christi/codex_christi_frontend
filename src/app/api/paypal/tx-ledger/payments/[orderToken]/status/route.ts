@@ -9,6 +9,7 @@ import { getCanonicalPaymentProjectionState } from '@/lib/paypal/txLedger/canoni
 import { getCapturedCartPurchase } from '@/lib/cart/purchase';
 import { receiptObjectKey, receiptDownloadPath } from '@/lib/shop/orderHistory/receiptReference';
 import { toCustomerOrderStatus } from '@/lib/shop/checkout/customerOrderStatus';
+import { getOriginalCheckoutAvailability } from '@/lib/shop/checkout/originalCheckoutServer';
 import { getBuyerAddressCorrectionSetup } from '@/lib/shop/checkout/customerAddressCorrectionServer';
 import { readCustomerFulfillmentMilestone } from '@/lib/shop/checkout/readCustomerFulfillmentMilestone';
 import { customerPostPurchaseDescriptions } from '@/lib/shop/checkout/customerPostPurchaseStage';
@@ -120,6 +121,8 @@ export async function GET(request: Request, { params }: PageProps) {
   const customerStatus = toCustomerOrderStatus(row, {
     addressCorrection,
     status: effectiveStatus,
+    savedCheckoutAvailability:
+      accountOwnsOrder && !verifyPayPal ? getOriginalCheckoutAvailability(row) : undefined,
     receiptLink,
     receiptFile: receiptLink ? 'Codex-Christi-receipt' : null,
     paidAmountLabel: getPaidAmountLabel(row.capturePayload),

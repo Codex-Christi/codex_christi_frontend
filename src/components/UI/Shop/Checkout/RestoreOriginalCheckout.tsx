@@ -76,9 +76,9 @@ export default function RestoreOriginalCheckout({ orderToken }: { orderToken: st
       <button
         type='button'
         onClick={() => void restore()}
-        disabled={pending}
+        aria-disabled={pending}
         aria-busy={pending}
-        className='inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-white/50 px-3 py-2 text-sm font-semibold hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white disabled:opacity-60'
+        className='inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-white/50 px-3 py-2 text-sm font-semibold hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white aria-disabled:cursor-wait aria-disabled:opacity-60'
       >
         {pending ? 'Opening saved checkout…' : 'Continue this checkout'}
       </button>

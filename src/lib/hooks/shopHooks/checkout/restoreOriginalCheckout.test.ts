@@ -500,3 +500,42 @@ test('a timed-out response cannot install state later or replace a successful re
     });
   }
 });
+
+test('owner restoration distinguishes an unavailable saved checkout from a temporary review failure', async (t) => {
+  for (const failure of [
+    {
+      status: 409,
+      code: 'ORIGINAL_CHECKOUT_REVIEW_REQUIRED',
+      message:
+        'This saved checkout can’t be reopened. Check your order status before trying another payment.',
+    },
+    {
+      status: 503,
+      code: undefined,
+      message: 'We couldn’t load your purchase review. Please try again.',
+    },
+  ]) {
+    await t.test(`resume ${failure.status}`, async () => {
+      const checkout = setup(`review-failure-${failure.status}`);
+      const beforePayment = savedPaymentState();
+      const untouched = otherCheckoutState();
+      const calls: string[] = [];
+      await assert.rejects(
+        restoreOriginalCheckout(checkout.orderToken, {
+          request: fixtureRequest(checkout, calls, (path) =>
+            path === 'status'
+              ? Response.json(resumableStatus(checkout))
+              : Response.json({ code: failure.code }, { status: failure.status }),
+          ),
+        }),
+        { message: failure.message },
+      );
+      assert.deepEqual(calls, [
+        `GET /next-api/paypal/tx-ledger/payments/${checkout.orderToken}/status?verifyPayPal=1`,
+        `GET /next-api/shop/checkout/${checkout.orderToken}/resume?restore=1`,
+      ]);
+      assert.deepEqual(savedPaymentState(), beforePayment);
+      assert.deepEqual(otherCheckoutState(), untouched);
+    });
+  }
+});
