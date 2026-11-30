@@ -3,17 +3,13 @@ import type { ProductResult } from '@/lib/merchizeStorefront/productTypes';
 import { createContext, useContext, FC, ReactNode, useEffect, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { useHasMounted } from '@/lib/hooks/useHasMounted';
-import {
-  prepareInitialProductOptions,
-  useProductVariants,
-} from '@/lib/hooks/shopHooks/products/variants/useProductVariants';
+import { useProductVariants } from '@/lib/hooks/shopHooks/products/variants/useProductVariants';
 import { getDefaultISO3 } from '@/lib/utils/shop/geo/getDefaultISO3.client';
 import { useCurrencyCookie } from '@/lib/utils/shop/globalFXProductPrice/currencyCookieStore';
 import type { ProductUnavailabilityReason } from '@/lib/merchizeStorefront/destinationAvailability';
 import type { ProductOptionLayoutGroup } from '@/lib/merchizeStorefront/productOptionLayout';
 
 const ProductTitleAndSizesEtc = dynamic(() => import('./ProductTitleAndSizesEtc'));
-prepareInitialProductOptions();
 
 export interface ProductDetailsProps {
   productId: string;
@@ -113,7 +109,6 @@ export const ProductDetailsProvider: FC<ProductDetailsProps> = ({
 
   return (
     <ProductDetailsContext.Provider value={contextValue}>
-      <span hidden data-initial-product-options={productId} />
       {children ?? <ProductTitleAndSizesEtc />}
     </ProductDetailsContext.Provider>
   );

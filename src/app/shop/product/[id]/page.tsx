@@ -26,6 +26,8 @@ import { STRICT_STOREFRONT_PROVIDER_TIMEOUT_MS } from '@/lib/merchizeStorefront/
 import { getProductStructuredData } from '@/lib/merchizeStorefront/productStructuredData';
 import { getUnpublishedProductMetadata } from '@/lib/shop/seoManifest/productVisibility';
 import { getProductShareImageMetadata } from '@/lib/shop/seoManifest/productShareImage';
+import { initialProductOptionsScript } from '@/lib/merchizeStorefront/initialProductOptionsScript';
+import { productOptionsPath } from '@/lib/merchizeStorefront/productOptions';
 
 type PageProps = {
   params: Promise<{ id: string }>;
@@ -291,6 +293,13 @@ const ProductDetails = async ({ params }: PageProps) => {
 
   return (
     <>
+      {process.env.NODE_ENV === 'production' ? (
+        <script
+          data-product-options-id={productID}
+          data-product-options-url={productOptionsPath(productID)}
+          dangerouslySetInnerHTML={{ __html: initialProductOptionsScript }}
+        />
+      ) : null}
       <ProductDetailsShell
         productId={productID}
         fetchedProductData={{ productMetaData: clientProductMetaData, productVariants: [] }}
