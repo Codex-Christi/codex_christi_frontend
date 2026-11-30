@@ -22,7 +22,18 @@ Offline support covers edits to known selections in loaded pages. It does not ad
 
 ## Focused checks
 
+From the repository root, run the cart suite with Next.js server support. It
+checks the model, repository, transport, controller, purchase cleanup and cart
+route using local fixtures. To run one section, add
+`--test-name-pattern='cart model'` before the file path or use another section name.
+
 ```sh
-node --import tsx --test src/lib/cart/model.test.ts src/lib/cart/repository.test.ts src/lib/cart/controller.test.ts src/lib/cart/transport.test.ts src/lib/cart/purchase.test.ts
-node --require next/dist/server/node-environment --conditions=react-server --import tsx --test src/lib/cart/server-route.test.ts
+node --require next/dist/server/node-environment --conditions=react-server --import tsx --test src/lib/cart/cart.test.ts
+```
+
+The standalone cart availability checks cover request validation and how
+availability results affect checkout. Run them from the same directory.
+
+```sh
+node --import tsx --test src/components/UI/Shop/Cart/cartAvailability.test.ts
 ```
