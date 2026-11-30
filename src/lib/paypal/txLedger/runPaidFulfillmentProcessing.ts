@@ -19,8 +19,10 @@ import {
   recordMerchizeFulfillmentPushDisabledByConfig,
   MerchizeFulfillmentPushError,
   pushMerchizeFulfillmentOrderToProduction,
+  type MerchizePushRequestOutcome,
 } from '@/lib/merchizeFulfillmentOps/pushMerchizeFulfillmentOrderToProduction';
 import { isMerchizeFulfillmentPushEnabled } from '@/lib/merchizeFulfillmentOps/pushPolicy';
+import { isLocalFirstPushLedgerCandidate, localFirstPushCostLimit } from '@/lib/merchizeFulfillmentOps/localFirstPushReview';
 import { CODEX_CHRISTI_FULFILLMENT_IDENTIFIER } from '@/lib/merchizeFulfillmentOps/fulfillmentIdentifier';
 import { syncMerchizeFulfillmentOrder } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOrder';
 import { MERCHIZE_FULFILLMENT_CANCELED_CODE } from '@/lib/merchizeFulfillmentOps/status';
@@ -76,6 +78,7 @@ const POST_PROCESSING_LEASE_MS = 5 * 60_000;
 type RunPaidFulfillmentProcessingOptions = {
   overrideMerchizeFulfillmentPushDisabled?: boolean;
   allowStaleMerchizeOrderManualRelease?: boolean;
+  localFirstPushEstimateUsd?: number;
   executionScope?: 'full_post_payment' | 'merchize_fulfillment_only';
   localProductionMasterConfirmed?: boolean;
   triggerDetail?: string;
@@ -1030,7 +1033,14 @@ export async function runPaidFulfillmentProcessing(
       }
 
       let pushVerification: Awaited<ReturnType<typeof verifyMerchizeFulfillmentPush>> | null = null;
-      let newPushAcknowledged = false;
+      let pushRequestOutcome: MerchizePushRequestOutcome = 'not_sent';
+      const localFirstPushRequested = options.localFirstPushEstimateUsd !== undefined;
+      const canReviewLocalFirstPush = localFirstPushRequested &&
+        options.triggerSource === 'manual_admin' &&
+        options.executionScope === 'merchize_fulfillment_only' &&
+        isLocalFirstPushLedgerCandidate(row) &&
+        readiness.providerPushProgress === 'validating' &&
+        localFirstPushCostLimit(orderToken) !== null;
       if (readiness.providerPushState === 'pushed') {
         activeStage = 'merchize_push_verification';
         await processingLease.assertOwned();
@@ -1076,20 +1086,20 @@ export async function runPaidFulfillmentProcessing(
 
       if (!pushVerification) {
         const shouldVerifyExistingPush =
-          readiness.providerPushState === 'pending' ||
+          (localFirstPushRequested ? !canReviewLocalFirstPush : readiness.providerPushState === 'pending') ||
           hasRecordedPush;
 
         if (!shouldVerifyExistingPush) {
           try {
             activeStage = 'merchize_production_push';
             await processingLease.assertOwned();
-            const outcome = await pushMerchizeFulfillmentOrderToProduction({
+            pushRequestOutcome = await pushMerchizeFulfillmentOrderToProduction({
               orderToken,
               merchizeExternalOrderNumber,
               merchizeOrderCode: merchizeProviderOrderCode,
               identifier: CODEX_CHRISTI_FULFILLMENT_IDENTIFIER,
+              localFirstPushEstimateUsd: options.localFirstPushEstimateUsd,
             });
-            newPushAcknowledged = outcome === 'acknowledged';
           } catch (pushError) {
             if (pushError instanceof ProcessingLeaseLostError) throw pushError;
             await processingLease.assertOwned();
@@ -1128,7 +1138,7 @@ export async function runPaidFulfillmentProcessing(
           'Merchize has not confirmed that this order was released. Do not send another push while the outcome is unknown.',
           true,
         );
-        if (deferred) return { status: 'push_verification_pending' as const, newPushAcknowledged };
+        if (deferred) return { status: 'push_verification_pending' as const, pushRequestOutcome };
         return;
       }
 

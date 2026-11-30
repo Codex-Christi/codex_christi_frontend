@@ -25,6 +25,7 @@ import {
   isMerchizeFulfillmentCanceled,
 } from './status';
 import { refreshPaidOrderRecoveryProjectionSafely } from '@/lib/paypal/txLedger/paidOrderRecoveryProjection';
+import { confirmedMerchizePushTime, providerTimestamp } from './externalOrderProgress';
 import { readMerchizePushEvidence } from './pushEvidence';
 
 const DEFAULT_VERIFICATION_DELAYS_MS = [0, 1_500, 3_000] as const;
@@ -40,6 +41,10 @@ export type MerchizePushVerificationResult =
       errorMessage: string;
     };
 
+function asString(value: unknown) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
 function isReleaseFailure(value: unknown) {
   const event = asRecord(value)?.event;
   return event === 'manual_push_fulfillment_failed' || event === 'push_to_fulfillment_failed';
@@ -50,6 +55,19 @@ function releaseFailures(history: unknown): unknown[] {
   return envelope?.success === true && Array.isArray(envelope.data)
     ? envelope.data.filter(isReleaseFailure)
     : [];
+}
+
+function latestPushFailureIsMissingArtwork(history: unknown) {
+  const failures = releaseFailures(history).flatMap((entry) => {
+    const event = asRecord(entry);
+    const at = providerTimestamp(event?.created);
+    return at ? [{ at, description: asString(event?.description) }] : [];
+  });
+  failures.sort((left, right) => right.at.localeCompare(left.at));
+  const latest = failures[0];
+  if (!latest || failures[1]?.at === latest.at) return false;
+  return latest.description?.toLowerCase().replace(/\.+$/u, '') ===
+    'order is not eligible because order item does not have artwork';
 }
 
 export function classifyMerchizePushVerificationEvidence(
@@ -155,13 +173,14 @@ export async function verifyMerchizeFulfillmentPush(
           syncStatus: MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_VERIFIED,
           productionGateStatus: MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_VERIFIED,
           providerPushProgress: evidence.progress,
-          releasedToProductionAt: order.releasedToProductionAt ?? verifiedAt,
+          releasedToProductionAt:
+            confirmedMerchizePushTime(sendToFulfillment, verifiedAt) ??
+            order.releasedToProductionAt ?? verifiedAt,
           pushVerifiedAt: order.pushVerifiedAt ?? verifiedAt,
           merchizeInDepthOrderDetailPayload: toOptionalPrismaJson(detail),
           merchizeSendToFulfillmentPayload: toOptionalPrismaJson(sendToFulfillment),
           merchizeHistoryPayload: toOptionalPrismaJson(history),
-          merchizeProgressPayload: toOptionalPrismaJson(progress),
-          lastProgressSyncAt: verifiedAt,
+          merchizeInternalProgressPayload: toOptionalPrismaJson(progress),
           lastHistorySyncAt: verifiedAt,
           lastSyncErrorCode: null,
           lastSyncErrorMessage: null,
@@ -185,22 +204,25 @@ export async function verifyMerchizeFulfillmentPush(
   }
 
   if (evidence.state === 'failed') {
-    const errorMessage =
-      'Merchize accepted the push command but the provider order entered a failed push state.';
+    const missingArtwork = latestPushFailureIsMissingArtwork(history);
+    const errorCode = missingArtwork ? 'MERCHIZE_ARTWORK_MISSING' : 'MERCHIZE_PUSH_PROVIDER_STATE_FAILED';
+    const errorMessage = missingArtwork
+      ? 'Merchize rejected release because an item has no production artwork. Review the artwork in Merchize before trying again.'
+      : 'Merchize reported that the order did not move into fulfillment.';
     await prisma.$transaction(async (tx) => {
       await tx.merchizeFulfillmentOrder.update({
         where: { id: order.id },
         data: {
           syncStatus: order.pushVerifiedAt ? undefined : MERCHIZE_FULFILLMENT_SYNC_STATUS.PUSH_FAILED,
           productionGateStatus: order.pushVerifiedAt ? undefined : MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.PUSH_FAILED,
+          artworkReviewStatus: missingArtwork ? 'blocked' : undefined,
           providerPushProgress: evidence.progress,
           merchizeInDepthOrderDetailPayload: toOptionalPrismaJson(detail),
           merchizeSendToFulfillmentPayload: toOptionalPrismaJson(sendToFulfillment),
           merchizeHistoryPayload: toOptionalPrismaJson(history),
-          merchizeProgressPayload: toOptionalPrismaJson(progress),
-          lastProgressSyncAt: verifiedAt,
+          merchizeInternalProgressPayload: toOptionalPrismaJson(progress),
           lastHistorySyncAt: verifiedAt,
-          lastSyncErrorCode: 'MERCHIZE_PUSH_PROVIDER_STATE_FAILED',
+          lastSyncErrorCode: errorCode,
           lastSyncErrorMessage: errorMessage,
         },
       });
@@ -208,7 +230,7 @@ export async function verifyMerchizeFulfillmentPush(
         where: { id: attempt.id },
         data: {
           status: MERCHIZE_FULFILLMENT_SYNC_ATTEMPT_STATUS.FAILED,
-          errorCode: 'MERCHIZE_PUSH_PROVIDER_STATE_FAILED',
+          errorCode,
           errorMessage,
           responseSummary: summarizeProviderResponse({
             success: false,
@@ -224,7 +246,7 @@ export async function verifyMerchizeFulfillmentPush(
       status: 'failed',
       orderToken,
       providerPushProgress: evidence.progress,
-      errorCode: 'MERCHIZE_PUSH_PROVIDER_STATE_FAILED',
+      errorCode,
       errorMessage,
     };
   }
@@ -248,8 +270,7 @@ export async function verifyMerchizeFulfillmentPush(
         merchizeInDepthOrderDetailPayload: toOptionalPrismaJson(detail),
         merchizeSendToFulfillmentPayload: toOptionalPrismaJson(sendToFulfillment),
         merchizeHistoryPayload: toOptionalPrismaJson(history),
-        merchizeProgressPayload: toOptionalPrismaJson(progress),
-        lastProgressSyncAt: verifiedAt,
+        merchizeInternalProgressPayload: toOptionalPrismaJson(progress),
         lastHistorySyncAt: verifiedAt,
         lastSyncErrorCode: 'MERCHIZE_PUSH_VERIFICATION_PENDING',
         lastSyncErrorMessage: null,

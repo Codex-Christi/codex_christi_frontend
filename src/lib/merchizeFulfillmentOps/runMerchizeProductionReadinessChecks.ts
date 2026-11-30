@@ -225,6 +225,7 @@ export async function runMerchizeProductionReadinessChecks(
       requireAttention,
       sendToFulfillment,
       buyerAddressMismatchFields,
+      buyerAddressCountryCode: options.expectedBuyerAddress?.country_code ?? null,
       providerOrderOnHold: Boolean(order.heldAt),
       allowStaleOrderManualRelease: options.allowStaleOrderManualRelease,
     });
