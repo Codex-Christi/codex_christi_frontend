@@ -34,3 +34,31 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
   temporary files from your run and preserve other chats' work and release
   recovery records. At handoff, fold duplicate tests or guidance into the
   existing files for that workstream.
+
+## English replies and agent handoffs
+
+These rules apply to every agent working on Codex Christi, including progress
+updates, final replies, explanations and handoffs. Give delegated agents the same
+guidance.
+
+- Answer the user's question first. Use familiar words, concrete verbs and a
+  calm, conversational tone. Say what changed, why, what was checked and what
+  remains uncertain. Distinguish a prepared local change from an installed or
+  publicly deployed change.
+- Keep established project names and exact technical details where they matter.
+  Explain an unfamiliar term on first use. Avoid invented labels, inflated
+  claims, stock openings, filler and repeated summaries. Do not replace useful
+  technical terms merely to obtain a clean lint result.
+- Prefer "use" to "utilize", "to" to "in order to", and a specific result to
+  phrases such as "seamless experience", "game-changing" or "unlock the power".
+  Read the whole sentence before accepting a suggested change.
+- Explain supplied commands: where to run them, what they do, their meaningful
+  effects and the expected result. Check names, numbers, singular and plural.
+- Use the English reply checks maintained by Jambo Finance's language review
+  tooling. The local adapter is `scripts/agent-writing-hook.mjs`; project hook
+  definitions run it for main-agent and subagent completion when enabled in
+  Codex. It requires the sibling `jambo-finance` checkout and local Vale/Harper.
+  The hooks provide suggestions, can miss problems and do not check progress
+  messages or prove that wording is correct. Apply these writing rules before
+  sending every message. Swahili review and translation checks are outside this
+  project-chat setup.
