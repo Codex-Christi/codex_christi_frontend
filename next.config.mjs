@@ -47,7 +47,7 @@ const nextConfig = {
   // Func-based configs
   async headers() {
     // Limit only the reverse-proxy copy; Next's ISR lifetime stays unchanged.
-    return [
+    const storefrontRoutes = [
       '/shop',
       '/shop/product',
       '/shop/product/:id',
@@ -55,10 +55,14 @@ const nextConfig = {
       '/shop/categories/all',
       '/shop/category/:id',
       '/shop/category/:id/page/:page(\\d+)',
-    ].map((source) => ({
-      source,
-      headers: [{ key: 'X-Accel-Expires', value: '2' }],
-    }));
+    ];
+    return [
+      ...storefrontRoutes.map((source) => ({
+        source,
+        headers: [{ key: 'X-Accel-Expires', value: '2' }],
+      })),
+      { source: '/shop/search', headers: [{ key: 'X-Accel-Buffering', value: 'no' }] },
+    ];
   },
 
   async rewrites() {

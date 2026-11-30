@@ -208,6 +208,7 @@ export async function upsertStorefrontProductSnapshot(
   opts: {
     force?: boolean;
     refreshPublication?: boolean;
+    preserveUnpublished?: boolean;
     observedAt?: Date;
     signal?: AbortSignal;
   } = {},
@@ -228,6 +229,7 @@ export async function upsertStorefrontProductSnapshot(
     opts.signal?.throwIfAborted();
     const publication = getStorefrontPublication(validProduct);
     const previousPublication = getStorefrontPublication(existing?.rawProductJson);
+    if (opts.preserveUnpublished && previousPublication === 'unpublished') return;
     // A slow older positive check cannot resurrect a newer confirmed removal.
     if (
       publication === 'published' &&
