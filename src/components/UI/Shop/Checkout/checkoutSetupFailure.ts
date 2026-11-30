@@ -1,3 +1,8 @@
+import {
+  getPayPalCheckoutRecoveryMessage,
+  PAYPAL_CHECKOUT_NOT_RESUMABLE,
+} from '@/lib/shop/checkout/originalCheckout';
+
 export type CheckoutSetupFailure = { code?: string; message: string };
 
 /** Checkout validation and payment routes use different error envelopes. */
@@ -7,6 +12,8 @@ export function readCheckoutSetupFailure(payload: unknown): CheckoutSetupFailure
     outer.error && typeof outer.error === 'object' ? (outer.error as Record<string, unknown>) : {};
   const rawCode = outer.code ?? nested.code;
   const code = typeof rawCode === 'string' ? rawCode : undefined;
+  if (code === PAYPAL_CHECKOUT_NOT_RESUMABLE)
+    return { code, message: getPayPalCheckoutRecoveryMessage(outer.paypalRecoveryState) };
   const message =
     code === 'PAYPAL_REVIEW_ADDRESS_CHANGED'
       ? 'PayPal returned a different delivery address. Check the saved checkout before continuing.'
