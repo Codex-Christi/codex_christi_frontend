@@ -100,35 +100,8 @@ Note: `paypalTxLedger.ts` imports `server-only`, so standalone `tsx` scripts sho
 
 ## Prisma Commands
 
-Dev generate:
-
-```bash
-yarn prisma:paypalTxLedger:generate:dev
-```
-
-Dev migration:
-
-```bash
-yarn prisma:paypalTxLedger:migrate:dev
-```
-
-Prod migration deploy:
-
-```bash
-yarn prisma:paypalTxLedger:migrate:deploy:prod
-```
-
-Manual validation:
-
-```bash
-PAYPAL_TX_LEDGER_NEON_BRANCH=dev npx prisma validate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
-```
-
-Format:
-
-```bash
-npx prisma format --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
-```
+For client generation, schema validation and formatting, or migration status and deployment,
+see the [PayPal ledger Prisma commands](PAYPAL_TX_LEDGER_GUIDE.md#8-prisma-commands-no-separate-prisma-config-file).
 
 ## Checkout Recovery OTP Plan
 
