@@ -32,6 +32,23 @@ Compare four profile-management layouts using Codex Christi's existing Inter typ
 
 The visual studies do not change an account. The application implementation described above supersedes their simulated security actions, and the earlier email-input fix is retained within the controlled editing flow.
 
+### Profile menu checks
+
+The desktop sidebar and mobile drawer render the five profile links with
+`ProfileMenuLinks`. The mobile drawer owns its open, close and keyboard behavior.
+On November 30, 2026, the five links and ten SVG paths rendered identically
+before and after consolidation in both the committed source and the working edits.
+The account preview built. The Playwright runner could not open its local server in this session.
+
+To run the existing menu case from the repository root on a Mac with local
+Chromium and loopback access, build the synthetic account preview and run
+
+```sh
+export ACCOUNT_UI_OUT="$(mktemp -d)"
+node --import tsx scripts/ui-review/sitewide/account-build.mjs
+ACCOUNT_UI_CASES=profile-menu ACCOUNT_UI_WIDTHS=320,1280 node scripts/ui-review/sitewide/account-check.mjs
+```
+
 ## Recommended page and editing model
 
 Use the supplied desktop, tablet and mobile modal canvases as the visual reference. Preserve the typography, portrait, outlined inputs, optional detail rows, white intermediate Next buttons and blue final Save. Compare genuinely different layouts rather than new themes.
