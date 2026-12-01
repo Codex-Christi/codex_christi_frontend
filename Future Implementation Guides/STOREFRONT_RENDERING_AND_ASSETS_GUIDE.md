@@ -284,19 +284,21 @@ clicking, or focusing the carousel prepares only the neighboring slides. Thumbna
 image settings, and fullscreen source images stay unchanged.
 
 [GalleryPhoto.tsx](../src/components/UI/Shop/ProductDetails/ProductImageGallery/GalleryPhoto.tsx)
-uses the same photo button before and after the carousel loads. Desktop hover
-magnifies the existing cover crop around the pointer, inside the photo frame.
-It does not change the size or colour controls, or request another image. The
-expand icon is part of the photo button: clicking, tapping, or activating it
-with the keyboard opens the existing uncropped fullscreen viewer. A first touch
-swipe opens the carousel on the next or previous photo, not in fullscreen. For fullscreen zoom checks,
-wait for the full image to load and decode; dimensions alone do not establish
-that zoom is ready.
+uses the same photo button before and after the carousel loads. The product
+page keeps its cropped preview at a fixed size when the pointer moves over the
+photo or its expand icon. Click, tap, or activate the photo button with the
+keyboard to open the uncropped fullscreen viewer. A first touch swipe still
+opens the carousel on the next or previous photo, not in fullscreen.
 
-On November 30, 2026, local production-mode Chrome verified the crop, no new
-image requests on hover, and unobstructed options on desktop. Both domain paths
-passed fullscreen, variant and Back/Escape checks at desktop and mobile widths;
-mobile also passed first-swipe and fullscreen pinch checks.
+Fullscreen fits the gallery source first, then allows zoom and pan based on
+its resolution. The source can be a Merchize thumbnail, not a high-resolution
+original. Wait for the image to load and decode before checking zoom. Do not
+magnify the page preview: it is sized for browsing and has fewer pixels.
+
+On November 30, 2026, a local Turbopack production build matched the previous
+build's initial gallery requests, encoded image bytes, and crop on both domain
+paths at mobile and desktop widths. Chrome also verified first swipe, variant
+photos, fullscreen zoom by mouse and pinch, and focus return on Escape and Back.
 
 On November 30, 2026, a four-photo fixture in local production-mode Chrome used
 one main-image request after a scroll on each domain, down from three on mobile
@@ -305,7 +307,7 @@ release to a decoded, settled photo was 494 ms on both mobile layouts (down from
 503 ms and 495 ms) and 532-533 ms on desktop (down from 533-549 ms). Both swipe
 directions were tested three times per domain and screen size, with fresh browser
 caches and a warm Next.js image optimizer. These are not live-site timings.
-Fullscreen opened the same original image in both builds. The zoom buttons were
+Fullscreen opened the same gallery source in both builds. The zoom buttons were
 disabled in both builds with the fixture, so this run did not exercise zooming.
 
 ## Keep the Originals

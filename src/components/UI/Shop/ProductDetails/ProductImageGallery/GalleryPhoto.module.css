@@ -7,7 +7,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: zoom-in;
+  cursor: pointer;
 }
 
 .photoButton:focus-visible::after {
@@ -36,12 +36,4 @@
   background: rgb(20 22 27 / 88%);
   color: white;
   pointer-events: none;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .photoButton[data-active]:hover .photo {
-    /* Scale the already-cropped image box, not a separate full-photo layer. */
-    transform: var(--gallery-hover-transform, none);
-    transform-origin: var(--gallery-zoom-origin, center);
-  }
 }
