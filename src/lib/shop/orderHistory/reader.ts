@@ -16,8 +16,8 @@ import type {
 } from '@/lib/shop/checkout/readCustomerFulfillmentMilestone';
 import {
   HISTORY_PAGE_SIZE,
-  HISTORY_POST_CAPTURE_STATUSES,
   historyListOrderSelect,
+  purchaseWhere,
   toHistoryOrder,
   type HistoryLedgerRow,
   type HistoryListLedgerRow,
@@ -65,20 +65,6 @@ function cursorFor(row: HistoryLedgerRow, sort: HistorySort) {
   return Buffer.from(
     JSON.stringify({ date: row.createdAt.toISOString(), id: row.id, sort }),
   ).toString('base64url');
-}
-
-// Include reported post-capture records even when damaged evidence requires review.
-function purchaseWhere(): Prisma.PaypalIntentWhereInput {
-  return {
-    OR: [
-      { status: { in: HISTORY_POST_CAPTURE_STATUSES } },
-      ...[
-        ['status'],
-        ['purchaseUnits', '0', 'payments', 'captures', '0', 'status'],
-        ['purchase_units', '0', 'payments', 'captures', '0', 'status'],
-      ].map((path) => ({ capturePayload: { path, equals: 'COMPLETED' } })),
-    ],
-  };
 }
 
 type ListQuery = {

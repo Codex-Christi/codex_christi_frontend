@@ -86,6 +86,19 @@ It adds no tracking or bulk-page work. P0.6 implementation and the pending live/
 remain open. Source observations can include other chats' working changes; they do not establish
 that those changes are committed, deployed or owned by this chat.
 
+### Purchase eligibility
+
+Account history and verified tracking both use `purchaseWhere()` in the history model to
+select purchase records. Each reader applies its own account or verified-email access rules.
+On November 30, 2026, all 18 local fixture cases in these two sections passed. To repeat
+the check from the repository root, run
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx \
+  --test --test-reporter=tap --test-name-pattern='^(order history|tracking reader)$' \
+  src/lib/shop/orderHistory/orderHistory.test.ts src/lib/shop/orderTracking/orderTracking.test.ts
+```
+
 ### Saved shipment checks
 
 Checkout and tracking read the same 17 saved fields and expose the same four package

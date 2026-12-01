@@ -24,6 +24,12 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
   setup. Keep each section runnable by name through the existing runner. Use
   the existing integration or browser suite for checks that need it. Keep the
   default storefront run offline and exclude database-provisioning tests from it.
+- Workstream checks run on demand. When verifying a feature, select the named
+  cases that cover its behavior. Record the exact command, intended environment
+  and result in the handoff. Run broader suites when the change needs broader
+  verification or the owner requests it. Keep watch mode, schedules and
+  additions to CI coverage opt-in. Use the documented read-only smoke checks
+  for an authorized production check and run fixture-based tests in isolation.
 - Keep decisions, commands and dated results in named sections of the owning
   guide. Revise stale passages in place and link to shared guidance. In a
   handoff, name the workstream, its test and guide paths where applicable, and

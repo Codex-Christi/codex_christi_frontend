@@ -1,13 +1,12 @@
 // Only public local pages, a fresh browser context, synthetic status, and local assets.
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
-import { localPlaywright } from './playwright.mjs';
+import { localPlaywright, reviewReportDirectory } from './playwright.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = await localPlaywright();
-const out = path.resolve('reports/ui-review/running-app');
-await mkdir(out, { recursive: true });
+const out = await reviewReportDirectory('running-app');
 const browser = await chromium.launch({ headless: true });
 const selected = process.env.UI_REVIEW_APP_CASES?.split(',');
 const previous = selected

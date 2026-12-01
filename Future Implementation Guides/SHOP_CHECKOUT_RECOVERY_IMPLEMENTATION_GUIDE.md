@@ -365,7 +365,7 @@ Core capabilities:
 - Mark manually resolved.
 - Send customer update/support email.
 - Show related checkout recovery OTP activity for the customer email.
-- Clear expired checkout recovery OTP challenges.
+- For expired checkout codes, follow the [admin recovery cleanup procedure](ADMIN_RECOVERY_TOOLING_GUIDE.md#clear-expired-checkout-recovery-otp-challenges).
 - Show the same customer-safe recovery summary shown in checkout:
   - paid amount from actual completed PayPal capture evidence; canonical data supplies expected
     items/destination, and a mismatch shows review-safe copy and blocks fulfillment/retry
@@ -375,31 +375,21 @@ Core capabilities:
   - current processing step
   - support reference
 - Support a customer acknowledgement/update path for "keep me updated" events, so support can see when a customer chose not to place another order.
-- Clear expired checkout recovery OTPs as a maintenance action.
 - Optional future UX refinement: compare a compact current-cart fingerprint against unresolved ledger `cartSnapshot` rows after email ownership is verified. Use it to label the case as same cart, different cart, or unknown cart. This is not a blocker; it should change copy/severity only, not hide the warning that a paid checkout is still unresolved.
 
-Maintenance action:
+### Recovery amount display
 
-```ts
-await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
-  where: {
-    expiresAt: {
-      lt: new Date(),
-    },
-  },
-});
-```
+The customer summary and both admin views use `getRecoveryCaptureAmountLabel()`.
+The customer label requires a currency in the capture. The admin views can fall back to
+the currency recorded at checkout. Payment verification applies its own evidence rules.
 
-Safer variant keeps recently expired rows for debugging:
+On November 30, 2026, all four local recovery summary fixtures passed. To repeat the
+check from the repository root, run
 
-```ts
-await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
-  where: {
-    expiresAt: {
-      lt: new Date(Date.now() - 24 * 60 * 60_000),
-    },
-  },
-});
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx \
+  --test --test-reporter=tap --test-name-pattern='map recovery checkout summary' \
+  src/lib/shop/checkout/checkout.test.ts
 ```
 
 ## Known Learning Notes

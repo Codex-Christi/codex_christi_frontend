@@ -12,6 +12,14 @@ export function asString(value: unknown) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+export function asNumber(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return null;
+}
+
 export function getPath(root: unknown, path: Array<string | number>) {
   return path.reduce<unknown>((current, key) => {
     if (typeof key === 'number') return Array.isArray(current) ? current[key] : undefined;
@@ -47,6 +55,40 @@ function getMoneyPayload(payload: unknown) {
   const value = asString(amount?.value);
   const currencyCode = asString(amount?.currencyCode) ?? asString(amount?.currency_code);
   return value && currencyCode ? { value, currencyCode } : null;
+}
+
+export function formatRecoveryAmount(value: number, currency: string | null) {
+  if (!currency) return value.toFixed(2);
+
+  try {
+    return new Intl.NumberFormat('en', {
+      style: 'currency',
+      currency,
+    }).format(value);
+  } catch {
+    return `${currency} ${value.toFixed(2)}`;
+  }
+}
+
+const recoveryAmountPaths = [
+  ['amount'],
+  ['sellerReceivableBreakdown', 'grossAmount'],
+  ['seller_receivable_breakdown', 'gross_amount'],
+  ['purchaseUnits', 0, 'payments', 'captures', 0, 'amount'],
+  ['purchase_units', 0, 'payments', 'captures', 0, 'amount'],
+];
+
+// Recovery screens can display legacy captures. Payment verification uses stricter evidence.
+export function getRecoveryCaptureAmountLabel(payload: unknown, fallbackCurrency?: string | null) {
+  for (const path of recoveryAmountPaths) {
+    const amount = asRecord(getPath(payload, path));
+    const value = asNumber(amount?.value);
+    const currency =
+      asString(amount?.currencyCode) ?? asString(amount?.currency_code) ?? fallbackCurrency;
+    if (value !== null && currency) return formatRecoveryAmount(value, currency);
+  }
+
+  return null;
 }
 
 function getAuthorizationRecord(payload: unknown) {

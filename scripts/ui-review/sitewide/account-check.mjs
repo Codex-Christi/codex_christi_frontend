@@ -1,15 +1,14 @@
 import { createServer } from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { localPlaywright } from '../playwright.mjs';
+import { localPlaywright, reviewReportDirectory } from '../playwright.mjs';
 import { accountCases } from './account-cases.mjs';
 const require = createRequire(import.meta.url),
   root = process.cwd(),
   out = process.env.ACCOUNT_UI_OUT || '/private/tmp/codex-christi-account-review',
   label = process.env.ACCOUNT_UI_LABEL || 'after',
-  reports = path.join(root, 'reports/ui-review/sitewide/account-' + label);
-await mkdir(reports, { recursive: true });
+  reports = await reviewReportDirectory('sitewide', `account-${label}`);
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname.startsWith('/next-api/')) {

@@ -153,6 +153,34 @@ import {
 } from './paypalCheckoutRecoveryTestSupport';
 import { CheckoutRequestError, checkoutRequestFailure, readCheckoutBody } from './serverRequest';
 
+function inRequest<T>(req: NextRequest, run: () => Promise<T>) {
+  const store = createRequestStoreForAPI(
+    req,
+    req.nextUrl,
+    { tags: [], expirationsByCacheKind: new Map() },
+    undefined,
+    undefined,
+    undefined,
+  );
+  return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
+    workUnitAsyncStorage.run(store, run),
+  );
+}
+
+async function accountCookie(userId: string) {
+  const now = Math.floor(Date.now() / 1000);
+  function token(kind: 'access' | 'refresh') {
+    const claims = { token_type: kind, user_id: userId, iat: now - 1, exp: now + 300 };
+    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+    return `eyJhbGciOiJIUzI1NiJ9.${payload}.test`;
+  }
+  const { cookies } = await buildAuthSessionCookies({
+    accessToken: token('access'),
+    refreshToken: token('refresh'),
+  });
+  return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
+}
+
 describe('checkout cookie budget', () => {
   function request(names: string[]) {
     return new Request('https://codexchristi.org/next-api/shop/checkout', {
@@ -896,28 +924,7 @@ describe('review policy', () => {
       },
       body: JSON.stringify(body),
     });
-    const store = createRequestStoreForAPI(
-      request,
-      request.nextUrl,
-      { tags: [], expirationsByCacheKind: new Map() },
-      undefined,
-      undefined,
-      undefined,
-    );
-    return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
-      workUnitAsyncStorage.run(store, () => startCheckoutRecovery(request)),
-    );
-  }
-
-  async function accountCookie(userId: string) {
-    const now = Math.floor(Date.now() / 1000);
-    const token = (type: string) =>
-      `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ token_type: type, user_id: userId, iat: now - 1, exp: now + 300 })).toString('base64url')}.test`;
-    const built = await buildAuthSessionCookies({
-      accessToken: token('access'),
-      refreshToken: token('refresh'),
-    });
-    return built.cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
+    return inRequest(request, () => startCheckoutRecovery(request));
   }
 
   test('review accepts the owning account or exact checkout access without another email code', () => {
@@ -1657,20 +1664,10 @@ describe('customer address correction', () => {
           body: JSON.stringify(body),
         },
       );
-      const store = createRequestStoreForAPI(
-        request,
-        request.nextUrl,
-        { tags: [], expirationsByCacheKind: new Map() },
-        undefined,
-        undefined,
-        undefined,
-      );
-      return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
-        workUnitAsyncStorage.run(store, () =>
-          correctCustomerAddress(request, {
-            params: Promise.resolve({ orderToken: row.orderToken }),
-          }),
-        ),
+      return inRequest(request, () =>
+        correctCustomerAddress(request, {
+          params: Promise.resolve({ orderToken: row.orderToken }),
+        }),
       );
     };
     assert.equal((await submit('')).status, 403);
@@ -2228,18 +2225,8 @@ describe('customer recovery request', () => {
           body,
         },
       );
-      const store = createRequestStoreForAPI(
-        req,
-        req.nextUrl,
-        { tags: [], expirationsByCacheKind: new Map() },
-        undefined,
-        undefined,
-        undefined,
-      );
-      return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
-        workUnitAsyncStorage.run(store, () =>
-          requestCustomerRecovery(req, { params: Promise.resolve({ orderToken: row.orderToken }) }),
-        ),
+      return inRequest(req, () =>
+        requestCustomerRecovery(req, { params: Promise.resolve({ orderToken: row.orderToken }) }),
       );
     };
     return { row, network, write, writes: () => writes, verified, send };
@@ -4422,7 +4409,7 @@ describe('original checkout', () => {
     });
   });
 
-  function inRequest(
+  function sendRequest(
     cookie: string,
     orderToken = 'original-order',
     body?: unknown,
@@ -4444,34 +4431,13 @@ describe('original checkout', () => {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
     );
-    const store = createRequestStoreForAPI(
-      req,
-      req.nextUrl,
-      { tags: [], expirationsByCacheKind: new Map() },
-      undefined,
-      undefined,
-      undefined,
+    return inRequest(req, () =>
+      handler
+        ? handler(req)
+        : (body === undefined ? resume : acknowledge)(req, {
+            params: Promise.resolve({ orderToken }),
+          }),
     );
-    return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
-      workUnitAsyncStorage.run(store, () =>
-        handler
-          ? handler(req)
-          : (body === undefined ? resume : acknowledge)(req, {
-              params: Promise.resolve({ orderToken }),
-            }),
-      ),
-    );
-  }
-
-  async function accountCookie(userId: string) {
-    const now = Math.floor(Date.now() / 1000);
-    const token = (kind: string) =>
-      `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ token_type: kind, user_id: userId, iat: now - 1, exp: now + 300 })).toString('base64url')}.test`;
-    const result = await buildAuthSessionCookies({
-      accessToken: token('access'),
-      refreshToken: token('refresh'),
-    });
-    return result.cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
   }
 
   test('resume requires payment ownership and never claims, creates, reprices or calls a provider', async (t) => {
@@ -4495,13 +4461,13 @@ describe('original checkout', () => {
     } as unknown as PrismaClient;
     const grant = (mode: 'payment' | 'status') =>
       `${checkoutGrantCookieName(row.orderToken)}=${createCheckoutGrant(row, mode)}`;
-    assert.equal((await inRequest('')).status, 403);
-    assert.equal((await inRequest(grant('status'))).status, 403);
+    assert.equal((await sendRequest('')).status, 403);
+    assert.equal((await sendRequest(grant('status'))).status, 403);
     for (const cookie of [
       grant('payment'),
       `${grant('payment')}; ${await accountCookie('owner-a')}`,
     ]) {
-      const result = await inRequest(cookie);
+      const result = await sendRequest(cookie);
       assert.equal(result.status, 200);
       assert.equal(result.headers.get('cache-control'), 'private, no-store');
       assert.equal(result.headers.get('set-cookie'), null);
@@ -4509,11 +4475,11 @@ describe('original checkout', () => {
       assert.equal(row.userId, null, 'A signed-in guest reader must not silently claim ownership');
     }
     row = { ...row, userId: 'owner-a' };
-    assert.equal((await inRequest(await accountCookie('owner-a'))).status, 200);
-    assert.equal((await inRequest(await accountCookie('owner-b'))).status, 403);
-    assert.equal((await inRequest(await accountCookie('owner-a'), 'missing-order')).status, 404);
+    assert.equal((await sendRequest(await accountCookie('owner-a'))).status, 200);
+    assert.equal((await sendRequest(await accountCookie('owner-b'))).status, 403);
+    assert.equal((await sendRequest(await accountCookie('owner-a'), 'missing-order')).status, 404);
     row = { ...row, capturePayload: { status: 'COMPLETED' } };
-    const unsafe = await inRequest(await accountCookie('owner-a'));
+    const unsafe = await sendRequest(await accountCookie('owner-a'));
     assert.equal(unsafe.status, 409);
     assert.equal((await unsafe.json()).code, 'ORIGINAL_CHECKOUT_REVIEW_REQUIRED');
     assert.equal(network.mock.callCount(), 0);
@@ -4551,7 +4517,7 @@ describe('original checkout', () => {
       `${checkoutGrantCookieName(row.orderToken)}=${createCheckoutGrant(row, mode, viewerId)}`;
     const read = async (cookie = owner, verify = false, orderToken = original.orderToken) => {
       const before = structuredClone(row);
-      const response = await inRequest(
+      const response = await sendRequest(
         cookie,
         orderToken,
         undefined,
@@ -4715,7 +4681,7 @@ describe('original checkout', () => {
     const grant = (mode: 'payment' | 'status', viewerId: string | null = null) =>
       `${checkoutGrantCookieName(row.orderToken)}=${createCheckoutGrant(row, mode, viewerId)}`;
     const restore = (cookie: string) =>
-      inRequest(cookie, row.orderToken, undefined, undefined, undefined, 'restore=1');
+      sendRequest(cookie, row.orderToken, undefined, undefined, undefined, 'restore=1');
 
     const restored = await restore(owner);
     assert.equal(restored.status, 200, 'The ledger owner needs no remaining browser grant');
@@ -4734,13 +4700,17 @@ describe('original checkout', () => {
       const payload = await denied.json();
       assert.equal(payload.code, 'CHECKOUT_ACCESS_REQUIRED', label);
       assert.doesNotMatch(JSON.stringify(payload), /PAYPAL-ORIGINAL|customer@example\.com/);
-      assert.equal((await inRequest(cookie)).status, 403, `${label}: ordinary resume is unchanged`);
+      assert.equal(
+        (await sendRequest(cookie)).status,
+        403,
+        `${label}: ordinary resume is unchanged`,
+      );
     }
 
     row = { ...row, userId: null };
     for (const cookie of [grant('payment'), `${owner}; ${grant('payment')}`]) {
       assert.equal(
-        (await inRequest(cookie)).status,
+        (await sendRequest(cookie)).status,
         200,
         'Existing guest payment access still works',
       );
@@ -4791,17 +4761,17 @@ describe('original checkout', () => {
     const cookie = `${checkoutGrantCookieName(row.orderToken)}=${createCheckoutGrant(row, 'payment')}`;
     const reviewed = toOriginalCheckout(row);
     const body = { acknowledged: true, reviewKey: reviewed.reviewKey };
-    assert.equal((await inRequest('', row.orderToken, body)).status, 403);
+    assert.equal((await sendRequest('', row.orderToken, body)).status, 403);
     assert.equal(
-      (await inRequest(cookie, row.orderToken, { ...body, acknowledged: false })).status,
+      (await sendRequest(cookie, row.orderToken, { ...body, acknowledged: false })).status,
       409,
     );
     assert.equal(
-      (await inRequest(cookie, row.orderToken, { ...body, reviewKey: 'changed' })).status,
+      (await sendRequest(cookie, row.orderToken, { ...body, reviewKey: 'changed' })).status,
       409,
     );
     assert.equal(
-      (await inRequest(cookie, row.orderToken, body, 'https://another-site.invalid')).status,
+      (await sendRequest(cookie, row.orderToken, body, 'https://another-site.invalid')).status,
       403,
     );
     assert.equal(writes.length, 0);
@@ -4812,7 +4782,7 @@ describe('original checkout', () => {
       [new Error('Internal provider details'), 503, 'uncertain'],
     ] as const) {
       provider.setResult(providerResult);
-      const blocked = await inRequest(cookie, row.orderToken, body);
+      const blocked = await sendRequest(cookie, row.orderToken, body);
       assert.equal(blocked.status, expected);
       assert.equal(blocked.headers.get('cache-control'), 'private, no-store');
       assert.equal(blocked.headers.get('set-cookie'), null);
@@ -4843,21 +4813,21 @@ describe('original checkout', () => {
     );
     for (const scenario of ['retired', 'unmapped', 'changed'] as const) {
       merchize.setScenario(scenario);
-      const blocked = await inRequest(cookie, row.orderToken, body);
+      const blocked = await sendRequest(cookie, row.orderToken, body);
       assert.equal(blocked.status, 409);
       const payload = await blocked.json();
       assert.equal(payload.code, 'CHECKOUT_ITEMS_UNAVAILABLE');
       assert.equal(Object.hasOwn(payload, 'paypalRecoveryState'), false);
     }
     merchize.setScenario('missing-artwork');
-    const missingPrint = await inRequest(cookie, row.orderToken, body);
+    const missingPrint = await sendRequest(cookie, row.orderToken, body);
     assert.equal(missingPrint.status, 503);
     const artworkFailure = await missingPrint.json();
     assert.equal(artworkFailure.code, 'CHECKOUT_ARTWORK_UNVERIFIED');
     assert.equal(Object.hasOwn(artworkFailure, 'paypalRecoveryState'), false);
     assert.equal(writes.length, 0);
     merchize.setScenario('available');
-    const result = await inRequest(cookie, row.orderToken, body);
+    const result = await sendRequest(cookie, row.orderToken, body);
     assert.equal(result.status, 200);
     assert.equal(result.headers.get('cache-control'), 'private, no-store');
     assert.equal(result.headers.get('set-cookie'), null);
@@ -4898,24 +4868,24 @@ describe('original checkout', () => {
     assert.equal(saved.review.canonicalSnapshotHash, originalSnapshot.hash);
     requireSavedCheckoutReview(parseCanonicalOrderSnapshotFromLedger(row).snapshot, saved);
     row = { ...row, djangoOrderIntentVerifyPayload: null };
-    assert.equal((await inRequest(cookie, row.orderToken, body)).status, 200);
+    assert.equal((await sendRequest(cookie, row.orderToken, body)).status, 200);
     requireSavedCheckoutReview(
       parseCanonicalOrderSnapshotFromLedger(row).snapshot,
       writes[1].data.djangoOrderIntentVerifyPayload,
     );
     savedCount = 0;
-    const changed = await inRequest(cookie, row.orderToken, body);
+    const changed = await sendRequest(cookie, row.orderToken, body);
     assert.equal(changed.status, 409);
     assert.equal((await changed.json()).code, 'CHECKOUT_REVIEW_CHANGED');
     merchize.setScenario('unverified');
     const writeCount = writes.length;
-    const uncertain = await inRequest(cookie, row.orderToken, body);
+    const uncertain = await sendRequest(cookie, row.orderToken, body);
     assert.equal(uncertain.status, 503);
     const availabilityFailure = await uncertain.json();
     assert.equal(availabilityFailure.code, 'CHECKOUT_AVAILABILITY_UNVERIFIED');
     assert.equal(Object.hasOwn(availabilityFailure, 'paypalRecoveryState'), false);
     merchize.setScenario('missing-sku');
-    const missingSku = await inRequest(cookie, row.orderToken, body);
+    const missingSku = await sendRequest(cookie, row.orderToken, body);
     assert.equal(missingSku.status, 503);
     const skuFailure = await missingSku.json();
     assert.equal(skuFailure.code, 'CHECKOUT_AVAILABILITY_UNVERIFIED');
@@ -4924,7 +4894,7 @@ describe('original checkout', () => {
     row = { ...row, capturePayload: { status: 'COMPLETED' } };
     const countBefore = writes.length;
     const lookupsBefore = provider.lookup.mock.callCount();
-    assert.equal((await inRequest(cookie, row.orderToken, body)).status, 409);
+    assert.equal((await sendRequest(cookie, row.orderToken, body)).status, 409);
     assert.equal(writes.length, countBefore);
     assert.equal(provider.lookup.mock.callCount(), lookupsBefore);
   });
@@ -5011,7 +4981,7 @@ describe('original checkout', () => {
     };
     for (const hasProviderOrder of [true, false]) {
       if (!hasProviderOrder) row = { ...row, paypalOrderId: null, status: 'error' };
-      const response = await inRequest(
+      const response = await sendRequest(
         cookie,
         row.orderToken,
         body,
@@ -5305,31 +5275,6 @@ describe('server boundary', () => {
       },
       body: JSON.stringify(input),
     });
-  }
-
-  function inRequest<T>(req: NextRequest, run: () => Promise<T>) {
-    const store = createRequestStoreForAPI(
-      req,
-      req.nextUrl,
-      { tags: [], expirationsByCacheKind: new Map() },
-      undefined,
-      undefined,
-      undefined,
-    );
-    return workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
-      workUnitAsyncStorage.run(store, run),
-    );
-  }
-
-  async function accountCookie(userId: string) {
-    const now = Math.floor(Date.now() / 1000);
-    const token = (type: string) =>
-      `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ token_type: type, user_id: userId, iat: now - 1, exp: now + 300 })).toString('base64url')}.test`;
-    const built = await buildAuthSessionCookies({
-      accessToken: token('access'),
-      refreshToken: token('refresh'),
-    });
-    return built.cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
   }
 
   test('browser verification claims never authorize intent creation', async (t) => {
@@ -6248,17 +6193,6 @@ describe('shop transactional email', () => {
 });
 
 describe('status access', () => {
-  async function accountCookie(userId: string) {
-    const now = Math.floor(Date.now() / 1000);
-    const token = (kind: string) =>
-      `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ token_type: kind, user_id: userId, iat: now - 1, exp: now + 300 })).toString('base64url')}.test`;
-    const result = await buildAuthSessionCookies({
-      accessToken: token('access'),
-      refreshToken: token('refresh'),
-    });
-    return result.cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
-  }
-
   test('status access follows saved ownership and recovered viewer scope without exposing private details', async (t) => {
     const previousClient = global.__paypalTxLedger__;
     const previousSecret = process.env.SESSION_SECRET;
@@ -6309,18 +6243,8 @@ describe('status access', () => {
         `http://localhost:3001/next-api/paypal/tx-ledger/payments/${row.orderToken}/status`,
         { headers: { cookie } },
       );
-      const requestStore = createRequestStoreForAPI(
-        request,
-        request.nextUrl,
-        { tags: [], expirationsByCacheKind: new Map() },
-        undefined,
-        undefined,
-        undefined,
-      );
-      const response = await workAsyncStorage.run({ route: '/test' } as WorkStore, () =>
-        workUnitAsyncStorage.run(requestStore, () =>
-          status(request, { params: Promise.resolve({ orderToken: row.orderToken }) }),
-        ),
+      const response = await inRequest(request, () =>
+        status(request, { params: Promise.resolve({ orderToken: row.orderToken }) }),
       );
       assert.equal(response.headers.get('cache-control'), 'private, no-store');
       assert.equal(response.headers.get('set-cookie'), null);

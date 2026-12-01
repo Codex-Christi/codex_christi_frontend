@@ -6,6 +6,35 @@ The [account](#synthetic-account-journey-checks) and [storefront](#storefront-pr
 sections below contain the commands previously listed in `sitewide/account-README.md` and
 `sitewide/storefront-README.md` in the November review records.
 
+## Review results
+
+Each checker prints its results directory. A routine run gets a fresh directory under the system
+temporary directory. To compare runs or keep evidence for a handoff, set `UI_REVIEW_REPORT_ROOT`
+to a directory you want to retain. Use a fresh root for a new review. Reuse the same root and label
+when resuming a partial run. The preview build directories use their existing `*_OUT` settings.
+
+Keep the result JSON and the screenshots that establish a baseline, an approval or a failure.
+Record the relevant case, width and result in the owning guide. Historical proposals keep their
+recorded approval status.
+
+### November 2026 evidence
+
+The local archive `.deploy/reviews/ui-review-history-2026-11.bundle` preserves all 2,773
+original report files. On November 30, a restore matched every file's contents and executable
+bit. The working collection keeps the approval records, baselines, patches, galleries, recorded
+failures and account consolidation inputs. Of the intermediate screenshots, 285 have later
+passing captures of the same case and width, and 11 have byte-identical retained captures.
+Those 296 screenshots can be viewed in the archive with their original paths.
+
+To browse the complete collection, run this from the repository root. Git restores the evidence
+in a fresh temporary directory and prints the path to its review index.
+
+```sh
+review_copy=$(mktemp -d) &&
+  git clone --quiet --branch evidence ./.deploy/reviews/ui-review-history-2026-11.bundle "$review_copy" &&
+  printf '%s\n' "$review_copy/README.md"
+```
+
 ## Synthetic component previews
 
 ```sh
@@ -13,7 +42,7 @@ node --import tsx scripts/ui-review/build.mjs
 UI_REVIEW_LABEL=after node scripts/ui-review/check.mjs
 ```
 
-The first command builds an isolated preview in the system temporary directory. The second serves it on a temporary loopback port, checks 320px, 375px, and 1280px layouts, and writes screenshots and findings to `reports/ui-review/after/`. It uses synthetic orders and mocked tracking responses. It checks order navigation, the delivery anchor, busy and copied states, and admin clipboard failure and success. All external browser requests are blocked. It does not add routes to the application or change access rules.
+The first command builds an isolated preview in the system temporary directory. The second serves it on a temporary loopback port, checks 320px, 375px, and 1280px layouts, and writes screenshots and findings under `after/` in the results directory. It uses synthetic orders and mocked tracking responses. It checks order navigation, the delivery anchor, busy and copied states, and admin clipboard failure and success. All external browser requests are blocked. It does not add routes to the application or change access rules.
 
 Use `UI_REVIEW_OUT` on both commands to choose another preview directory. Use `UI_REVIEW_LABEL` to keep separate result folders.
 
@@ -25,7 +54,7 @@ With the existing app running on port 3001:
 node scripts/ui-review/check-app.mjs
 ```
 
-This checks eight public pages at three widths and writes `reports/ui-review/running-app/`. It uses a fresh browser context, a synthetic local USD currency cookie, anonymous session responses, and a synthetic confirmation status. Other service calls, form submissions, prefetches, and remote browser requests are blocked. The script does not sign in, visit real order history, submit a payment, or contact a fulfillment service. The mobile menu opens with Enter and closes with Escape, with focus returning to the opener.
+This checks eight public pages at three widths and writes `running-app/` under the results root. It uses a fresh browser context, a synthetic local USD currency cookie, anonymous session responses, and a synthetic confirmation status. Other service calls, form submissions, prefetches, and remote browser requests are blocked. The script does not sign in, visit real order history, submit a payment, or contact a fulfillment service. The mobile menu opens with Enter and closes with Escape, with focus returning to the opener.
 
 A comma-separated `UI_REVIEW_APP_CASES`, such as `home,cart-empty`, checks selected cases and replaces their entries in an existing result file. Omit it for a full final run. Review server-side reads before adding routes; browser request blocking cannot intercept a provider call made inside the local server.
 
@@ -48,7 +77,7 @@ address changes exist only in the preview.
 The second command serves the preview on loopback, supplies product-option responses and serves
 country flags from the installed icon package. It blocks other external requests. It writes
 screenshots, axe WCAG A/AA findings, overflow, errors, action states and modal keyboard checks
-to `reports/ui-review/sitewide/account-final/`. Use `ACCOUNT_UI_CASES` for comma-separated names
+under `sitewide/account-final/` in the results root. Use `ACCOUNT_UI_CASES` for comma-separated names
 from the [case list](sitewide/account-cases.mjs), `ACCOUNT_UI_WIDTHS` for widths, and
 `ACCOUNT_UI_LABEL` for the output folder. Live auth, authorization, provider delivery and
 persistence require separate checks.
@@ -77,7 +106,7 @@ components consume synchronous fixtures and keep their original view markup. The
 uses the project's Tailwind configuration, CSS Modules and local Inter, OCR, Nico and Trade fonts.
 
 The checker starts a temporary loopback server, checks 320px, 375px and 1280px by default,
-writes to `reports/ui-review/sitewide/storefront-after/` and stops the server. Images must
+writes to `sitewide/storefront-after/` under the results root and stops the server. Images must
 finish loading except in the deliberate failure case. It serves the USA flag from an installed
 SVG and blocks other external requests. This run covers rendered UI and local handlers.
 Live catalog data, payment, fulfillment, durable storage synchronization, server authorization,

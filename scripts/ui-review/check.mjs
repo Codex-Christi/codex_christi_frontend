@@ -1,15 +1,14 @@
 import { createServer } from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
-import { localPlaywright } from './playwright.mjs';
+import { localPlaywright, reviewReportDirectory } from './playwright.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const out = process.env.UI_REVIEW_OUT || '/private/tmp/codex-christi-ui-review';
-const reports = path.join(root, 'reports/ui-review', process.env.UI_REVIEW_LABEL || 'baseline');
-await mkdir(reports, { recursive: true });
+const reports = await reviewReportDirectory(process.env.UI_REVIEW_LABEL || 'baseline');
 const playwright = await localPlaywright();
 const server = createServer(async (req, res) => {
   const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
