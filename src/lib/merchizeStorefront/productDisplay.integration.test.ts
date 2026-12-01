@@ -1,42 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import Database from 'better-sqlite3';
-import { merchizeCatalogPrisma as db } from '@/lib/prisma/shop/merchize/merchizeCatalogPrisma';
+import { createCatalogFixture } from '@/lib/merchizeCatalog/catalogIntegrationFixture';
 import { MerchizeProviderError } from './providerErrors';
 import { STRICT_STOREFRONT_PROVIDER_TIMEOUT_MS } from './strictLiveProduct';
 
 test('product display uses bounded, ISR-compatible reads and never mistakes outages for missing products', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'storefront-display-test-'));
-  const previous = { ...process.env };
-  const originalFetch = globalThis.fetch;
-  Object.assign(process.env, {
-    MERCHIZE_OFFLINE_CATALOG_DATABASE_URL: `file:${join(dir, 'catalog.db')}`,
+  const { db } = await createCatalogFixture(t, {
     MERCHIZE_BASE_URL: 'https://display.example',
-    MERCHIZE_API_KEY: 'fixture',
   });
-  t.after(async () => {
-    globalThis.fetch = originalFetch;
-    await db.$disconnect();
-    for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
-    Object.assign(process.env, previous);
-    await rm(dir, { recursive: true, force: true });
-  });
-  new Database(join(dir, 'catalog.db')).close();
-  execFileSync(
-    process.execPath,
-    [
-      'node_modules/prisma/build/index.js',
-      'db',
-      'push',
-      '--schema',
-      'prisma/shop/merchize/priceCatalog.prisma',
-    ],
-    { env: process.env, stdio: 'pipe' },
-  );
   const { fetchBaseProduct, storefrontSnapshotCacheSeconds } =
     await import('@/app/shop/product/[id]/productDetailsSSR');
   const product = {

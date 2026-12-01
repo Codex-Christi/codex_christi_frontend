@@ -353,6 +353,14 @@ Use Yarn. These checks do not rebuild the app or restart the running dev server:
 yarn lint
 yarn tsc --noEmit --pretty false --incremental false
 yarn test:storefront
+```
+
+Run the four SQLite integration suites on demand from an isolated checkout with installed
+dependencies and the generated catalog client. Their [shared fixture](../src/lib/merchizeCatalog/catalogIntegrationFixture.ts)
+creates one disposable database per test process and removes it afterward. All 22 cases passed
+with this setup on November 30, 2026.
+
+```sh
 SESSION_SECRET=storefront-integration-fixture-secret-32 \
 ADMIN_SESSION_SECRET=storefront-integration-admin-secret-32 \
 NEXT_PUBLIC_DJANGO_API_BASE_URL=https://django.example/api/v1 \
@@ -360,9 +368,7 @@ node --require next/dist/server/node-environment --conditions=react-server --imp
 ```
 
 For a production check, run `yarn build` (Turbopack) in a clean or isolated checkout,
-not against the `.next` directory of a running dev server. Integration tests create
-and remove their own temporary SQLite databases; keep these regression tests,
-but remove disposable manual harnesses and demo routes after checking a change.
+not against the `.next` directory of a running dev server. Remove disposable manual harnesses and demo routes after checking a change.
 
 The asset tests check current files against the recorded hashes and quality
 evidence. They do **not** launch a browser, remeasure SSIM, or prove today's CLS.
