@@ -1,6 +1,7 @@
 import type { HistoryOrder } from '@/lib/shop/orderHistory/model';
 import type { DeliveryMilestone } from '@/lib/shop/orderHistory/deliveryTimeline';
 import type { CustomerPostPurchaseStage } from '@/lib/shop/checkout/customerPostPurchaseStage';
+import type { CustomerOrderPackage } from '@/lib/shop/checkout/customerOrderStatus';
 
 export type TrackingOrder = HistoryOrder & {
   customerName: string | null;
@@ -31,9 +32,4 @@ export type TrackingDetail = {
 };
 export type TrackingScope =
   { kind: 'account'; userId: string } | { kind: 'email'; email: string; reference: string | null };
-export type TrackingPackage = {
-  carrier: string | null;
-  status: string;
-  trackingNumber: string | null;
-  trackingUrl: string | null;
-};
+export type TrackingPackage = CustomerOrderPackage;

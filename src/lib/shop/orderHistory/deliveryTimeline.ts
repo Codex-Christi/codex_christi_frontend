@@ -38,15 +38,21 @@ export function projectDeliveryTimeline(
   });
   if (!packages.length) return { milestones, packages: [] };
 
-  const packageProgress = Array.isArray(match?.package_progresses)
-    ? match.package_progresses.map(object)
-    : [];
+  const packageCounts = new Map<string, number>();
+  for (const { providerPackageName: name } of packages) {
+    if (name) packageCounts.set(name, (packageCounts.get(name) ?? 0) + 1);
+  }
+  const progressByName = new Map<string, unknown>();
+  if (Array.isArray(match?.package_progresses)) {
+    for (const raw of match.package_progresses) {
+      const row = object(raw);
+      if (typeof row?.name !== 'string' || packageCounts.get(row.name) !== 1) continue;
+      // More than one supplier row for this name makes its estimates ambiguous.
+      progressByName.set(row.name, progressByName.has(row.name) ? null : row.progress);
+    }
+  }
   const updates = packages.map(({ providerPackageName, ...pack }): DeliveryPackage => {
-    const matching = providerPackageName
-      ? packageProgress.filter((row) => row?.name === providerPackageName)
-      : [];
-    const uniquelyNamed = packages.filter((row) => row.providerPackageName === providerPackageName).length === 1;
-    const progress = matching.length === 1 && uniquelyNamed ? matching[0]?.progress : null;
+    const progress = providerPackageName ? progressByName.get(providerPackageName) : null;
     const estimate = (name: string) => {
       const step = uniqueProgressEvent(progress, name);
       const at = step?.status === 'pending' ? providerTimestamp(step.expected) : null;

@@ -4,14 +4,11 @@ import {
   isMerchizeFulfillmentOpsDatabaseConfigured,
 } from '@/lib/prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOpsPrisma';
 import {
+  customerMilestoneSelect,
   projectCustomerFulfillmentMilestone,
   type CustomerFulfillmentLookup,
   type SavedFulfillmentMilestone,
 } from '@/lib/shop/checkout/readCustomerFulfillmentMilestone';
-import {
-  shipmentSummary,
-  VERIFIED_MERCHIZE_DELIVERY_STATUS,
-} from '@/lib/merchizeFulfillmentOps/customerTracking';
 import { isMerchizeFulfillmentCanceled } from '@/lib/merchizeFulfillmentOps/status';
 import { projectDeliveryTimeline, type DeliveryMilestone } from '@/lib/shop/orderHistory/deliveryTimeline';
 import type { TrackingPackage } from './types';
@@ -24,28 +21,9 @@ export type TrackingSavedRow = Parameters<typeof projectCustomerFulfillmentMiles
   orderToken: string;
   djangoPaymentSaveCustomId: string;
 };
-const select = {
-  orderToken: true,
-  djangoPaymentSaveCustomId: true,
-  merchizeExternalOrderNumber: true,
-  merchizeIdentifier: true,
-  merchizeOrderCode: true,
-  merchizeProgressPayload: true,
-  merchizeTrackingPayload: true,
-  deliveryStatus: true,
-  lastProgressSyncAt: true,
-  pushVerifiedAt: true,
-  duplicateDetectedAt: true,
-  productionGateStatus: true,
-  addressReviewStatus: true,
-  lastReadinessCheckAt: true,
-  merchizeProductionReadinessPayload: true,
-  heldAt: true,
-  lastLookupAt: true,
-} as const;
 type Query = {
   where: { OR: Array<{ orderToken: string; djangoPaymentSaveCustomId: string }> };
-  select: typeof select;
+  select: typeof customerMilestoneSelect;
   take: number;
 };
 type Dependencies = {
@@ -69,7 +47,7 @@ export function createTrackingMilestoneReader(deps: Dependencies) {
             djangoPaymentSaveCustomId,
           })),
         },
-        select,
+        select: customerMilestoneSelect,
         take,
       });
       // A truncated result cannot rule out another matching row.
@@ -83,22 +61,11 @@ export function createTrackingMilestoneReader(deps: Dependencies) {
           continue;
         }
         seen.add(row.orderToken);
-        const milestone = projectCustomerFulfillmentMilestone(row, lookup.addressChangedAt);
+        const milestone = projectCustomerFulfillmentMilestone(row, lookup.addressChangedAt, true);
         if (!milestone) continue;
         const released =
           Boolean(row.pushVerifiedAt) && row.productionGateStatus === 'push_verified' &&
           !isMerchizeFulfillmentCanceled(row.deliveryStatus);
-        const packages =
-          released
-            ? shipmentSummary(row.merchizeTrackingPayload, row.merchizeExternalOrderNumber, {
-                orderDeliveryConfirmed: row.deliveryStatus === VERIFIED_MERCHIZE_DELIVERY_STATUS,
-              }).packages.map(({ carrier, status, trackingNumber, trackingUrl }) => ({
-                carrier,
-                status,
-                trackingNumber,
-                trackingUrl,
-              }))
-            : [];
         result.set(row.orderToken, {
           stage: milestone.stage,
           checkedAt: milestone.checkedAt,
@@ -108,7 +75,7 @@ export function createTrackingMilestoneReader(deps: Dependencies) {
             delivered: milestone.stage === 'delivered',
             onHold: milestone.onHold,
           }).milestones,
-          packages,
+          packages: milestone.packages ?? [],
         });
       }
       return result;

@@ -43,7 +43,7 @@ export type CustomerFulfillmentLookup = {
   addressChangedAt: Date | null;
 };
 
-const milestoneSelect = {
+export const customerMilestoneSelect = {
   orderToken: true,
   djangoPaymentSaveCustomId: true,
   merchizeExternalOrderNumber: true,
@@ -161,7 +161,7 @@ export async function readCustomerFulfillmentMilestones(
           djangoPaymentSaveCustomId,
         })),
       },
-      select: milestoneSelect,
+      select: customerMilestoneSelect,
       take,
     });
     // If the result may be truncated, we cannot rule out unseen duplicate rows.

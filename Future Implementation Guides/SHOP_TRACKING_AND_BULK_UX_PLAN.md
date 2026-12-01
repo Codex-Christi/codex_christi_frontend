@@ -86,6 +86,21 @@ It adds no tracking or bulk-page work. P0.6 implementation and the pending live/
 remain open. Source observations can include other chats' working changes; they do not establish
 that those changes are committed, deployed or owned by this chat.
 
+### Saved shipment checks
+
+Checkout and tracking read the same 17 saved fields and expose the same four package
+fields to buyers. Order history shows an estimate only when the package name matches
+one shipment and one supplier entry. Run the following from the project root to check
+the local fixtures for checkout access, saved tracking and package estimates.
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-reporter=tap \
+  --test-name-pattern='^(delivery timeline|tracking saved milestones|tracking reader|confirmation exposes only verified saved fulfillment milestones after checkout access)$' \
+  src/lib/shop/orderHistory/orderHistory.test.ts src/lib/shop/orderTracking/orderTracking.test.ts src/lib/shop/checkout/checkout.test.ts
+```
+
+On November 30, 2026, all 17 selected checks passed before and after sharing the shipment logic.
+
 ## 3. Research and design references
 
 The current shop and approved pages govern design. Local Lunacy files and the

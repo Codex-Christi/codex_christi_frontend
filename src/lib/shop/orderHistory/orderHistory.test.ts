@@ -160,6 +160,20 @@ describe('delivery timeline', () => {
       assert.equal(result.packages[0].estimatedShipmentAt, null);
       assert.equal(result.packages[0].estimatedDeliveryAt, null);
     }
+    const withDuplicate = projectDeliveryTimeline(
+      input,
+      [first, { ...first, id: 'another' }, second],
+      state,
+      now,
+    );
+    assert.deepEqual(
+      withDuplicate.packages.map((pack) => [pack.estimatedShipmentAt, pack.estimatedDeliveryAt]),
+      [
+        [null, null],
+        [null, null],
+        [null, estimate],
+      ],
+    );
   });
 
   test('an order delivery date requires completed progress and all-packages delivery evidence', () => {
