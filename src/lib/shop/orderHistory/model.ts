@@ -48,6 +48,20 @@ export const HISTORY_POST_CAPTURE_STATUSES = [
   STATUS.REFUNDED,
 ];
 
+// Include reported post-capture records even when damaged evidence requires review.
+export function purchaseWhere(): Prisma.PaypalIntentWhereInput {
+  return {
+    OR: [
+      { status: { in: HISTORY_POST_CAPTURE_STATUSES } },
+      ...[
+        ['status'],
+        ['purchaseUnits', '0', 'payments', 'captures', '0', 'status'],
+        ['purchase_units', '0', 'payments', 'captures', '0', 'status'],
+      ].map((path) => ({ capturePayload: { path, equals: 'COMPLETED' } })),
+    ],
+  };
+}
+
 export type HistoryFulfillment = {
   orderToken: string;
   reference: string;

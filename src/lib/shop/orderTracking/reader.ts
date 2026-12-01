@@ -5,7 +5,7 @@ import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureComplet
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import {
   historyListOrderSelect,
-  HISTORY_POST_CAPTURE_STATUSES,
+  purchaseWhere,
   toHistoryOrder,
 } from '@/lib/shop/orderHistory/model';
 import { customerPostPurchaseTitles } from '@/lib/shop/checkout/customerPostPurchaseStage';
@@ -38,19 +38,6 @@ type Dependencies = {
   rows: (query: TrackingQuery) => Promise<TrackingRow[]>;
   milestones: (orders: CustomerFulfillmentLookup[]) => Promise<Map<string, TrackingMilestone>>;
 };
-
-function purchaseWhere(): Prisma.PaypalIntentWhereInput {
-  return {
-    OR: [
-      { status: { in: HISTORY_POST_CAPTURE_STATUSES } },
-      ...[
-        ['status'],
-        ['purchaseUnits', '0', 'payments', 'captures', '0', 'status'],
-        ['purchase_units', '0', 'payments', 'captures', '0', 'status'],
-      ].map((path) => ({ capturePayload: { path, equals: 'COMPLETED' } })),
-    ],
-  };
-}
 
 function scopeWhere(scope: TrackingScope): Prisma.PaypalIntentWhereInput {
   if (scope.kind === 'account') return { userId: scope.userId };
