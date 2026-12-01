@@ -66,6 +66,7 @@ type ProductImageGalleryProps = {
   productMetaData?: BasicProductInterface['data'];
   initialImageUrls?: string[];
   initialOpen?: boolean;
+  initialIndex?: number;
 };
 
 const EMPTY_IMAGE_URLS: string[] = [];
@@ -74,13 +75,20 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
   productMetaData,
   initialImageUrls,
   initialOpen = false,
+  initialIndex = 0,
 }) => {
-  const [currentItem, setCurrentItem] = useState(0);
+  const [currentItem, setCurrentItem] = useState(initialIndex);
   const [open, setOpen] = useState(initialOpen);
   const [api, setApi] = useState<CarouselApi | null>(null);
+  const activePhotoButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
 
   // Back button support while fullscreen
   useLightboxHistory(open, () => setOpen(false));
+  useEffect(() => {
+    if (wasOpen.current && !open) activePhotoButton.current?.focus({ preventScroll: true });
+    wasOpen.current = open;
+  }, [open]);
 
   const matchingVariant = useCurrentVariant((s) => s.matchingVariant);
   const productDetailsContext = useContext(ProductDetailsContext);
@@ -142,13 +150,15 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
         <MainStage
           images={images}
           activeIndex={safeCurrentItem}
+          initialIndex={initialIndex}
           metaTitle={metadata?.title}
-          setOpen={setOpen}
+          onOpenFullscreen={() => setOpen(true)}
+          activePhotoButton={activePhotoButton}
           api={api}
           setApi={setApi}
           loader={loader}
         />
-        <ActionButtons productTitle={metadata?.title ?? 'Product'} setOpen={setOpen} />
+        <ActionButtons productTitle={metadata?.title ?? 'Product'} />
       </div>
 
       {/* Fullscreen Lightbox (no custom zoom UI) */}

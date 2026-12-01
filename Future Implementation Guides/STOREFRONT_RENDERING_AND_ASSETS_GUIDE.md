@@ -283,6 +283,21 @@ the interactive gallery, but it no longer queues the other large photos. Touchin
 clicking, or focusing the carousel prepares only the neighboring slides. Thumbnails,
 image settings, and fullscreen source images stay unchanged.
 
+[GalleryPhoto.tsx](../src/components/UI/Shop/ProductDetails/ProductImageGallery/GalleryPhoto.tsx)
+uses the same photo button before and after the carousel loads. Desktop hover
+magnifies the existing cover crop around the pointer, inside the photo frame.
+It does not change the size or colour controls, or request another image. The
+expand icon is part of the photo button: clicking, tapping, or activating it
+with the keyboard opens the existing uncropped fullscreen viewer. A first touch
+swipe opens the carousel on the next or previous photo, not in fullscreen. For fullscreen zoom checks,
+wait for the full image to load and decode; dimensions alone do not establish
+that zoom is ready.
+
+On November 30, 2026, local production-mode Chrome verified the crop, no new
+image requests on hover, and unobstructed options on desktop. Both domain paths
+passed fullscreen, variant and Back/Escape checks at desktop and mobile widths;
+mobile also passed first-swipe and fullscreen pinch checks.
+
 On November 30, 2026, a four-photo fixture in local production-mode Chrome used
 one main-image request after a scroll on each domain, down from three on mobile
 and two on desktop. All four thumbnails still loaded. Median time from swipe
