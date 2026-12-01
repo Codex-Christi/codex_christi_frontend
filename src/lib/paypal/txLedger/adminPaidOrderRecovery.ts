@@ -15,6 +15,14 @@ import {
 } from '@/lib/paypal/txLedger/processingPolicy';
 import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureCompletion';
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
+import {
+  asNumber,
+  asRecord,
+  asString,
+  formatRecoveryAmount,
+  getPath,
+  getRecoveryCaptureAmountLabel,
+} from '@/lib/paypal/txLedger/paymentReconciliationEvidence';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
 import { listCustomerNotificationsForOrder } from '@/lib/paypal/txLedger/customerNotificationOutbox';
@@ -64,7 +72,6 @@ import type {
   TimelineItem,
 } from '@/components/UI/Admin/dashboard/adminShopDashboardTypes';
 
-type JsonRecord = Record<string, unknown>;
 const SCANNER_RECOVERABLE_STATUSES = new Set<string>([
   PAYPAL_LEDGER_STATUS.CAPTURED,
   PAYPAL_LEDGER_STATUS.RECEIPT_UPLOADED,
@@ -87,28 +94,6 @@ export type ListAdminPaidOrderRecoveryRowsArgs = {
   page?: number;
   pageSize?: number;
 };
-
-function asRecord(value: unknown): JsonRecord | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : null;
-}
-
-function asNumber(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value)))
-    return Number(value);
-  return null;
-}
-
-function asString(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function getPath(root: unknown, path: Array<string | number>) {
-  return path.reduce<unknown>((current, key) => {
-    if (typeof key === 'number') return Array.isArray(current) ? current[key] : undefined;
-    return asRecord(current)?.[key];
-  }, root);
-}
 
 function needsProviderDetailSync(payload: unknown, merchizeOpsSyncStatus?: string | null) {
   const detailOrPushSyncedStatuses = new Set<string>([
@@ -135,40 +120,6 @@ function getMerchizeOrderCodeFromFulfillmentResponse(payload: unknown) {
     asString(getPath(payload, ['data', 'response_data', 'data', 'data', 'order_id'])) ??
     asString(getPath(payload, ['response_data', 'data', 'data', 'order_id']))
   );
-}
-
-function getCaptureAmount(capturePayload: unknown, fallbackCurrency?: string | null) {
-  const amountPaths = [
-    ['amount'],
-    ['sellerReceivableBreakdown', 'grossAmount'],
-    ['seller_receivable_breakdown', 'gross_amount'],
-    ['purchaseUnits', 0, 'payments', 'captures', 0, 'amount'],
-    ['purchase_units', 0, 'payments', 'captures', 0, 'amount'],
-  ];
-
-  for (const path of amountPaths) {
-    const amount = asRecord(getPath(capturePayload, path));
-    const value = asNumber(amount?.value);
-    const currency =
-      asString(amount?.currencyCode) ?? asString(amount?.currency_code) ?? fallbackCurrency;
-
-    if (value !== null && currency) {
-      try {
-        return new Intl.NumberFormat('en', {
-          style: 'currency',
-          currency,
-        }).format(value);
-      } catch {
-        return `${currency} ${value.toFixed(2)}`;
-      }
-    }
-  }
-
-  return '—';
-}
-
-function getRecoveryAmount(row: { capturePayload: unknown; initialCurrency: string | null }) {
-  return getCaptureAmount(row.capturePayload, row.initialCurrency);
 }
 
 function mapLedgerStatusToAdminStatus(status: string): PaidOrderRecoveryRow['status'] {
@@ -372,7 +323,7 @@ function mapLedgerRowToPaidOrderRecoveryRow(
     orderToken: row.orderToken,
     status: providerDetailSyncNeeded ? 'sync' : mapLedgerStatusToAdminStatus(row.status),
     customer: row.customerEmail || row.customerName,
-    amount: getRecoveryAmount(row),
+    amount: getRecoveryCaptureAmountLabel(row.capturePayload, row.initialCurrency) ?? '—',
     step: providerDetailSyncNeeded ? 'Provider Detail Sync' : getStepLabel(row.status),
     error: providerDetailSyncNeeded
       ? getProviderDetailSyncMessage({
@@ -815,7 +766,7 @@ function getLegacyCartItems(
       variant:
         variant || asString(itemDetail?.sku) || asString(itemDetail?.sku_seller) || 'Standard',
       quantity: asNumber(record?.quantity) ?? 1,
-      unitPrice: formatCurrency(unitPrice, currency),
+      unitPrice: formatRecoveryAmount(unitPrice, currency),
       image:
         asString(itemDetail?.image) ??
         (Array.isArray(itemDetail?.image_uris) ? asString(itemDetail.image_uris[0]) : null),
@@ -834,7 +785,7 @@ function getCanonicalOrderItems(snapshot: CanonicalOrderSnapshot): PaidOrderReco
       title: line.title,
       variant: variant || line.sellerSku || line.sku,
       quantity: line.quantity,
-      unitPrice: formatCurrency(Number(line.unitAmount.value), snapshot.currency),
+      unitPrice: formatRecoveryAmount(Number(line.unitAmount.value), snapshot.currency),
       image: line.imageUrl || null,
     };
   });
@@ -858,19 +809,6 @@ function getRecoveryOrderItems(
   return parsedSnapshot.snapshot
     ? getCanonicalOrderItems(parsedSnapshot.snapshot)
     : getLegacyCartItems(row.cartSnapshot, row.initialCurrency);
-}
-
-function formatCurrency(value: number, currency: string | null) {
-  if (!currency) return value.toFixed(2);
-
-  try {
-    return new Intl.NumberFormat('en', {
-      style: 'currency',
-      currency,
-    }).format(value);
-  } catch {
-    return `${currency} ${value.toFixed(2)}`;
-  }
 }
 
 function buildActivity(row: {
@@ -1328,7 +1266,7 @@ function buildDetail(
       amount:
         captureAmount === null
           ? null
-          : formatCurrency(
+          : formatRecoveryAmount(
               captureAmount,
               captureCompletion.amount?.currency ?? row.initialCurrency,
             ),

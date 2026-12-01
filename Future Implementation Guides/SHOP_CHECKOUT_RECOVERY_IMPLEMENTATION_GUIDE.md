@@ -377,6 +377,21 @@ Core capabilities:
 - Support a customer acknowledgement/update path for "keep me updated" events, so support can see when a customer chose not to place another order.
 - Optional future UX refinement: compare a compact current-cart fingerprint against unresolved ledger `cartSnapshot` rows after email ownership is verified. Use it to label the case as same cart, different cart, or unknown cart. This is not a blocker; it should change copy/severity only, not hide the warning that a paid checkout is still unresolved.
 
+### Recovery amount display
+
+The customer summary and both admin views use `getRecoveryCaptureAmountLabel()`.
+The customer label requires a currency in the capture. The admin views can fall back to
+the currency recorded at checkout. Payment verification applies its own evidence rules.
+
+On November 30, 2026, all four local recovery summary fixtures passed. To repeat the
+check from the repository root, run
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx \
+  --test --test-reporter=tap --test-name-pattern='map recovery checkout summary' \
+  src/lib/shop/checkout/checkout.test.ts
+```
+
 ## Known Learning Notes
 
 `status: { in: [...UNRESOLVED_PAID_STATUSES] }`
