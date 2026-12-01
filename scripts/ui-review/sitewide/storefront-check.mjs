@@ -1,16 +1,15 @@
 import { createServer } from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { localPlaywright } from '../playwright.mjs';
+import { localPlaywright, reviewReportDirectory } from '../playwright.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const label = process.env.STOREFRONT_REVIEW_LABEL || 'before';
 const out = process.env.STOREFRONT_REVIEW_OUT || `/private/tmp/codex-christi-storefront-${label}`;
-const report = path.join(root, 'reports/ui-review/sitewide', `storefront-${label}`);
-await mkdir(report, { recursive: true });
+const report = await reviewReportDirectory('sitewide', `storefront-${label}`);
 const fixtureImages = {
   'front.png': 'launch_merch_grid_rb_hoodie.png',
   'back.png': 'launch_merch_grid_ph4C_hoodie.png',

@@ -1,6 +1,6 @@
 import { readFile, writeFile, mkdir, copyFile, readdir, rename } from 'node:fs/promises';
 import path from 'node:path';
-const root = path.resolve('reports/ui-review/sitewide');
+const root = path.resolve(process.env.UI_REVIEW_REPORT_ROOT || 'reports/ui-review', 'sitewide');
 const rerunLabels = ['account-final-recheck', 'account-interactions-final', 'account-focus-audit'];
 const reruns = [];
 for (const label of rerunLabels)

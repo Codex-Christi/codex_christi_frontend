@@ -931,9 +931,30 @@ Rules:
 
 ### Clear Expired Checkout Recovery OTP Challenges
 
-Purpose:
+For the admin maintenance action, keep expired checkout recovery codes for 24 hours so
+support can investigate recent attempts. Show the number of rows deleted.
 
-- Remove expired recovery OTP rows and prevent OTP buildup.
+```ts
+await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
+  where: {
+    expiresAt: {
+      lt: new Date(Date.now() - 24 * 60 * 60_000),
+    },
+  },
+});
+```
+
+To remove all expired codes immediately, use the current time as the cutoff.
+
+```ts
+await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
+  where: {
+    expiresAt: {
+      lt: new Date(),
+    },
+  },
+});
+```
 
 ## Retry Decision Flow
 
@@ -961,35 +982,6 @@ flowchart TD
   R -->|"Yes"| Q["Use fulfillmentAddressOverride when present"]
   Q --> J
 ```
-
-Immediate deletion:
-
-```ts
-await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
-  where: {
-    expiresAt: {
-      lt: new Date(),
-    },
-  },
-});
-```
-
-Safer deletion with a debugging buffer:
-
-```ts
-await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
-  where: {
-    expiresAt: {
-      lt: new Date(Date.now() - 24 * 60 * 60_000),
-    },
-  },
-});
-```
-
-Default recommendation:
-
-- Use the safer 24-hour buffer in admin UI.
-- Show the number of rows deleted.
 
 ## Future Customer Acknowledgement Tracking
 
