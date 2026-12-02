@@ -37,3 +37,37 @@ availability results affect checkout. Run them from the same directory.
 ```sh
 node --import tsx --test src/components/UI/Shop/Cart/cartAvailability.test.ts
 ```
+
+## Responsive cart rows
+
+The full cart adapts to the width of its item list. Product names wrap in full, and
+size, color and unit price stay beside the thumbnail. Narrow cards place the
+quantity, removal and total below the product details. Wider cards move those
+controls beside the details. The narrowest layout uses a named trash button with
+a 44 px target. A divider separates items.
+
+While the cart checks item availability and shipping, the saved product rows
+stay visible. The order summary shows one status message and only the three
+amounts use placeholders. The confirmed prices fill the same spaces and the
+checkout action keeps its dimensions when it becomes available. An unavailable
+item or a failed check can add the space needed for its warning and next steps.
+
+On December 2, 2026, the fixture browser checks covered available, loading,
+unavailable and error states at 320, 375, 768, 1024 and 1440 px. The product
+rows, summary, amount rows and checkout action moved by 0 px when the quote
+arrived. The isolated preview reported no clipped controls, horizontal overflow,
+broken images or runtime errors. Its accessibility scan flagged the existing
+feedback link's color contrast. The cart suite above passed 67 tests, and the
+availability suite passed eight.
+
+The browser review used a temporary synthetic bundle built with
+`node --import tsx scripts/ui-review/sitewide/storefront-build.mjs` from the
+repository root. The generated fixture HTML defined `globalThis.__dirname = '/'`
+for one bundled dependency. With the same temporary `STOREFRONT_REVIEW_OUT`, run
+the cart cases on an isolated local preview:
+
+```sh
+STOREFRONT_REVIEW_CASES=cart,cart-loading,cart-unavailable,cart-error \
+STOREFRONT_REVIEW_WIDTHS=320,375,768,1024,1440 \
+node scripts/ui-review/sitewide/storefront-check.mjs
+```

@@ -204,6 +204,13 @@ try {
       errors.length = 0;
       blocked.length = 0;
       await visit(url);
+      if (name === 'cart-loading') {
+        await page.waitForFunction(() => window.__storefrontCartQuoteReview?.pending());
+        assert.equal(
+          await page.getByRole('button', { name: 'Proceed to Checkout', exact: true }).isDisabled(),
+          true,
+        );
+      }
       results.push(await capture(name));
       console.log(
         `${label} ${name} ${width}: axe ${
@@ -213,6 +220,74 @@ try {
             .join(',') || 'none'
         }`,
       );
+      if (name === 'cart-loading') {
+        const productRows = page.locator('article').filter({
+          has: page.getByRole('button', { name: 'Remove item from cart', exact: true }),
+        });
+        const measure = async (action) => ({
+          products: await productRows.evaluateAll((rows) =>
+            rows.map((row) => {
+              const { x, y, width, height } = row.getBoundingClientRect();
+              return { x, y, width, height };
+            }),
+          ),
+          action: await action.boundingBox(),
+          summary: await page
+            .getByRole('heading', { name: 'Order Summary', exact: true })
+            .locator('..')
+            .boundingBox(),
+          rows: await Promise.all(
+            [/^Subtotal$/, /^(Shipping estimate|Est\. Shipping Fee)/, /^Estimated Total$/].map(
+              (label) => page.getByText(label).locator('..').boundingBox(),
+            ),
+          ),
+        });
+        const before = await measure(
+          page.getByRole('button', { name: 'Proceed to Checkout', exact: true }),
+        );
+        assert(before.products.length > 0, 'The pending cart must contain product rows.');
+        await page.evaluate(() => window.__storefrontCartQuoteReview.release());
+        const checkoutLink = page.getByRole('link', {
+          name: 'Proceed to Checkout',
+          exact: true,
+        });
+        await checkoutLink.waitFor();
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+        assert.equal(await checkoutLink.getAttribute('href'), '/shop/checkout');
+        assert.equal(
+          await page.getByRole('button', { name: 'Proceed to Checkout', exact: true }).count(),
+          0,
+        );
+        const after = await measure(checkoutLink);
+        assert.equal(after.products.length, before.products.length);
+        const assertBounds = (previous, current, name) => {
+          assert(previous && current, `${name} must be rendered before and after the quote.`);
+          for (const dimension of ['x', 'y', 'width', 'height'])
+            assert(
+              Math.abs(previous[dimension] - current[dimension]) <= 1,
+              `${name} ${dimension} changed at ${width}px: ${previous[dimension]} → ${current[dimension]}`,
+            );
+        };
+        before.products.forEach((bounds, index) =>
+          assertBounds(bounds, after.products[index], `Cart row ${index + 1}`),
+        );
+        assertBounds(before.action, after.action, 'Checkout action');
+        assertBounds(before.summary, after.summary, 'Order summary');
+        before.rows.forEach((bounds, index) =>
+          assertBounds(bounds, after.rows[index], `Summary row ${index + 1}`),
+        );
+        interactions.push({
+          name: 'cart-loading-settles-without-layout-shift',
+          width,
+          passed: true,
+          before,
+          after,
+        });
+        results.push(await capture('cart-loading-settled'));
+      }
     }
     if (
       !dialogOnly &&

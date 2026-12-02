@@ -84,9 +84,31 @@ export function searchResults(_query: string, page = 1) {
     totalPages: state === 'empty' ? 1 : 3,
   };
 }
+
+declare global {
+  interface Window {
+    __storefrontCartQuoteReview: {
+      pending: () => boolean;
+      release: () => void;
+    };
+  }
+}
+
+let cartQuoteReleased = false;
+const pendingCartQuotes = new Set<() => void>();
+window.__storefrontCartQuoteReview = {
+  pending: () => pendingCartQuotes.size > 0,
+  release: () => {
+    cartQuoteReleased = true;
+    for (const resolve of pendingCartQuotes) resolve();
+    pendingCartQuotes.clear();
+  },
+};
+
 export async function cartOverview(cartItems: CartVariant[]) {
   const state = scenario();
-  if (state === 'loading') await new Promise(() => {});
+  if (state === 'loading' && !cartQuoteReleased)
+    await new Promise<void>((resolve) => pendingCartQuotes.add(resolve));
   return {
     cartItems,
     availabilityByVariantId: Object.fromEntries(

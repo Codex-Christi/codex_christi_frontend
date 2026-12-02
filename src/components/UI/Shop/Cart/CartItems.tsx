@@ -19,6 +19,7 @@ import {
   AlertDialogTitle,
 } from '@/components/UI/primitives/alert-dialog';
 import { getCartItemAvailability, type CartItemAvailabilityMap } from './cartAvailability';
+import styles from './CartRefinements.module.css';
 
 const CartItems: FC<{
   cartItems: CartVariant[];
@@ -61,11 +62,11 @@ const CartItems: FC<{
       title='Remove item from cart'
       name='Remove item from cart'
       disabled={removingId === variantId}
-      className='flex min-h-11 shrink-0 items-center gap-1 border-red-400 bg-transparent px-3 font-semibold text-red-400 hover:bg-destructive/30 hover:text-red-200'
+      className={`${styles.remove} flex min-h-11 min-w-11 shrink-0 items-center gap-1 border-red-400 bg-transparent font-semibold text-red-400 hover:bg-destructive/30 hover:text-red-200`}
       onClick={(event) => requestRemove(variantId, event.currentTarget)}
     >
-      <Trash2 className='h-4 w-4' />
-      <span>Remove</span>
+      <Trash2 className='h-4 w-4' aria-hidden='true' />
+      <span className={styles.removeLabel}>Remove</span>
     </Button>
   );
 
@@ -83,7 +84,6 @@ const CartItems: FC<{
         const availability = getCartItemAvailability(availabilityByVariantId, cartItem.variantId);
         const isUnavailable = availability.status === 'unavailable';
         const isUnverified = availability.status === 'unverified';
-        const isChecking = availability.status === 'checking';
         const productLookupKey = parentID || cartItem.slug;
         const productHref = `/shop/product/${encodeURIComponent(productLookupKey)}`;
 
@@ -95,34 +95,44 @@ const CartItems: FC<{
         );
 
         return (
-          <div
-            key={cartItem.variantId}
-            className={`my-3 grid w-full min-w-0 max-w-full select-none grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-4 bg-transparent sm:grid-cols-[90px_minmax(0,1fr)] sm:gap-x-4 [@container(min-width:36rem)]:grid-cols-[90px_minmax(0,1fr)_auto] [@container(min-width:36rem)]:gap-y-2
-            ${isUnavailable || isUnverified ? 'rounded-xl border border-amber-300/40 py-3' : ''}`}
-          >
+          <article key={cartItem.variantId} className={styles.item}>
             {image ? (
-              <CustomShopLink href={productHref} className='min-w-0 self-start'>
+              <CustomShopLink href={productHref} className={styles.thumbnail}>
                 <Image
                   src={image}
-                  className='aspect-square h-auto w-full rounded-xl object-cover object-top hover:cursor-pointer'
-                  width={90}
-                  height={90}
+                  className='aspect-square h-auto w-full rounded-lg object-cover object-top'
+                  width={76}
+                  height={76}
                   alt={title}
                 />
               </CustomShopLink>
             ) : (
-              <div aria-hidden='true' className='aspect-square rounded-xl bg-white/5' />
+              <div
+                aria-hidden='true'
+                className={`${styles.thumbnail} aspect-square rounded-lg bg-white/5`}
+              />
             )}
 
-            <section className='flex min-w-0 flex-col gap-2 text-left [overflow-wrap:anywhere]'>
+            <div
+              className={`${styles.details} flex min-w-0 flex-col gap-1 text-left [overflow-wrap:anywhere]`}
+            >
               <CustomShopLink href={productHref}>
-                <h3 className='min-w-0 text-base font-semibold leading-snug underline-offset-4 hover:underline sm:text-lg'>
+                <h2 className='text-base font-semibold leading-snug underline-offset-4 hover:underline sm:text-lg'>
                   {title}
-                </h3>
+                </h2>
               </CustomShopLink>
 
+              <SizeAndColorElem options={options} className='text-sm text-white/80' />
+              <p className='text-sm text-white/80'>
+                {linePrice ? (
+                  formatOrderMoney(linePrice.unitPriceNum, prices!.currency)
+                ) : (
+                  <GlobalProductPrice usdAmount={retail_price} />
+                )}{' '}
+                each
+              </p>
               {isUnavailable && (
-                <div role='status' className='mt-2 space-y-1 text-sm'>
+                <div role='status' className='mt-1 space-y-0.5 text-sm'>
                   <p className='font-bold text-amber-200'>No longer available</p>
                   <CustomShopLink
                     href={productHref}
@@ -134,47 +144,26 @@ const CartItems: FC<{
               )}
 
               {isUnverified && (
-                <p role='status' className='mt-2 text-sm font-semibold text-amber-200'>
+                <p role='status' className='mt-1 text-sm font-semibold text-amber-200'>
                   Availability could not be verified. Please refresh before checkout.
                 </p>
               )}
+            </div>
 
-              {isChecking && (
-                <p role='status' className='mt-2 text-sm text-white/70'>
-                  Checking availability…
-                </p>
-              )}
-
-              <h4 className='min-w-0 text-sm text-white sm:text-base'>
-                Price:{' '}
-                {linePrice ? (
-                  formatOrderMoney(linePrice.unitPriceNum, prices!.currency)
-                ) : (
-                  <GlobalProductPrice usdAmount={retail_price} />
-                )}{' '}
-                (each)
-              </h4>
-              <SizeAndColorElem
-                options={options}
-                className='min-w-0 max-w-full text-sm [overflow-wrap:anywhere]'
-              />
-            </section>
-
-            <div className='col-span-2 ml-auto flex min-w-0 max-w-full flex-col items-end gap-2 [@container(min-width:36rem)]:contents'>
-              <div className='flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2 [@container(min-width:36rem)]:col-start-3 [@container(min-width:36rem)]:row-start-1 [@container(min-width:36rem)]:self-center'>
+            <div className={styles.actions}>
+              <div className='flex min-w-0 max-w-full flex-wrap items-center gap-2'>
                 <ItemQuantityComponent
-                  className='flex'
                   cartItem={cartItem}
                   disableIncrement={isUnavailable}
                   onRequestRemove={(trigger) => requestRemove(cartItem.variantId, trigger)}
                 />
                 {renderRemoveButton(cartItem.variantId)}
               </div>
-              <p className='max-w-full text-right text-base font-semibold [overflow-wrap:anywhere] [@container(min-width:36rem)]:col-start-3 [@container(min-width:36rem)]:row-start-2'>
+              <p className='ml-auto max-w-full text-right text-base font-semibold tabular-nums [overflow-wrap:anywhere]'>
                 Total: {lineTotal}
               </p>
             </div>
-          </div>
+          </article>
         );
       })}
 
