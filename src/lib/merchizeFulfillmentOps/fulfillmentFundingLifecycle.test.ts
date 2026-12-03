@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { type TestContext, describe } from 'node:test';
+import { checkPayPalScanLog } from '../../../scripts/deployment/check-paypal-scan-log.mjs';
 import { finalizeCanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/canonicalize';
 import type { CanonicalOrderSnapshotDraft } from '@/lib/paypal/orderSnapshot/types';
 import { buildRegistrationSummaries } from './merchizeMapper';
@@ -82,6 +87,50 @@ import { isMerchizeFulfillmentPushEnabled } from './pushPolicy';
 import { spawnSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { getAddressCorrectionFeedback } from './addressCorrectionFeedback';
+
+test('Leaseweb cron log check distinguishes success, partial runs, failures, and missed runs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'paypal-cron-fixture-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, 'cron.log');
+  const now = new Date('2026-12-03T09:00:00Z');
+  const header = 'PayPal reconciliation then recovery (curl exit / HTTP)\n';
+  const success = header + '0 200\n0 200\n';
+  const check = () => checkPayPalScanLog(log, () => +now);
+  function write(text: string, ageMinutes = 0) {
+    const time = new Date(+now - ageMinutes * 60_000);
+    writeFileSync(log, text);
+    utimesSync(log, time, time);
+  }
+
+  assert.equal(check().status, 'missing');
+  write(success);
+  assert.deepEqual(check(), {
+    status: 'ok', updatedUtc: now.toISOString(), reconciliation: 'ok', recovery: 'ok',
+  });
+  write(success + header + '0 200\n0 207\n');
+  assert.equal(check().status, 'partial');
+  assert.equal(check().recovery, 'partial');
+  write(success + header + '28 000\n0 200\n');
+  assert.equal(check().status, 'failed');
+  assert.equal(check().reconciliation, 'failed');
+  write(success + 'PayPal scanner or credential unavailable\n');
+  assert.equal(check().status, 'failed');
+  write(success + header + '0 200\n');
+  assert.equal(check().status, 'incomplete');
+  write(success, 35);
+  assert.equal(check().status, 'overdue');
+  write(success, -1);
+  assert.equal(check().status, 'invalid-clock');
+
+  const cli = 'scripts/deployment/check-paypal-scan-log.mjs';
+  write(success, 0);
+  utimesSync(log, new Date(), new Date());
+  assert.equal(JSON.parse(execFileSync(process.execPath, [cli, log], { encoding: 'utf8' })).status, 'ok');
+  assert.throws(
+    () => execFileSync(process.execPath, [cli, join(dir, 'missing.log')], { encoding: 'utf8' }),
+    { status: 1, stdout: '{"status":"missing"}\n' },
+  );
+});
 
 describe('Merchize push policy', () => {
   test('production release requires an explicit enabled setting', (t) => {

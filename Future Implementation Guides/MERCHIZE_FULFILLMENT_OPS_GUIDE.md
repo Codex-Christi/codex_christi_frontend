@@ -758,6 +758,80 @@ charges, provider writes, or emails. Before live PayPal, prove both scheduled ca
 independently on Leaseweb, alert on overdue or partial runs, and rehearse a restart with
 isolated services. Keep per-order locks even if the scheduler also prevents overlapping runs.
 
+### Check the Leaseweb PayPal cron log
+
+The transfer chat reported the production environment reload and root crontab install on
+December 3, 2026. Keep the environment rollback copy until the first run is verified. The
+one half-hour entry uses the running frontend and calls reconciliation before recovery. Do
+not also install the earlier private worker. A fresh pair of `0 200` results proves both
+requests returned successfully, not that any order was eligible or completed.
+
+From a checked-out release on Leaseweb, an operator with read access to the log can run:
+
+```sh
+node scripts/deployment/check-paypal-scan-log.mjs /var/log/codexchristi/paypal-ledger-scanners.log
+```
+
+This only reads the end of the log. It never calls the job, a payment provider, or Neon.
+Exit `0` means both operations returned HTTP `200` in the latest complete record and the
+log was written less than 35 minutes ago: 30 minutes for the schedule plus five for the
+job to finish. Exit `1` means to investigate. It distinguishes partial HTTP `207`, failure,
+incomplete output, missing or unreadable log, and an overdue result. It prints only summary
+states and the file's last write time, not lines from the log. Do not touch or append
+unrelated text to this log to refresh it. This is a file freshness check, not a record of the
+exact start time. A monitor on the same host cannot alert during a full host outage; use an
+independent observer for that. Nothing here installs a timer or chooses an alert destination.
+
+From the repository root, test with a temporary fake log and no outbound network:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Leaseweb cron log check' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+**December 3 offline check:** Fresh success, HTTP `207`, transport failure, scanner disabled,
+truncated output, stale success, missing log, and a future file timestamp all returned the
+expected result. The command returned a nonzero exit for a missing log. No host alert was installed.
+
+### Live PayPal build and rollback checklist
+
+Prepare this without changing the current sandbox storefront:
+
+1. **Prove recovery on the deployed release.** Match the running revision to the tested
+   recovery changes and check both scheduled calls on the intended data target. Verify the
+   current pending queue and observe a controlled deployed sandbox checkout recover with
+   the browser closed. Check capture, receipt, Django handoff, supplier release evidence,
+   and the test inbox for duplicates. Use isolated downstream targets, or obtain explicit
+   approval and agree on supplier cost before any real downstream write.
+2. **Resolve old sandbox work before switching modes.** A production database target is
+   not proof of a live PayPal payment. The current paid-order scanner checks saved capture
+   evidence but does not query by a stored PayPal mode, and payment reconciliation uses
+   the active mode's credentials. Review unfinished sandbox orders, pending approvals and
+   queued notices. Require a verified way to keep sandbox or unknown-mode rows out of
+   live release and reconciliation before enabling live payments. Keep existing records.
+3. **Build the browser and server settings as a pair.** The browser needs
+   `NEXT_PUBLIC_PAYPAL_PAYMENT_MODE=live` and `NEXT_PUBLIC_PAYPAL_LIVE_CLIENT_ID` at build time.
+   At deployment, the server needs matching `PAYPAL_PAYMENT_MODE=live`,
+   `PAYPAL_LIVE_CLIENT_ID`, the live secret, and the live production webhook ID for that app.
+   The public client ID must match its server counterpart. Keep signature verification
+   required. Use the normal image and runtime preflight; reloading the existing sandbox
+   image with live server settings is not a cutover. Keep secrets out of build outputs,
+   logs and chat. The [webhook guide](PAYPAL_WEBHOOK_REGISTRATION_AND_RECOVERY_GUIDE.md)
+   describes registration and processing ownership.
+4. **Keep rollback ready before opening checkout.** Preserve the previous image, matching
+   runtime configuration and receipt. Record who can pause new checkout, and who will
+   reconcile already approved, captured or uncertain live orders with live PayPal if the
+   rollout is stopped. Do not switch the server to sandbox while live orders still need
+   recovery unless that separate live recovery path is ready. Verify a known-good image
+   and its matching settings together. Do not roll back by restoring an old payment database.
+5. **Open live checkout only after approval.** Keep the capture-route fast path and supplier
+   push settings as separately approved choices. Use one supervised checkout, with its
+   amount and downstream cost approved, and confirm one capture and one handoff before
+   opening up traffic. A timeout means reconcile the existing order before trying again.
+
+The existing public build-settings validator accepted a matching fake live client and rejected
+missing or mismatched mode/client settings on December 3. The server secret stayed out of the
+public export. This does not verify real live credentials, webhook delivery, or a deployed image.
+
 ## Admin evidence read model and request budget
 
 Implemented on 2026-07-22:
