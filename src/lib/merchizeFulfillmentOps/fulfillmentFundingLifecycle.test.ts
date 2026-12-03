@@ -10,6 +10,14 @@ import {
 } from './productionReadiness';
 import { projectAdminProviderTimeline } from './adminProviderTimeline';
 import {
+  adminDeliveryQueueHref,
+  adminDeliveryQueueWhere,
+  normalizeAdminDeliveryFilters,
+  projectAdminDeliveryRow,
+  readAdminDeliveryQueue,
+} from './adminDeliveryQueue';
+import { adminOrderDetailsPath, getAdminOrderBackLink } from '@/lib/admin/admin-paths';
+import {
   getMerchizeBuyerAddressExpectationFromLedger,
   getMerchizeBuyerAddressMismatchFields,
 } from './addressCorrectionVerification';
@@ -1107,6 +1115,137 @@ describe('Fulfillment operations', () => {
 
       assert.equal(readiness.status, 'already_pushed');
       assert.equal(readiness.providerPushState, 'pushed');
+    });
+  });
+
+  describe('Admin delivery queue', () => {
+    const now = new Date('2026-12-02T12:00:00Z');
+    const released = new Date('2026-11-28T12:00:00Z');
+    const shipmentAt = '2026-11-30T12:00:00Z';
+    const deliveredAt = '2026-12-01T10:00:00Z';
+    const ref = { code: 'TEST-DELIVERY', external_number: 'ORD-DELIVERY' };
+    const tracking = (...statuses: string[]) => ({
+      success: true,
+      data: statuses.map((shipment_status, index) => ({
+        ...ref,
+        _id: `fixture-package-${index}`,
+        name: `TEST-DELIVERY-F${index + 1}`,
+        tracking_number: `FIX-12345-${index}`,
+        shipment_status,
+      })),
+    });
+    const saved = {
+      id: 'saved-row', orderToken: 'fixture-order', merchizeOrderCode: ref.code,
+      merchizeExternalOrderNumber: ref.external_number, merchizeIdentifier: null,
+      pushVerifiedAt: released, duplicateDetectedAt: null, merchizeIsDeleted: false,
+      lastProgressSyncAt: now, lastTrackingSyncAt: now, heldAt: null,
+      deliveryStatus: 'tracking_available',
+      merchizeProgressPayload: { success: true, data: [{
+        ...ref,
+        order_progress: [
+          { event: 'in_production', status: 'done', actual: '2026-11-29T12:00:00Z' },
+          { event: 'shipment_started', status: 'done', actual: shipmentAt },
+          { event: 'delivered', status: 'pending', expected: deliveredAt },
+        ],
+      }] },
+      merchizeTrackingPayload: tracking('pre_transit'),
+    };
+
+    test('uses confirmed saved milestones and distinguishes labels, split delivery and delivered', () => {
+      const project = (changes: Partial<Parameters<typeof projectAdminDeliveryRow>[0]> = {}) =>
+        projectAdminDeliveryRow({ ...saved, ...changes }, now);
+      const label = project();
+      assert.equal(label.status, 'Label created');
+      assert.deepEqual(label.milestone, { label: 'Shipment started', at: new Date(shipmentAt).toISOString() });
+      assert.notEqual(label.milestone.at, label.progressCheckedAt);
+      assert.equal(project({ merchizeTrackingPayload: tracking('in_transit') }).status, 'In transit');
+      const split = project({ merchizeTrackingPayload: tracking('delivered', 'in_transit') });
+      assert.equal(split.status, 'Partially delivered');
+      assert.equal(split.deliveredPackages, 1);
+      assert.equal(split.packageCount, 2);
+      assert.equal(project({ merchizeTrackingPayload: tracking('delivered') }).status, 'Package delivery reported');
+      assert.equal(project({
+        deliveryStatus: VERIFIED_MERCHIZE_DELIVERY_STATUS,
+        merchizeTrackingPayload: tracking('delivered'),
+        merchizeProgressPayload: {
+          success: true, data: [{ ...ref, order_progress: [
+            { event: 'delivered', status: 'done', actual: deliveredAt },
+          ] }],
+        },
+      }).status, 'Delivered');
+      const mismatch = project({ merchizeTrackingPayload: { success: true, data: [
+        { _id: 'foreign', code: 'ANOTHER-ORDER', shipment_status: 'delivered' },
+      ] } });
+      assert.equal(mismatch.status, 'Shipment started');
+      assert.equal(mismatch.packageCount, 0);
+      assert.doesNotMatch(JSON.stringify(label), /FIX-12345|fixture-package|merchizeTrackingPayload/);
+    });
+
+    test('retains released exceptions and separates stale checks, missing tracking and cancellation', () => {
+      const stale = projectAdminDeliveryRow({
+        ...saved, lastProgressSyncAt: released, merchizeTrackingPayload: null, deliveryStatus: null,
+      }, now);
+      assert.deepEqual(stale.issues, ['Progress check over 48 hours old', 'Tracking not saved after shipment started']);
+      assert.equal(projectAdminDeliveryRow({ ...saved, heldAt: released }, now).status, 'On hold');
+      assert.equal(projectAdminDeliveryRow({
+        ...saved, merchizeTrackingPayload: tracking('failed_attempt'),
+      }, now).status, 'Delivery exception');
+      const cancelled = projectAdminDeliveryRow({ ...saved, deliveryStatus: 'cancelled' }, now);
+      assert.equal(cancelled.status, 'Fulfillment cancelled');
+      assert.deepEqual(cancelled.issues, []);
+      const duplicate = projectAdminDeliveryRow({ ...saved, duplicateDetectedAt: now }, now);
+      assert.equal(duplicate.status, 'Review order link');
+      assert.equal(duplicate.packageCount, 0);
+    });
+
+    test('requires verified releases, bounds reads and keeps delivery filters on the shared detail link', async (t) => {
+      const filters = normalizeAdminDeliveryFilters({ view: 'all', search: ' TEST ', page: '2' });
+      const view = adminDeliveryQueueHref(filters);
+      const order = new URL(adminOrderDetailsPath(saved.orderToken, view), 'https://admin.example.test');
+      assert.equal(order.pathname, '/admin/shop/orders/fixture-order');
+      assert.equal(getAdminOrderBackLink(order.searchParams.get('back')).href, view);
+      const attention = adminDeliveryQueueWhere(normalizeAdminDeliveryFilters({}), now);
+      assert.deepEqual(attention.pushVerifiedAt, { not: null });
+      assert.match(JSON.stringify(attention), /failed_attempt/);
+      assert.match(JSON.stringify(attention), /shipment_started/);
+      assert.match(JSON.stringify(attention), /delivered_verified/);
+      const delivered = adminDeliveryQueueWhere(normalizeAdminDeliveryFilters({ view: 'delivered' }), now);
+      assert.match(JSON.stringify(delivered), /"deliveryStatus":"delivered_verified"/);
+
+      const env = {
+        SHOP_OPS_DATA_TARGET: 'dev',
+        PAYPAL_TX_LEDGER_NEON_BRANCH: 'dev',
+        PAYPAL_TX_LEDGER_NEON_POOLED_DB_DEV_STRING: 'postgresql://fake:fake@localhost:1/unused',
+        MERCHIZE_FULFILLMENT_OPS_NEON_POOLED_DB_DEV_STRING: 'postgresql://fake:fake@localhost:1/unused',
+      };
+      const previous = { ...process.env };
+      const previousOps = global.__merchizeFulfillmentOpsPrisma__;
+      for (const [key, value] of Object.entries(env)) process.env[key] = value;
+      t.after(() => {
+        for (const key of Object.keys(env)) {
+          if (previous[key] === undefined) delete process.env[key];
+          else process.env[key] = previous[key];
+        }
+        global.__merchizeFulfillmentOpsPrisma__ = previousOps;
+      });
+      const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected provider request'));
+      let reads = 0;
+      global.__merchizeFulfillmentOpsPrisma__ = {
+        merchizeFulfillmentOrder: {
+          async findMany(args: { where: unknown; skip: number; take: number }) {
+            reads++;
+            assert.deepEqual(args.where, adminDeliveryQueueWhere(filters, now));
+            assert.equal(args.skip, 25);
+            assert.equal(args.take, 26);
+            return Array.from({ length: 26 }, (_, index) => ({ ...saved, id: String(index) }));
+          },
+        },
+      } as unknown as NonNullable<typeof previousOps>;
+      const result = await readAdminDeliveryQueue(filters);
+      assert.equal(result?.rows.length, 25);
+      assert.equal(result.hasNext, true);
+      assert.equal(reads, 1);
+      assert.equal(fetch.mock.callCount(), 0);
     });
   });
 

@@ -4,10 +4,12 @@ export const ADMIN_LOGOUT_PATH = '/admin/logout';
 export const ADMIN_TRANSFER_ACCEPT_PATH = '/admin/transfer/accept';
 export const ADMIN_PAID_ORDER_RECOVERY_PATH = '/admin/shop/paid-order-recovery';
 export const ADMIN_ORDER_DETAILS_PREFIX = '/admin/shop/orders/';
+export const ADMIN_DELIVERY_RECONCILIATION_PATH = '/admin/shop/delivery-reconciliation';
 
 const orderBackLabels = new Map([
   ['/admin/shop', 'Back to shop overview'],
   [ADMIN_PAID_ORDER_RECOVERY_PATH, 'Back to paid order recovery'],
+  [ADMIN_DELIVERY_RECONCILIATION_PATH, 'Back to delivery & reconciliation'],
   ['/admin/shop/paypal-reconciliation', 'Back to PayPal reconciliation'],
 ]);
 
