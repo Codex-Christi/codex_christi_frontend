@@ -765,6 +765,9 @@ December 3, 2026. Keep the environment rollback copy until the first run is veri
 one half-hour entry uses the running frontend and calls reconciliation before recovery. Do
 not also install the earlier private worker. A fresh pair of `0 200` results proves both
 requests returned successfully, not that any order was eligible or completed.
+The first observed launch stopped at the container settings check. The transfer chat
+prepared a corrected command that timestamps the two results; verify the next run after
+installing it before marking either call healthy.
 
 From a checked-out release on Leaseweb, an operator with read access to the log can run:
 
@@ -773,14 +776,14 @@ node scripts/deployment/check-paypal-scan-log.mjs /var/log/codexchristi/paypal-l
 ```
 
 This only reads the end of the log. It never calls the job, a payment provider, or Neon.
-Exit `0` means both operations returned HTTP `200` in the latest complete record and the
-log was written less than 35 minutes ago: 30 minutes for the schedule plus five for the
-job to finish. Exit `1` means to investigate. It distinguishes partial HTTP `207`, failure,
-incomplete output, missing or unreadable log, and an overdue result. It prints only summary
-states and the file's last write time, not lines from the log. Do not touch or append
-unrelated text to this log to refresh it. This is a file freshness check, not a record of the
-exact start time. A monitor on the same host cannot alert during a full host outage; use an
-independent observer for that. Nothing here installs a timer or chooses an alert destination.
+Exit `0` means both operations returned HTTP `200` in the latest complete record less than
+35 minutes ago: 30 minutes for the schedule plus five for the job to finish. Exit `1` means
+to investigate. It distinguishes partial HTTP `207`, failure, incomplete output, missing
+or unreadable log, and an overdue result. It reports summary states and the result time,
+not lines from the log. The updated cron entry records a timestamp; the older format falls
+back to the file's last write time. Do not touch or append unrelated text to refresh the log.
+A monitor on the same host cannot alert during a full host outage; use an independent
+observer for that. Nothing here installs a timer or chooses an alert destination.
 
 From the repository root, test with a temporary fake log and no outbound network:
 
@@ -791,6 +794,7 @@ env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-
 **December 3 offline check:** Fresh success, HTTP `207`, transport failure, scanner disabled,
 truncated output, stale success, missing log, and a future file timestamp all returned the
 expected result. The command returned a nonzero exit for a missing log. No host alert was installed.
+The timestamped fixture also proved that touching an old log cannot make a stamped run look fresh.
 
 ### Live PayPal build and rollback checklist
 

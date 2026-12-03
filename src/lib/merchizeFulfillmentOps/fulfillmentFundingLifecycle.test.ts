@@ -122,6 +122,18 @@ test('Leaseweb cron log check distinguishes success, partial runs, failures, and
   write(success, -1);
   assert.equal(check().status, 'invalid-clock');
 
+  const timedHeader = '2026-12-03T01:00:00-08:00 PayPal reconciliation then recovery\n';
+  write(timedHeader + '0 200\n0 200\n');
+  assert.deepEqual(check(), {
+    status: 'ok', updatedUtc: now.toISOString(), reconciliation: 'ok', recovery: 'ok',
+  });
+  write(timedHeader.replace('01:00', '00:00') + '0 200\n0 200\n');
+  assert.equal(check().status, 'overdue', 'A newer file timestamp cannot make an old run fresh');
+  write(timedHeader + '0 207\n0 200\n');
+  assert.equal(check().reconciliation, 'partial');
+  write(success + 'PayPal container settings check failed\n');
+  assert.equal(check().status, 'failed');
+
   const cli = 'scripts/deployment/check-paypal-scan-log.mjs';
   write(success, 0);
   utimesSync(log, new Date(), new Date());
