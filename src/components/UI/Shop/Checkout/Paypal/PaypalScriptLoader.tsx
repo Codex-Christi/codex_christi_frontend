@@ -1,4 +1,5 @@
 import { Spinner } from '@/components/UI/primitives/spinner';
+import { getPublicPayPalPaymentMode } from '@/lib/paypal/publicPayPalConfig';
 import { PayPalScriptOptions } from '@paypal/paypal-js';
 import {
   DISPATCH_ACTION,
@@ -107,9 +108,10 @@ const PayPalScriptLoader: FC<{
     intent,
     currency,
     'enable-funding': enableFunding,
-    'buyer-country': buyerCountry,
+    'buyer-country': checkoutCountry,
     'data-sdk-integration-source': dataSdkIntegrationSource,
   } = options;
+  const buyerCountry = getPublicPayPalPaymentMode() === 'sandbox' ? checkoutCountry : undefined;
 
   const nextOptions = useMemo<PayPalScriptOptions>(
     () => ({
@@ -117,7 +119,7 @@ const PayPalScriptLoader: FC<{
       components,
       enableFunding,
       intent,
-      buyerCountry,
+      ...(buyerCountry ? { buyerCountry } : {}),
       currency,
       dataNamespace: PAYPAL_NAMESPACE,
       dataSdkIntegrationSource,

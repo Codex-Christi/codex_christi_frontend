@@ -836,6 +836,23 @@ The existing public build-settings validator accepted a matching fake live clien
 missing or mismatched mode/client settings on December 3. The server secret stayed out of the
 public export. This does not verify real live credentials, webhook delivery, or a deployed image.
 
+#### PayPal browser SDK options
+
+The PayPal script loader sends `buyer-country` only in sandbox, as required by the
+[PayPal SDK configuration](https://developer.paypal.com/sdk/js/v5/configuration#buyer-country).
+Live lets PayPal determine funding eligibility. The shop's shipping destination and checkout
+currency are unchanged.
+
+From the repository root, rerun both modes with fake client IDs and no PayPal requests:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='PayPal SDK configuration' src/components/UI/Shop/Checkout/checkoutUI.test.ts
+```
+
+Both cases passed on December 3, 2026. The real SDK loader generated the expected script URLs
+without fetching the scripts. Only sandbox set `buyer-country` or reloaded the SDK after a
+shipping-country change.
+
 #### PayPal payment-mode isolation
 
 New checkout attempts record the server's PayPal mode before sending the create-order request.

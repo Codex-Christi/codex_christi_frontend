@@ -1,6 +1,6 @@
 export type PublicPayPalPaymentMode = 'sandbox' | 'live';
 
-function getPublicPayPalPaymentMode(): PublicPayPalPaymentMode {
+export function getPublicPayPalPaymentMode(): PublicPayPalPaymentMode {
   const configured = (process.env.NEXT_PUBLIC_PAYPAL_PAYMENT_MODE ?? '').toLowerCase();
 
   if (configured === 'live') return 'live';

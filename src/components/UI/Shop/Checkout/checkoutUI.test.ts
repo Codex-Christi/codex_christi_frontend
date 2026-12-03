@@ -963,6 +963,77 @@ describe('Payment review', () => {
   });
 });
 
+describe('PayPal SDK configuration', () => {
+  for (const paymentMode of ['sandbox', 'live'] as const) {
+    test(`uses the matching client ID and sends buyer-country only in sandbox (${paymentMode})`, async () => {
+      const result = await build({
+        stdin: {
+          resolveDir: process.cwd(),
+          loader: 'tsx',
+          contents: `
+          const assert = require('node:assert/strict');
+          const { JSDOM } = require('jsdom');
+          const React = require('react');
+
+          async function verify() {
+            // Scripts are neither fetched nor executed by this document.
+            const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: 'https://shop.example.test/' });
+            globalThis.window = dom.window;
+            globalThis.self = dom.window;
+            globalThis.document = dom.window.document;
+            globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+            globalThis.fetch = async () => assert.fail('The SDK fixture must stay offline');
+            const { createRoot } = require('react-dom/client');
+            const { getPublicPayPalClientId } = require('./src/lib/paypal/publicPayPalConfig');
+            const Loader = require('./src/components/UI/Shop/Checkout/Paypal/PaypalScriptLoader').default;
+            const root = createRoot(document.getElementById('app'));
+            const sandbox = ${paymentMode === 'sandbox'};
+            async function render(country) {
+              await React.act(async () => {
+                root.render(<Loader mode="paypal_buttons" options={{
+                  clientId: getPublicPayPalClientId(),
+                  components: 'buttons,card-fields',
+                  intent: 'authorize',
+                  currency: 'CAD',
+                  'buyer-country': country,
+                }}><span>Payment options</span></Loader>);
+              });
+              const scripts = [...document.querySelectorAll('script[src]')]
+                .filter((script) => new URL(script.src).pathname === '/sdk/js');
+              assert.equal(scripts.length, 1);
+              const params = new URL(scripts[0].src).searchParams;
+              assert.equal(params.get('client-id'), sandbox ? 'fixture-sandbox' : 'fixture-live');
+              assert.equal(params.get('currency'), 'CAD');
+              assert.equal(params.get('intent'), 'authorize');
+              assert.equal(params.get('buyer-country'), sandbox ? country : null);
+              return scripts[0];
+            }
+            const before = await render('CA');
+            const after = await render('US');
+            assert.equal(before === after, !sandbox, 'Live country changes must not reload the SDK');
+            await React.act(async () => root.unmount());
+            dom.window.close();
+            console.log('PayPal SDK configuration passed');
+          }
+          verify().catch((error) => { console.error(error); process.exitCode = 1; });
+          `,
+        },
+        define: {
+          'process.env.NEXT_PUBLIC_PAYPAL_PAYMENT_MODE': JSON.stringify(paymentMode),
+          'process.env.NEXT_PUBLIC_PAYPAL_SANDBOX_CLIENT_ID': '"fixture-sandbox"',
+          'process.env.NEXT_PUBLIC_PAYPAL_LIVE_CLIENT_ID': '"fixture-live"',
+        },
+        bundle: true,
+        write: false,
+        platform: 'node',
+        packages: 'external',
+        jsx: 'automatic',
+      });
+      runCheckoutFixture(result.outputFiles[0].text, /PayPal SDK configuration passed/);
+    });
+  }
+});
+
 describe('Recovering a payment attempt', () => {
   test('the original purchase action returns focus to the saved review without reloading or clearing consent', async () => {
     const result = await build({
