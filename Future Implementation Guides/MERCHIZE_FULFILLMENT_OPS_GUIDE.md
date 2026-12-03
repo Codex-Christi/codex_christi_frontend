@@ -1682,6 +1682,101 @@ This checks the named admin timeline cases with fake replies and no network. The
 also checked successful, empty, and failed history reads at 320 and 1280 pixels, keyboard access,
 and no tracking-history requests on initial render. The on-demand view has not been deployed.
 
+##### Shared admin order details (Pass 1)
+
+- **Order details** lives at `/admin/shop/orders/{orderToken}` and reuses the existing admin
+  evidence and actions. It requires the same `shop.view` permission and looks up the exact
+  order token. Paid Order Recovery remains a queue, not another detail screen.
+- In-app links open the shared record from the recovery queue and PayPal reconciliation.
+  Shop Overview links to the queues. The order detail's back link only accepts local admin
+  routes for shop operations. Recovery links
+  preserve search, status, page and page size. Recovery actions refresh the shared detail.
+- The old order-detail URL redirects to the shared record. No email templates, receipt
+  endpoints, buyer access rules, or release logic changed. The delivery queue and support
+  integration are separate passes.
+
+From the repository root, build the existing admin review and run its three order-detail cases:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" node --import tsx scripts/ui-review/sitewide/admin-build.mjs
+env -i PATH="$PATH" HOME="$HOME" UI_REVIEW_LOCALHOST_3001=1 UI_REVIEW_CASES=order-detail-blocked,order-detail-delivered,order-detail-legacy UI_REVIEW_PHASE=order-details node --import tsx scripts/ui-review/sitewide/admin-check.mjs
+```
+
+The browser presents `http://localhost:3001` URLs but routes every allowed request to the
+isolated fixture server. It does not replace or contact the app already on port 3001. Fake
+admin access and order data are used; PayPal, Django, Merchize, mail and databases are not called.
+
+**December 2, 2026:** All nine checks passed at 320, 375 and 1280 pixels. The blocked order
+offered post-payment recovery, then returned to the selected filters and page. The delivered
+order showed its package without offering recovery or release. The old URL reached the same
+shared detail. TypeScript, scoped lint and 39 selected fulfillment tests passed locally.
+
+##### Delivery & reconciliation queue (Pass 2)
+
+Open **Shop Ops → Delivery & reconciliation**. The queue reads the selected, aligned fulfillment
+database and requires the same `shop.view` permission as Order details. **All released** includes
+every local fulfillment record with verified release evidence, including finished and cancelled
+ones. A pending or acknowledged push alone does not qualify. **Delivered** uses the saved
+verified-delivery status and still checks matching progress and packages before showing a
+whole-order delivery label.
+
+**Needs attention** opens by default. It finds saved holds, duplicated or deleted provider
+records, progress not checked in 48 hours, shipment started without saved tracking, and explicit
+carrier exceptions saved in tracking snapshots. The 48-hour check is an admin review rule, not a
+delivery estimate or a trigger to email a buyer. A label does not mean transit, and one delivered
+package does not mean the whole order was delivered. Each row separates its last confirmed
+milestone from when progress was checked and tracking was saved.
+
+Search by order token or provider reference. Orders are paged at 25 rows, with one bounded
+database read per page and no external requests, writes, new tables, jobs, or automatic refresh.
+An unavailable database is shown separately from an empty queue. An order opens the existing
+**Order details → Fulfillment evidence** section; Back restores the delivery tab, search, and
+page. Use that detail for full carrier history and any existing authorized recovery action.
+The queue itself cannot retry payment, change the order, or release it.
+
+From the repository root, run the three fake-data queue tests:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Admin delivery queue' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+Run the same admin review build above, then set
+`UI_REVIEW_CASES=delivery-queue,delivery-queue-unavailable,order-detail-blocked,order-detail-delivered,order-detail-legacy`
+and `UI_REVIEW_PHASE=delivery-queue` in the admin browser command. The fake browser pass used
+`UI_REVIEW_LOCALHOST_3001=1` so the URL matched local development while the live app on that port
+received no requests. **December 2, 2026:** 15 browser cases at 320, 375 and 1280 pixels, three
+queue tests, and 40 selected checkout/recovery tests passed. The real database filter and the
+live schedule were not exercised. Support-ticket creation is later work.
+
+##### Shop Overview queue totals (Pass 3)
+
+**Shop Ops → Shop Overview** counts saved rows from the selected, aligned Shop Ops databases:
+
+- **Open orders** counts all visible failed, attention, recovery, pending and provider-sync
+  cases, not just the first 25 rows. It opens **Paid Order Recovery** with the same Open orders
+  filter. Completed rows are still available in All statuses.
+- **Needs attention** and **All released** use the exact filters of the respective Delivery &
+  reconciliation views. The same released order may be in both counts. An unverified release
+  does not count in either.
+- **In current review** is the PayPal reconciliation tool's existing bounded batch, not a payment
+  ledger total. It opens the PayPal reconciliation tool. This pass does not change the scanner
+  or expand its candidate reads.
+
+Zero means the query succeeded and found no matching rows. Unavailable means the count could
+not be read; other counts remain visible. When the data targets are not aligned, the overview
+does not read the queues. Webhooks and Storefront health are links only; the overview does not
+refresh provider data, update webhook bindings, or load either destination in advance.
+
+Run the saved regression cases from the repository root:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Admin shop overview|Admin delivery queue|Admin provider timeline|Paid order recovery priority' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts src/lib/paypal/txLedger/djangoHandoff.test.ts
+```
+
+**December 2, 2026:** 15 selected offline tests passed. The local admin browser fixture checked
+populated, empty, partly unavailable and unaligned data at 320, 375 and 1280 pixels. All 12
+cases passed link, accessibility and overflow checks. Keyboard activation reached Open orders
+and All released. No live service, database, or provider was contacted.
 
 ##### Read-only follow-up: release not confirmed
 

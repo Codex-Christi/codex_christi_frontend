@@ -36,7 +36,7 @@ export type PaidOrderRecoveryRow = {
   needsProviderDetailSync?: boolean;
 };
 
-export type PaidOrderRecoveryStatusFilter = PaidOrderRecoveryRow['status'] | 'all';
+export type PaidOrderRecoveryStatusFilter = PaidOrderRecoveryRow['status'] | 'all' | 'open';
 
 export type PaidOrderRecoveryFilters = {
   search: string;

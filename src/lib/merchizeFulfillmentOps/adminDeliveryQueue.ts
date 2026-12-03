@@ -241,6 +241,13 @@ export function projectAdminDeliveryRow(order: SavedDelivery, now: Date) {
   };
 }
 
+export async function countAdminDeliveryQueue(view: DeliveryView) {
+  if (!isMerchizeFulfillmentOpsDatabaseConfigured()) return null;
+  return getMerchizeFulfillmentOpsPrisma().merchizeFulfillmentOrder.count({
+    where: adminDeliveryQueueWhere(normalizeAdminDeliveryFilters({ view }), new Date()),
+  });
+}
+
 export async function readAdminDeliveryQueue(filters: DeliveryFilters) {
   if (!isMerchizeFulfillmentOpsDatabaseConfigured()) return null;
   const now = new Date();

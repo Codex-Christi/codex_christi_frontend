@@ -12,11 +12,17 @@ import { projectAdminProviderTimeline } from './adminProviderTimeline';
 import {
   adminDeliveryQueueHref,
   adminDeliveryQueueWhere,
+  countAdminDeliveryQueue,
   normalizeAdminDeliveryFilters,
   projectAdminDeliveryRow,
   readAdminDeliveryQueue,
 } from './adminDeliveryQueue';
 import { adminOrderDetailsPath, getAdminOrderBackLink } from '@/lib/admin/admin-paths';
+import {
+  countOpenAdminPaidOrderRecoveryRows,
+  listAdminPaidOrderRecoveryRows,
+  normalizePaidOrderRecoveryFilters,
+} from '@/lib/paypal/txLedger/adminPaidOrderRecovery';
 import { projectAdminShipmentHistory, resolveAdminShipmentPackage } from './adminPackageProgress';
 import { getMerchizePackageShipmentHistory } from './merchizeClient';
 import {
@@ -1248,6 +1254,86 @@ describe('Fulfillment operations', () => {
       assert.equal(result.hasNext, true);
       assert.equal(reads, 1);
       assert.equal(fetch.mock.callCount(), 0);
+    });
+  });
+
+  describe('Admin shop overview', () => {
+    test('counts all open recovery cases with the same filter as the paged queue', async (t) => {
+      const previous = global.__paypalTxLedger__;
+      t.after(() => { global.__paypalTxLedger__ = previous; });
+      const updatedAt = new Date('2026-12-02T12:00:00Z');
+      const statuses = ['failed', 'attention', 'recovery', 'pending', 'sync'];
+      const orders = ['completed', ...Array.from({ length: 41 }, (_, index) =>
+        statuses[index % statuses.length]), 'attention'].map((adminRecoveryStatus, index) => ({
+        orderToken: `fake-order-${index}`, adminRecoveryStatus, customerEmail: 'buyer@example.test',
+        isQueueVisible: index !== 42, updatedAt,
+      }));
+      const table = fixtureTable(orders);
+      let pageReads = 0;
+      global.__paypalTxLedger__ = {
+        paidOrderRecoveryProjection: {
+          count: table.count,
+          async findMany({ where, skip, take }: { where: Row; skip: number; take: number }) {
+            pageReads++;
+            return (await table.findMany({ where })).slice(skip, skip + take);
+          },
+        },
+      } as unknown as NonNullable<typeof previous>;
+
+      assert.equal(await countOpenAdminPaidOrderRecoveryRows(), 41);
+      assert.equal(pageReads, 0);
+      const filters = normalizePaidOrderRecoveryFilters({ status: 'open' });
+      assert.equal(filters.status, 'open');
+      const first = await listAdminPaidOrderRecoveryRows({ filters });
+      const second = await listAdminPaidOrderRecoveryRows({ filters, page: 2 });
+      assert.equal(first.pagination.totalRows, 41);
+      assert.equal(first.rows.length, 25);
+      assert.equal(second.rows.length, 16);
+      assert.deepEqual(new Set([...first.rows, ...second.rows].map(({ status }) => status)), new Set(statuses));
+      assert.equal((await listAdminPaidOrderRecoveryRows()).pagination.totalRows, 42);
+    });
+
+    test('counts all and attention delivery views without loading package rows', async (t) => {
+      const now = new Date('2026-12-02T12:00:00Z');
+      t.mock.timers.enable({ apis: ['Date'], now });
+      const env = {
+        SHOP_OPS_DATA_TARGET: 'dev',
+        PAYPAL_TX_LEDGER_NEON_POOLED_DB_DEV_STRING: 'postgresql://fake:fake@localhost:1/unused',
+        MERCHIZE_FULFILLMENT_OPS_NEON_POOLED_DB_DEV_STRING: 'postgresql://fake:fake@localhost:1/unused',
+      };
+      const previous = { ...process.env };
+      const previousOps = global.__merchizeFulfillmentOpsPrisma__;
+      Object.assign(process.env, env);
+      t.after(() => {
+        for (const key of Object.keys(env)) {
+          if (previous[key] === undefined) delete process.env[key];
+          else process.env[key] = previous[key];
+        }
+        global.__merchizeFulfillmentOpsPrisma__ = previousOps;
+      });
+      const held = { pushVerifiedAt: now, heldAt: now };
+      const delivered = { pushVerifiedAt: now, deliveryStatus: VERIFIED_MERCHIZE_DELIVERY_STATUS };
+      const count = t.mock.fn(fixtureTable([
+        ...Array.from({ length: 29 }, () => held),
+        ...Array.from({ length: 12 }, () => delivered),
+        { pushVerifiedAt: null, heldAt: now },
+      ]).count);
+      global.__merchizeFulfillmentOpsPrisma__ = {
+        merchizeFulfillmentOrder: {
+          count,
+          findMany() { assert.fail('Overview should not read order rows'); },
+        },
+      } as unknown as NonNullable<typeof previousOps>;
+
+      assert.equal(await countAdminDeliveryQueue('attention'), 29);
+      assert.equal(await countAdminDeliveryQueue('all'), 41);
+      assert.deepEqual(count.mock.calls.map(({ arguments: [args] }) => args.where), [
+        adminDeliveryQueueWhere(normalizeAdminDeliveryFilters({ view: 'attention' }), now),
+        adminDeliveryQueueWhere(normalizeAdminDeliveryFilters({ view: 'all' }), now),
+      ]);
+      delete process.env.MERCHIZE_FULFILLMENT_OPS_NEON_POOLED_DB_DEV_STRING;
+      assert.equal(await countAdminDeliveryQueue('all'), null);
+      assert.equal(count.mock.callCount(), 2);
     });
   });
 

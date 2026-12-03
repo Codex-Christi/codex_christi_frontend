@@ -21,6 +21,7 @@ type PaidOrderRecoveryQueuePanelProps = {
 
 const statusFilterOptions: Array<{ value: PaidOrderRecoveryStatusFilter; label: string }> = [
   { value: 'all', label: 'All statuses' },
+  { value: 'open', label: 'Open orders' },
   { value: 'failed', label: 'Failed' },
   { value: 'attention', label: 'Attention' },
   { value: 'recovery', label: 'Recovery' },

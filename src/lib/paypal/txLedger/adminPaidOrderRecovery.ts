@@ -81,6 +81,7 @@ const DEFAULT_ADMIN_RECOVERY_PAGE_SIZE = 25;
 const ADMIN_RECOVERY_PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
 const ADMIN_RECOVERY_STATUS_FILTERS = new Set<PaidOrderRecoveryStatusFilter>([
   'all',
+  'open',
   'failed',
   'recovery',
   'pending',
@@ -186,7 +187,11 @@ function buildPaidOrderRecoveryWhere(filters: PaidOrderRecoveryFilters) {
     isQueueVisible: true,
   };
 
-  if (filters.status !== 'all') where.adminRecoveryStatus = filters.status;
+  if (filters.status === 'open') {
+    where.adminRecoveryStatus = { in: ['failed', 'attention', 'recovery', 'pending', 'sync'] };
+  } else if (filters.status !== 'all') {
+    where.adminRecoveryStatus = filters.status;
+  }
 
   if (filters.search) {
     const search = filters.search;
@@ -357,7 +362,7 @@ function mapProjectionRowToPaidOrderRecoveryRow(row: {
 
   return {
     orderToken: row.orderToken,
-    status: status === 'all' ? 'pending' : status,
+    status: status === 'all' || status === 'open' ? 'pending' : status,
     customer: row.customerEmail || row.customerName,
     amount: row.paidAmountLabel ?? '—',
     step: row.recoveryStage ?? 'In Progress',
@@ -1319,6 +1324,12 @@ function buildDetail(
       checkoutSurfaceLabel: row.checkoutSurfaceLabel,
     },
   };
+}
+
+export async function countOpenAdminPaidOrderRecoveryRows() {
+  return paypalTxLedger.paidOrderRecoveryProjection.count({
+    where: buildPaidOrderRecoveryWhere({ search: '', status: 'open' }),
+  });
 }
 
 export async function listAdminPaidOrderRecoveryRows({
