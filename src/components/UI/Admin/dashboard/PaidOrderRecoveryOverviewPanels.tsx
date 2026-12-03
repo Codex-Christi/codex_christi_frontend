@@ -164,7 +164,7 @@ export function PaidOrderRecoveryCaseSummary({
         <div className='flex flex-wrap items-start justify-between gap-4'>
           <div className='min-w-0'>
             <p className='text-xs font-semibold uppercase tracking-[0.1em] text-cyan-100'>
-              Recovery case
+              Order summary
             </p>
             <h2 className='mt-2 text-3xl font-semibold tracking-tight text-white'>
               {recovery.supportRef}
@@ -352,7 +352,7 @@ export function PaidOrderRecoveryBlockerPanel({
                     : 'text-cyan-100',
               )}
             >
-              {isComplete ? 'Recovery complete' : hasCurrentBlocker ? 'Needs action' : 'Ready'}
+              {isComplete ? 'Processing complete' : hasCurrentBlocker ? 'Needs action' : 'Ready'}
             </p>
             <h3 className='mt-1 text-base font-semibold text-white'>{recovery.step}</h3>
           </div>
@@ -467,7 +467,7 @@ export function PaidOrderRecoveryPostPaymentPipeline({
       <div className='flex flex-wrap items-start justify-between gap-3 border-b border-white/10 px-4 py-4 sm:px-5'>
         <div>
           <p className='text-xs font-semibold uppercase tracking-[0.1em] text-cyan-100'>
-            Post-payment recovery
+            Order processing
           </p>
           <h3 className='mt-1 text-base font-semibold text-white'>Processing pipeline</h3>
           <p className='mt-1 text-sm leading-6 text-slate-300'>

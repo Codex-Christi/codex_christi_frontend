@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Eye, Filter, MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { ADMIN_PAID_ORDER_RECOVERY_PATH, adminOrderDetailsPath } from '@/lib/admin/admin-paths';
 import AdminGlassPanel from './AdminGlassPanel';
 import { AdminPaidOrderRecoveryStatusBadge } from './AdminStatusBadge';
 import type {
@@ -47,6 +48,9 @@ export default function PaidOrderRecoveryQueuePanel({
   const recoveryCount = rows.filter((row) => row.status === 'recovery').length;
   const latestRow = rows[0];
   const showFullControls = mobileMode === 'full-list';
+  const backTo = showFullControls
+    ? buildPaidOrderRecoveryHref({ filters, page: pagination.currentPage, pageSize: pagination.pageSize })
+    : '/admin/shop';
   const previousHref = buildPaidOrderRecoveryHref({
     filters,
     page: Math.max(1, pagination.currentPage - 1),
@@ -201,9 +205,9 @@ export default function PaidOrderRecoveryQueuePanel({
           {rows.length ? (
             rows.map((row) => (
               <Link
-                href={getPaidOrderRecoveryDetailHref(row)}
+                href={adminOrderDetailsPath(row.orderToken, backTo)}
                 key={row.supportRef}
-                aria-label={`Open ${row.supportRef} paid order recovery details`}
+                aria-label={`View order ${row.supportRef}`}
                 data-testid={`admin-mobile-paid-order-recovery-${row.supportRef}`}
                 className='block w-full bg-slate-950/14 px-4 py-4 text-left transition hover:bg-white/[0.04]'
               >
@@ -288,8 +292,8 @@ export default function PaidOrderRecoveryQueuePanel({
                   <td className='px-4 py-3'>{row.updated}</td>
                   <td className='px-4 py-3'>
                     <Link
-                      href={getPaidOrderRecoveryDetailHref(row)}
-                      aria-label={`View ${row.supportRef}`}
+                      href={adminOrderDetailsPath(row.orderToken, backTo)}
+                      aria-label={`View order ${row.supportRef}`}
                       className='inline-flex min-w-[78px] items-center justify-center gap-2 rounded-lg border border-cyan-300/20 bg-cyan-300/[0.06] px-3 py-2 text-xs font-medium whitespace-nowrap text-cyan-100 transition hover:border-cyan-300/40 hover:bg-cyan-300/10'
                     >
                       <Eye size={15} />
@@ -365,10 +369,6 @@ function SourceBadge({ row }: { row: PaidOrderRecoveryRow }) {
   );
 }
 
-function getPaidOrderRecoveryDetailHref(row: PaidOrderRecoveryRow) {
-  return `/admin/shop/paid-order-recovery/${encodeURIComponent(row.orderToken)}`;
-}
-
 function PaginationLink({
   href,
   disabled,
@@ -421,5 +421,5 @@ function buildPaidOrderRecoveryHref({
 
   const query = params.toString();
 
-  return query ? `/admin/shop/paid-order-recovery?${query}` : '/admin/shop/paid-order-recovery';
+  return query ? `${ADMIN_PAID_ORDER_RECOVERY_PATH}?${query}` : ADMIN_PAID_ORDER_RECOVERY_PATH;
 }

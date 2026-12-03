@@ -11,6 +11,7 @@ import {
   Truck,
   Webhook,
 } from 'lucide-react';
+import { ADMIN_ORDER_DETAILS_PREFIX } from '@/lib/admin/admin-paths';
 import type {
   AdminDashboardAccess,
   AdminDashboardNavigationGroup,
@@ -142,11 +143,11 @@ const pageConfigs: Array<[prefix: string, config: AdminDashboardPageConfig]> = [
     },
   ],
   [
-    '/admin/shop/paid-order-recovery/',
+    ADMIN_ORDER_DETAILS_PREFIX,
     {
       section: 'shop-paid-order-recovery',
-      title: 'Paid Order Recovery Detail',
-      subtitle: 'Inspect timeline, provider state, failure context, and recovery actions',
+      title: 'Order details',
+      subtitle: 'Payment, fulfillment, delivery, and activity',
       searchPlaceholder: 'Search order tokens, support refs, customers...',
     },
   ],

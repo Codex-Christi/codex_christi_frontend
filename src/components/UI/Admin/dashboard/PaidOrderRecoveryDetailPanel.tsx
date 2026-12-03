@@ -71,11 +71,11 @@ export default function PaidOrderRecoveryDetailPanel({
     >
       {variant === 'panel' ? (
         <div className='flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-4 text-slate-300 sm:px-5'>
-          <div className='text-sm font-medium'>Paid Order Recovery</div>
+          <div className='text-sm font-medium'>Order details</div>
           {onClose ? (
             <button
               type='button'
-              aria-label='Close paid order recovery detail'
+              aria-label='Close order details'
               onClick={onClose}
               className='rounded-md p-1 text-slate-300 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200/60'
             >
@@ -95,7 +95,7 @@ export default function PaidOrderRecoveryDetailPanel({
 
         <div className='flex min-w-0 flex-col gap-4 xl:grid xl:grid-cols-2 xl:items-start'>
           <div className='contents xl:block xl:space-y-4'>
-            <section aria-label='Recovery case' className='order-1 min-w-0'>
+            <section aria-label='Order summary' className='order-1 min-w-0'>
               <PaidOrderRecoveryCaseSummary recovery={recovery} detail={detail} />
             </section>
             <section aria-label='Post-payment pipeline' className='order-4 min-w-0'>

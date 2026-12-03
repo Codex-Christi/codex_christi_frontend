@@ -2,6 +2,27 @@ export const ADMIN_ROOT_PATH = '/admin';
 export const ADMIN_UNLOCK_PATH = '/admin/unlock';
 export const ADMIN_LOGOUT_PATH = '/admin/logout';
 export const ADMIN_TRANSFER_ACCEPT_PATH = '/admin/transfer/accept';
+export const ADMIN_PAID_ORDER_RECOVERY_PATH = '/admin/shop/paid-order-recovery';
+export const ADMIN_ORDER_DETAILS_PREFIX = '/admin/shop/orders/';
+
+const orderBackLabels = new Map([
+  ['/admin/shop', 'Back to shop overview'],
+  [ADMIN_PAID_ORDER_RECOVERY_PATH, 'Back to paid order recovery'],
+  ['/admin/shop/paypal-reconciliation', 'Back to PayPal reconciliation'],
+]);
+
+export function getAdminOrderBackLink(value?: string | null) {
+  const href = value && value.length <= 2048 ? getSafeAdminReturnPath(value) : null;
+  const label = href ? orderBackLabels.get(href.split('?')[0]) : null;
+  return href && label
+    ? { href, label }
+    : { href: ADMIN_PAID_ORDER_RECOVERY_PATH, label: 'Back to paid order recovery' };
+}
+
+export function adminOrderDetailsPath(orderToken: string, back?: string) {
+  const path = ADMIN_ORDER_DETAILS_PREFIX + encodeURIComponent(orderToken);
+  return back ? `${path}?${new URLSearchParams({ back: getAdminOrderBackLink(back).href })}` : path;
+}
 
 export function buildAdminTransferAcceptancePath(challengeId: string) {
   return `${ADMIN_TRANSFER_ACCEPT_PATH}?${new URLSearchParams({ invitation: challengeId })}`;

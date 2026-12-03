@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import argon2 from 'argon2';
 import { revalidatePath } from 'next/cache';
+import { adminOrderDetailsPath } from '@/lib/admin/admin-paths';
 import {
   getActiveAdminUserByCodexUserId,
   getAdminUnlockRateLimit,
@@ -634,7 +635,7 @@ export async function runSelectedAdminPaidOrderRecoveryAction({
 
     revalidatePath('/admin/shop/paid-order-recovery');
     for (const orderToken of orderTokens) {
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
     }
 
     const completedCount = scan.results.filter((result) => result.ok).length;
@@ -702,7 +703,7 @@ export async function resendAdminRecoveryNotificationAction({
 
     const result = await resendAdminRecoveryNotification(notificationId);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     if (!result.ok) {
       return {
@@ -743,7 +744,7 @@ export async function suppressAdminRecoveryNotificationAction({
 
     await suppressAdminRecoveryNotification(notificationId);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     return {
       ok: true,
@@ -777,7 +778,7 @@ export async function resendCustomerNotificationAction({
 
     const result = await resendCustomerNotification(notificationId);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     if (!result.ok) {
       await writeAdminAuditLog({
@@ -912,7 +913,7 @@ export async function retryAdminPaidOrderRecoveryAction({
       triggerSource: 'manual_admin',
     });
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     const updated = await paypalTxLedger.paypalIntent.findUnique({
@@ -1105,7 +1106,7 @@ export async function retryAdminMerchizeFulfillmentAction({
       triggerSource: 'manual_admin',
     });
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     const updated = await paypalTxLedger.paypalIntent.findUnique({
@@ -1340,7 +1341,7 @@ export async function releaseMerchizeFulfillmentToProductionAction({
       triggerSource: 'manual_admin',
     });
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     const updated = await paypalTxLedger.paypalIntent.findUnique({
@@ -1573,7 +1574,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
       ]);
 
       await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
 
       return { ok: false, error: result.errorMessage };
     }
@@ -1616,7 +1617,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
         }),
       ]);
 
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       revalidatePath('/admin/shop/paid-order-recovery');
 
       return {
@@ -1663,7 +1664,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
       }),
     ]);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     return {
@@ -1808,7 +1809,7 @@ export async function syncAdminMerchizeProviderDetailsAction({
         outcome: 'success',
         metadata: { fulfillmentCanceled: true },
       });
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       revalidatePath('/admin/shop/paid-order-recovery');
       return {
         ok: true,
@@ -1851,7 +1852,7 @@ export async function syncAdminMerchizeProviderDetailsAction({
         adoptedVerifiedRelease,
       },
     });
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     if (!readiness.ok) {
@@ -2102,7 +2103,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
         },
       });
       await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       return {
         ok: false,
         error: `Correction was saved locally but Merchize was not updated: ${providerCorrection.error}`,
@@ -2141,7 +2142,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
         },
       });
       await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       return {
         ok: false,
         error: providerCorrection.providerUpdated
@@ -2183,7 +2184,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
     });
     await refreshPaidOrderRecoveryProjectionSafely(orderToken);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     return {
       ok: true,
@@ -2247,7 +2248,7 @@ export async function regeneratePaidOrderReceiptAction({
       metadata: { usedAddressCorrection: Boolean(row.fulfillmentAddressOverride) },
     });
     await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     return {
       ok: true,
       message: row.fulfillmentAddressOverride

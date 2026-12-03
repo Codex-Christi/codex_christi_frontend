@@ -1374,11 +1374,8 @@ export async function getAdminPaidOrderRecoveryDetail(
   orderToken: string,
   { includeLocalFirstPushReview = false } = {},
 ) {
-  const decodedOrderToken = decodeURIComponent(orderToken);
-  const row = await paypalTxLedger.paypalIntent.findFirst({
-    where: {
-      OR: [{ orderToken: decodedOrderToken }, { orderToken: { startsWith: decodedOrderToken } }],
-    },
+  const row = await paypalTxLedger.paypalIntent.findUnique({
+    where: { orderToken },
   });
 
   if (!row) return null;
@@ -1429,7 +1426,6 @@ export async function getAdminPaidOrderRecoveryDetail(
   }
   if (
     includeLocalFirstPushReview && !detail.importLinkedAt && !detail.importLinkHistoryUnavailable &&
-    row.orderToken === decodedOrderToken &&
     isLocalFirstPushLedgerCandidate(row) &&
     detail.retryMode === 'retry_merchize_fulfillment' &&
     (!row.postProcessingLockExpiresAt || row.postProcessingLockExpiresAt <= new Date())

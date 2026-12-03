@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
+import { adminOrderDetailsPath, getAdminOrderBackLink } from '@/lib/admin/admin-paths';
 import { CODEX_CHRISTI_FULFILLMENT_IDENTIFIER as identifier } from '@/lib/merchizeFulfillmentOps/fulfillmentIdentifier';
 import { checkUnconfirmedMerchizeImport } from '../checkUnconfirmedMerchizeImport';
 import { getAdminPaidOrderRecoveryDetail } from '../adminPaidOrderRecovery';
@@ -31,6 +32,15 @@ export async function checkTimedOutImportLookup(
   const token = String(paid.orderToken);
   const version = (paid.updatedAt as Date).toISOString();
   const checkOrder = () => checkUnconfirmedMerchizeImport(token, version);
+  await t.test('order details links keep recovery filters and reject off-site returns', () => {
+    const queue = '/admin/shop/paid-order-recovery?search=fixture&status=attention&page=2&pageSize=10';
+    const link = new URL(adminOrderDetailsPath(token, queue), 'https://admin.example.test');
+    assert.equal(link.pathname, `/admin/shop/orders/${token}`);
+    assert.equal(getAdminOrderBackLink(link.searchParams.get('back')).href, queue);
+    for (const target of ['https://external.example.test', '//external.example.test', '/admin/logout']) {
+      assert.equal(getAdminOrderBackLink(target).href, '/admin/shop/paid-order-recovery');
+    }
+  });
   await t.test(
     'opening Paid Order Recovery offers a check, not a retry or release',
     async (sub) => {
@@ -41,6 +51,7 @@ export async function checkTimedOutImportLookup(
       assert.equal(result.detail.retryMode, 'none');
       assert.equal(result.detail.requiresManualRelease, false);
       assert.equal(result.row.orderToken, token);
+      assert.equal(await getAdminPaidOrderRecoveryDetail(token.slice(0, -1)), null);
       assert.equal(wire.mock.callCount(), 0);
     },
   );
