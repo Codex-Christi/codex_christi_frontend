@@ -408,6 +408,16 @@ export async function getMerchizeOrderHistory(merchizeOrderId: string) {
   return merchizeRequest<unknown>(`/order/orders/${encodeURIComponent(merchizeOrderId)}/histories`);
 }
 
+export async function getMerchizePackageShipmentHistory(orderId: string, packageId: string) {
+  if (!process.env.MERCHIZE_API_KEY?.trim()) {
+    throw new MerchizeApiError('The Merchize shipment history read requires the server API key.');
+  }
+  return merchizeRequest<unknown>(
+    `/order/orders/${encodeURIComponent(orderId)}/fulfillments/${encodeURIComponent(packageId)}/shipment-status`,
+    { redirect: 'error' },
+  );
+}
+
 export async function getMerchizeOrderProgress(merchizeOrderId: string) {
   return merchizeRequest<unknown>(
     `/order/get-order-progress/${encodeURIComponent(merchizeOrderId)}`,

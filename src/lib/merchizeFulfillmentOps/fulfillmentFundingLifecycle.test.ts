@@ -17,6 +17,8 @@ import {
   readAdminDeliveryQueue,
 } from './adminDeliveryQueue';
 import { adminOrderDetailsPath, getAdminOrderBackLink } from '@/lib/admin/admin-paths';
+import { projectAdminShipmentHistory, resolveAdminShipmentPackage } from './adminPackageProgress';
+import { getMerchizePackageShipmentHistory } from './merchizeClient';
 import {
   getMerchizeBuyerAddressExpectationFromLedger,
   getMerchizeBuyerAddressMismatchFields,
@@ -1338,6 +1340,79 @@ describe('Fulfillment operations', () => {
         merchizeTrackingPayload: { success: true, data: tracking },
       };
     }
+
+    test('admin carrier history is package-scoped and keeps confirmed scans separate from progress', async (t) => {
+      const orderId = '12345678901234567890abcd';
+      const packageId = 'abcdef123456789012345678';
+      const tracking = { ...firstTracking, _id: packageId };
+      const fulfilled = {
+        ...packageRow([firstPackage], [tracking]),
+        merchizeOrderId: orderId,
+        merchizeIdentifier: null,
+        pushVerifiedAt: now,
+        duplicateDetectedAt: null,
+        merchizeIsDeleted: false,
+      };
+      assert.deepEqual(resolveAdminShipmentPackage(fulfilled, firstName), { orderId, packageId });
+      for (const candidate of [
+        { ...fulfilled, pushVerifiedAt: null },
+        { ...fulfilled, duplicateDetectedAt: now },
+        { ...fulfilled, merchizeIsDeleted: true },
+        { ...fulfilled, merchizeTrackingPayload: packageRow([], [{ ...tracking, code: 'WRONG' }]).merchizeTrackingPayload },
+        { ...fulfilled, merchizeTrackingPayload: packageRow([], [tracking, { ...tracking, _id: orderId }]).merchizeTrackingPayload },
+      ]) {
+        assert.equal(resolveAdminShipmentPackage(candidate, firstName), null);
+      }
+      assert.equal(resolveAdminShipmentPackage(fulfilled, secondName), null);
+
+      const later = '2026-11-14T12:00:00.000Z';
+      const first = { time: at, location: 'Example City', message: 'Accepted by carrier', phone: 'PRIVATE' };
+      const second = { time: later, message: 'Out for delivery https://example.test/private' };
+      const response = { success: true, data: { histories: [first, second, first, { time: 'invalid', message: 'Delivered' }] } };
+      assert.deepEqual(projectAdminShipmentHistory(response, now), {
+        entries: [
+          { at: later, message: 'Out for delivery [redacted link]', location: '' },
+          { at, message: 'Accepted by carrier', location: 'Example City' },
+        ],
+        omitted: 1,
+      });
+      assert.equal(projectAdminShipmentHistory({ ...response, success: false }, now), null);
+      assert.deepEqual(projectAdminShipmentHistory({ success: true, data: { histories: [] } }, now), { entries: [], omitted: 0 });
+
+      const withScans = {
+        ...firstPackage,
+        progress: [
+          { event: 'in_transit', status: 'done', actual: later, location: 'PRIVATE' },
+          { event: 'in_transit', status: 'done', actual: at, location: 'PRIVATE' },
+        ],
+      };
+      const progress = projectAdminProviderTimeline(packageRow([withScans], [tracking]), now);
+      assert.equal(progress.packages[0].steps[0].actualAt, at);
+      assert.doesNotMatch(JSON.stringify(progress), /PRIVATE/);
+
+      const oldBase = process.env.MERCHIZE_BO_API_BASE_URL;
+      const oldKey = process.env.MERCHIZE_API_KEY;
+      process.env.MERCHIZE_BO_API_BASE_URL = 'https://supplier.example.test';
+      process.env.MERCHIZE_API_KEY = 'fake-api-key';
+      t.after(() => {
+        if (oldBase === undefined) delete process.env.MERCHIZE_BO_API_BASE_URL;
+        else process.env.MERCHIZE_BO_API_BASE_URL = oldBase;
+        if (oldKey === undefined) delete process.env.MERCHIZE_API_KEY;
+        else process.env.MERCHIZE_API_KEY = oldKey;
+      });
+      const fetch = t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, options?: RequestInit) => {
+        assert.equal(url, `https://supplier.example.test/order/orders/${orderId}/fulfillments/${packageId}/shipment-status`);
+        assert.equal(options?.method, 'GET');
+        assert.equal(options?.redirect, 'error');
+        assert.equal(new Headers(options?.headers).get('X-API-KEY'), 'fake-api-key');
+        assert.equal(new Headers(options?.headers).get('authorization'), null);
+        return Response.json(response);
+      });
+      assert.deepEqual(await getMerchizePackageShipmentHistory(orderId, packageId), response);
+      delete process.env.MERCHIZE_API_KEY;
+      await assert.rejects(getMerchizePackageShipmentHistory(orderId, packageId), /requires the server API key/);
+      assert.equal(fetch.mock.callCount(), 1);
+    });
 
     test('shows saved package steps and distinguishes actual times, estimates, and tracking', () => {
       const timeline = projectAdminProviderTimeline(packageRow(), now);

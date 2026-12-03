@@ -33,6 +33,7 @@ import { getMerchizeReleaseReview } from '@/lib/paypal/txLedger/fulfillmentRetry
 import { getAdminGlassPanelClassName } from './AdminGlassPanel';
 import type { MerchizeFulfillmentOpsAdminSummary } from './adminShopDashboardTypes';
 import PaidOrderProviderTimeline from './PaidOrderProviderTimeline';
+import { readPaidOrderPackageTrackingHistory } from '@/app/admin/(dashboard)/shop/paid-order-recovery/actions';
 
 type EvidenceTone = 'good' | 'pending' | 'blocked' | 'neutral';
 
@@ -631,9 +632,11 @@ function getEvidenceCellClassName(index: number, embedded: boolean) {
 
 export default function PaidOrderRecoveryFulfillmentEvidencePanel({
   summary,
+  orderToken,
   embedded = false,
 }: {
   summary: MerchizeFulfillmentOpsAdminSummary | null;
+  orderToken?: string;
   embedded?: boolean;
 }) {
   return (
@@ -676,7 +679,13 @@ export default function PaidOrderRecoveryFulfillmentEvidencePanel({
             ))}
           </div>
 
-          {summary.providerTimeline && <PaidOrderProviderTimeline timeline={summary.providerTimeline} />}
+          {summary.providerTimeline && (
+            <PaidOrderProviderTimeline
+              key={orderToken}
+              timeline={summary.providerTimeline}
+              loadHistory={orderToken ? (name) => readPaidOrderPackageTrackingHistory(orderToken, name) : undefined}
+            />
+          )}
 
           <div className='border-t border-white/10'>
             <div className='px-4 py-2.5 sm:px-5'>

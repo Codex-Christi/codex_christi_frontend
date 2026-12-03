@@ -1639,8 +1639,49 @@ actual dates. Package tracking is attached only for a unique name match within t
 order. Hold and cancellation hide estimates, and a passed date is marked as a past estimate.
 No buyer view gets the supplier cost or business-day estimates from this panel. The saved
 supplier country was blank and the screenshot's elapsed business-day counter and detailed
-carrier scans were not established. A redacted seller response is only needed to assess those
-additional admin fields, not to display the verified timeline.
+carrier scans were not established in that comparison. The later package history check below
+establishes a separate source for the scans, not the supplier country or elapsed business-day counter.
+
+**December 2, 2026: carrier history after release.** On the delivered manual order the seller
+order log ended November 23. Its separate package timeline and carrier scans continued to
+December 1. Browser request metadata showed three distinct seller reads: order histories, package
+progress, and package shipment status. The API-key check returned 14 carrier events on the manual
+reference and five on the linked development checkout. No cookies, refresh token, or webhook were
+needed for the read. The manual order remains a provider reference, not a locally owned order.
+
+- The external `order-progress` read returned completed shipment and delivery on the manual
+  order, with repeated `in_transit` entries for individual scans. Keep the first dated,
+  completed transit milestone in the admin summary. Don't count repeated scan events as new
+  order milestones. The separate external `tracking` read confirmed delivery and a carrier link
+  but did not include the full scan history.
+- The linked development checkout had one verified release and one package. The saved external
+  progress and tracking matched the live reads: shipment started, carrier tracking still at
+  label created, and transit and delivery not confirmed. Those are separate provider signals,
+  not proof of a missed scheduled refresh. The most recent saved progress and tracking check was
+  December 2 at 4:15 PM Pacific. No order or database row was changed in the comparison.
+- **Paid Order Recovery:** Under **Fulfillment evidence → Package progress**, use **View
+  tracking history** for a package whose saved tracking matches its order. The read requires
+  shop admin access, aligned data targets, a unique linked order with verified release, and a
+  unique matched provider package. Show newest scan first, with timestamp, carrier message, and
+  location. Omit invalid times, deduplicate repeat rows, and cap the display at 200 events. Do not
+  save the raw response, print scan contents in logs, or include them in a buyer response.
+- **Buyers:** Keep the shared milestones starting at production and show the tracking number
+  and carrier link when available. Don't show supplier cost, scan locations, or the internal
+  order log. A label does not prove transit; delivered still requires matching delivery evidence.
+- **Delivery queue:** The next section covers working across released orders. Open the shared
+  order detail for full evidence. Don't fan out carrier-history requests from the queue or
+  scheduled job.
+
+Local, offline regression: from the repository root run
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Admin provider timeline' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+This checks the named admin timeline cases with fake replies and no network. The browser fixture
+also checked successful, empty, and failed history reads at 320 and 1280 pixels, keyboard access,
+and no tracking-history requests on initial render. The on-demand view has not been deployed.
+
 
 ##### Read-only follow-up: release not confirmed
 

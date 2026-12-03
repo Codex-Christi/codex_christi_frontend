@@ -142,7 +142,7 @@ export default function PaidOrderRecoveryDetailPanel({
             aria-label='Provider readiness evidence'
             className='order-5 min-w-0 scroll-mt-24 xl:col-span-2'
           >
-            <PaidOrderRecoveryFulfillmentEvidenceSection detail={detail} />
+            <PaidOrderRecoveryFulfillmentEvidenceSection detail={detail} orderToken={recovery.orderToken} />
           </section>
         </div>
 

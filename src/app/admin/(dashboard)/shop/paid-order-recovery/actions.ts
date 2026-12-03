@@ -49,6 +49,12 @@ import { getAdminOpsLedgerPrisma } from '@/lib/prisma/adminOpsLedger/adminOpsLed
 import { registerAcceptedMerchizeFulfillmentProcess } from '@/lib/merchizeFulfillmentOps/registerAcceptedMerchizeFulfillmentProcess';
 import { syncMerchizeFulfillmentOrder } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOrder';
 import { syncMerchizeFulfillmentOperationalSnapshots } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOperationalSnapshots';
+import { getMerchizePackageShipmentHistory } from '@/lib/merchizeFulfillmentOps/merchizeClient';
+import {
+  projectAdminShipmentHistory,
+  resolveAdminShipmentPackage,
+  type AdminShipmentHistoryResult,
+} from '@/lib/merchizeFulfillmentOps/adminPackageProgress';
 import { reconcileVerifiedFulfillmentRelease } from '@/lib/paypal/txLedger/reconcileVerifiedFulfillmentRelease';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/lib/merchizeFulfillmentOps/merchizeMapper';
 import { isMerchizeLookupPendingProviderProcessingError } from '@/lib/merchizeFulfillmentOps/lookupPending';
@@ -534,6 +540,50 @@ export type AdminRecoveryScannerActionResult =
       error: string;
       scan?: PayPalRecoveryScannerRunResult;
     };
+
+export async function readPaidOrderPackageTrackingHistory(
+  orderToken: string,
+  packageName: string,
+): Promise<AdminShipmentHistoryResult> {
+  await requireAdminAction('shop.view');
+  const unavailable = { ok: false, message: 'Could not load tracking history. Try again.' } as const;
+  try {
+    assertAlignedShopOpsDataTarget();
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(orderToken) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/u.test(packageName)) {
+      return unavailable;
+    }
+    const ledger = await paypalTxLedger.paypalIntent.findUnique({
+      where: { orderToken },
+      select: { djangoPaymentSaveCustomId: true },
+    });
+    if (!ledger?.djangoPaymentSaveCustomId) return unavailable;
+    const orders = await getMerchizeFulfillmentOpsPrisma().merchizeFulfillmentOrder.findMany({
+      where: { orderToken },
+      take: 2,
+      select: {
+        djangoPaymentSaveCustomId: true,
+        merchizeOrderId: true,
+        merchizeOrderCode: true,
+        merchizeExternalOrderNumber: true,
+        merchizeIdentifier: true,
+        pushVerifiedAt: true,
+        duplicateDetectedAt: true,
+        merchizeIsDeleted: true,
+        merchizeTrackingPayload: true,
+      },
+    });
+    if (orders.length !== 1 || orders[0].djangoPaymentSaveCustomId !== ledger.djangoPaymentSaveCustomId) {
+      return unavailable;
+    }
+    const reference = resolveAdminShipmentPackage(orders[0], packageName);
+    if (!reference) return { ok: false, message: 'No verified package to check. Refresh Merchize state first.' };
+    const payload = await getMerchizePackageShipmentHistory(reference.orderId, reference.packageId);
+    const history = projectAdminShipmentHistory(payload);
+    return history ? { ok: true, history } : unavailable;
+  } catch {
+    return unavailable;
+  }
+}
 
 export async function getLatestAdminPaidOrderRecoveryScannerRun(): Promise<PayPalRecoveryScannerRunResult | null> {
   await requireAdminAction('shop.view');

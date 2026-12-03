@@ -501,12 +501,14 @@ export function PaidOrderRecoveryPostPaymentPipeline({
 
 export function PaidOrderRecoveryFulfillmentEvidenceSection({
   detail,
+  orderToken,
 }: {
   detail: PaidOrderRecoveryDetail;
+  orderToken: string;
 }) {
   if (isMerchizeFulfillmentCanceled(detail.merchizeFulfillmentOps?.deliveryStatus)) return null;
 
-  return <PaidOrderRecoveryFulfillmentEvidencePanel summary={detail.merchizeFulfillmentOps} />;
+  return <PaidOrderRecoveryFulfillmentEvidencePanel summary={detail.merchizeFulfillmentOps} orderToken={orderToken} />;
 }
 
 function PipelineRow({ item, isLast }: { item: TimelineItem; isLast: boolean }) {
