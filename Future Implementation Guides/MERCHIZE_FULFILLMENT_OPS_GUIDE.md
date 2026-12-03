@@ -1773,10 +1773,22 @@ Run the saved regression cases from the repository root:
 env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Admin shop overview|Admin delivery queue|Admin provider timeline|Paid order recovery priority' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts src/lib/paypal/txLedger/djangoHandoff.test.ts
 ```
 
-**December 2, 2026:** 15 selected offline tests passed. The local admin browser fixture checked
-populated, empty, partly unavailable and unaligned data at 320, 375 and 1280 pixels. All 12
-cases passed link, accessibility and overflow checks. Keyboard activation reached Open orders
-and All released. No live service, database, or provider was contacted.
+To rerun the browser checks from the repository root, use the existing local Playwright and
+Chromium install:
+
+```sh
+UI_REVIEW_CASES=shop-overview node --import tsx scripts/ui-review/build.mjs
+UI_REVIEW_CASES=shop-overview node scripts/ui-review/check.mjs
+```
+
+The first command bundles the real overview and fake queue data. The second uses a temporary
+loopback port and prints the directory for screenshots and results. No running app, credentials,
+database, or provider is needed.
+
+**December 2, 2026:** 15 selected offline tests and 12 browser cases passed. The browser
+checked populated, empty, partly unavailable and unaligned data at 320, 375 and 1280 pixels.
+It verified the count links, checked accessibility and overflow, and used Enter to reach
+Open orders, Needs attention and All released at each width.
 
 ##### Read-only follow-up: release not confirmed
 

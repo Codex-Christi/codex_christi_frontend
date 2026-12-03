@@ -7,12 +7,28 @@ import tailwind from 'tailwindcss';
 import importedConfig from '../../tailwind.config.ts';
 const config = importedConfig.default ?? importedConfig;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const out = process.env.UI_REVIEW_OUT || '/private/tmp/codex-christi-ui-review';
+const shopOverview = process.env.UI_REVIEW_CASES === 'shop-overview';
+const entry = shopOverview
+  ? 'scripts/ui-review/shop-overview-preview.tsx'
+  : 'scripts/ui-review/preview.tsx';
+const out =
+  process.env.UI_REVIEW_OUT ||
+  (shopOverview
+    ? '/private/tmp/codex-christi-shop-overview-review'
+    : '/private/tmp/codex-christi-ui-review');
+const overviewFakes = {
+  '@/lib/admin/require-admin': 'requireAdminPage',
+  '@/lib/paypal/txLedger/adminPaidOrderRecovery': 'countOpenAdminPaidOrderRecoveryRows',
+  '@/lib/paypal/txLedger/paymentReconciliation': 'getPayPalPaymentReconciliationDashboardSummary',
+  '@/lib/prisma/shop/shopOpsDataTarget': 'getShopOpsDataTargetView',
+  '@/lib/prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOpsPrisma':
+    'getMerchizeFulfillmentOpsPrisma, isMerchizeFulfillmentOpsDatabaseConfigured',
+};
 await mkdir(out, { recursive: true });
 const mock = `import React from 'react'; export function usePathname(){return location.pathname} export function useRouter(){return {refresh(){},push(href){location.href=href},replace(href){location.replace(href)}}} export default function Link({href,prefetch,quality,priority,fill,unoptimized,...props}){return React.createElement(MODULE_KIND==='image'?'img':'a',MODULE_KIND==='image'?props:{...props,href})}`;
 await build({
   absWorkingDir: root,
-  entryPoints: ['scripts/ui-review/preview.tsx'],
+  entryPoints: [entry],
   bundle: true,
   outfile: path.join(out, 'preview.js'),
   format: 'esm',
@@ -30,6 +46,27 @@ await build({
     {
       name: 'mock-next',
       setup(b) {
+        if (shopOverview) {
+          b.onResolve({ filter: /^@\/lib\// }, ({ path: id }) =>
+            Object.hasOwn(overviewFakes, id)
+              ? { path: id, namespace: 'overview-fixture' }
+              : undefined,
+          );
+          b.onLoad({ filter: /.*/, namespace: 'overview-fixture' }, ({ path: id }) => ({
+            contents: `export { ${overviewFakes[id]} } from './${entry}';`,
+            resolveDir: root,
+          }));
+          b.onResolve({ filter: /^server-only$/ }, ({ importer }) =>
+            importer.endsWith('/adminDeliveryQueue.ts')
+              ? { path: 'marker', namespace: 'overview-marker' }
+              : {
+                  errors: [
+                    { text: `Unmocked server module in the Shop Overview fixture: ${importer}` },
+                  ],
+                },
+          );
+          b.onLoad({ filter: /^marker$/, namespace: 'overview-marker' }, () => ({ contents: '' }));
+        }
         b.onResolve({ filter: /^@\/actions\/login$/ }, (args) =>
           args.importer.endsWith('/stores/authStore.ts')
             ? { path: 'session', namespace: 'mock-tracking-session' }
@@ -66,7 +103,7 @@ await build({
 });
 const css = await readFile(path.join(root, 'src/app/globals.css'), 'utf8');
 const output = await postcss([
-  tailwind({ ...config, content: [...config.content, './scripts/ui-review/preview.tsx'] }),
+  tailwind({ ...config, content: [...config.content, `./${entry}`] }),
 ]).process(css.replace(/^@config.*$/m, ''), { from: path.join(root, 'src/app/globals.css') });
 await writeFile(path.join(out, 'tailwind.css'), output.css);
 await copyFile(

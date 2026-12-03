@@ -7,8 +7,15 @@ import assert from 'node:assert/strict';
 import { localPlaywright, reviewReportDirectory } from './playwright.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const out = process.env.UI_REVIEW_OUT || '/private/tmp/codex-christi-ui-review';
-const reports = await reviewReportDirectory(process.env.UI_REVIEW_LABEL || 'baseline');
+const shopOverview = process.env.UI_REVIEW_CASES === 'shop-overview';
+const out =
+  process.env.UI_REVIEW_OUT ||
+  (shopOverview
+    ? '/private/tmp/codex-christi-shop-overview-review'
+    : '/private/tmp/codex-christi-ui-review');
+const reports = await reviewReportDirectory(
+  process.env.UI_REVIEW_LABEL || (shopOverview ? 'shop-overview' : 'baseline'),
+);
 const playwright = await localPlaywright();
 const server = createServer(async (req, res) => {
   const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
@@ -43,6 +50,23 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 const browser = await playwright.chromium.launch({ headless: true });
+const overviewPath = '/admin/shop';
+const recoveryPath = '/admin/shop/paid-order-recovery';
+const deliveryPath = '/admin/shop/delivery-reconciliation';
+const overviewRequests = new Set([
+  overviewPath,
+  recoveryPath,
+  deliveryPath,
+  '/preview.js',
+  '/preview.css',
+  '/tailwind.css',
+  '/inter.woff2',
+  '/ocr.woff2',
+]);
+const overviewCases = ['populated', 'empty', 'unavailable', 'misaligned'].map((name) => [
+  `shop-overview-${name}`,
+  `${overviewPath}?scenario=${name}`,
+]);
 const cases =
   process.env.UI_REVIEW_CASES === 'buyer-tracking'
     ? [
@@ -126,6 +150,61 @@ const trackingFixture = {
     },
   ],
 };
+
+async function checkShopOverview(page, name) {
+  const misaligned = name.endsWith('-misaligned');
+  const empty = name.endsWith('-empty');
+  const unavailable = name.endsWith('-unavailable');
+  const queues = page.getByRole('region', { name: 'Order queues', exact: true });
+  await queues
+    .getByText(misaligned ? 'Shop data target unavailable' : 'Development data', { exact: true })
+    .waitFor();
+  await queues
+    .getByText('Current batch only, not a total for all payments.', { exact: true })
+    .waitFor();
+  const expected = [
+    ['Open orders', 41, `${recoveryPath}?status=open`],
+    ['Needs attention', unavailable ? 'Unavailable' : 29, deliveryPath],
+    ['All released', 67, `${deliveryPath}?view=all`],
+    ['In current review', 2, '/admin/shop/paypal-reconciliation'],
+  ];
+  for (const [label, count, href] of expected) {
+    const link = queues.getByRole('link', {
+      name: `${label} ${misaligned ? 'Unavailable' : empty ? 0 : count}`,
+      exact: true,
+    });
+    assert.equal(await link.getAttribute('href'), href, `${label} goes to the counted queue`);
+  }
+
+  const keyboardDestinations = [];
+  if (name === 'shop-overview-populated') {
+    const cases = [
+      ['Open orders 41', recoveryPath, '?status=open'],
+      ['Needs attention 29', deliveryPath, ''],
+      ['All released 67', deliveryPath, '?view=all'],
+    ];
+    for (const [label, pathname, search] of cases) {
+      await queues.getByRole('link', { name: label, exact: true }).press('Enter');
+      await page.waitForURL((url) => url.pathname === pathname && url.search === search);
+      if (pathname === recoveryPath) {
+        assert.equal(await page.locator('select[name="status"]').inputValue(), 'open');
+      } else if (search) {
+        await page.getByRole('link', { name: 'View order TEST-DELIVERED', exact: true }).waitFor();
+      } else {
+        await page.getByRole('link', { name: 'View order TEST-HELD', exact: true }).waitFor();
+        assert.equal(
+          await page.getByRole('link', { name: 'View order TEST-DELIVERED', exact: true }).count(),
+          0,
+        );
+      }
+      keyboardDestinations.push(pathname + search);
+      await page.goBack();
+      await queues.waitFor();
+    }
+  }
+  return { links: expected.length, keyboardDestinations };
+}
+
 try {
   for (const width of process.env.UI_REVIEW_LABEL === 'baseline' ||
   process.env.UI_REVIEW_LABEL === 'missing-before'
@@ -134,7 +213,9 @@ try {
     const page = await browser.newPage({
       viewport: { width, height: 900 },
       reducedMotion: 'reduce',
+      ...(shopOverview ? { serviceWorkers: 'block' } : {}),
     });
+    if (shopOverview) page.setDefaultTimeout(6000);
     const external = [];
     const errors = [];
     page.on('pageerror', (error) => {
@@ -143,11 +224,17 @@ try {
     });
     await page.route('**/*', (route) => {
       const u = new URL(route.request().url());
-      if (u.hostname === '127.0.0.1' && u.port === String(port)) return route.continue();
-      external.push(u.origin);
+      if (
+        u.hostname === '127.0.0.1' &&
+        u.port === String(port) &&
+        (!shopOverview || (route.request().method() === 'GET' && overviewRequests.has(u.pathname)))
+      )
+        return route.continue();
+      external.push(shopOverview ? u.href : u.origin);
       return route.abort();
     });
     await page.route('**/next-api/shop/order-tracking**', (route) => {
+      if (shopOverview) return route.fallback();
       const expiresAt = Date.now() + 600_000;
       const endpoint = new URL(route.request().url()).pathname;
       assert.equal(route.request().method(), 'GET');
@@ -165,9 +252,11 @@ try {
             },
       });
     });
-    for (const [name, url] of cases) {
+    for (const [name, url] of shopOverview ? overviewCases : cases) {
       await page.goto(`http://127.0.0.1:${port}${url}`);
       await page.locator('h1').first().waitFor({ timeout: 10000 });
+      let interaction;
+      if (shopOverview) interaction = await checkShopOverview(page, name);
       if (name === 'provider-timeline') {
         await page.getByText('Actual push time', { exact: true }).waitFor();
         const packageProgress = page.getByRole('region', { name: 'Package progress' });
@@ -206,11 +295,11 @@ try {
       const images = await page
         .locator('img')
         .evaluateAll((images) =>
-          images.map((image) => ({
-            src: image.getAttribute('src'),
-            loaded: image.complete && image.naturalWidth > 0,
-          })),
-        );
+        images.map((image) => ({
+          src: image.getAttribute('src'),
+          loaded: image.complete && image.naturalWidth > 0,
+        })),
+      );
       assert.equal(
         images.every((image) => image.loaded),
         true,
@@ -234,7 +323,13 @@ try {
             width: Math.round(el.getBoundingClientRect().width),
           })),
       );
-      let interaction;
+      if (shopOverview) {
+        assert.equal(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+          width,
+          `${name} must fit the viewport`,
+        );
+      }
       if (name === 'admin') {
         await page.evaluate(() => {
           window.reviewClipboardFail = true;
@@ -318,6 +413,10 @@ try {
       });
     }
 
+    if (shopOverview) {
+      await page.close();
+      continue;
+    }
     await page.goto(`http://127.0.0.1:${port}/shop/account-overview/order-history`);
     await page.getByRole('link', { name: 'Order details', exact: true }).first().click();
     assert.equal(
@@ -356,11 +455,30 @@ try {
     await page.close();
   }
   await writeFile(path.join(reports, 'checks.json'), JSON.stringify(results, null, 2));
+  if (shopOverview) {
+    const failed = results.filter(
+      (result) =>
+        result.violations.length ||
+        result.overflow.length ||
+        result.errors.length ||
+        result.externalRequests.length,
+    );
+    assert.deepEqual(
+      failed,
+      [],
+      'Shop Overview fixture had accessibility, layout, or request failures',
+    );
+  }
   console.log(
     JSON.stringify(
       {
         screens: results.filter((result) => result.violations).length,
-        navigationChecks: results.filter((result) => result.name === 'order-navigation').length,
+        navigationChecks: shopOverview
+          ? results.reduce(
+              (total, result) => total + result.interaction.keyboardDestinations.length,
+              0,
+            )
+          : results.filter((result) => result.name === 'order-navigation').length,
         violationScreens: results
           .filter((x) => x.violations?.length)
           .map((x) => ({ name: x.name, width: x.width, rules: x.violations.map((v) => v.id) })),
