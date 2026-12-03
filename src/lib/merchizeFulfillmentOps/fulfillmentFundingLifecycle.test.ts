@@ -72,7 +72,9 @@ import { notifyMerchizeLifecycle, pickCustomerLifecycleNotice } from './notifyMe
 import { readLocalFirstPushReview } from './localFirstPushReview';
 import { commitCaptureWithNotice } from '@/lib/paypal/txLedger/commitCaptureWithNotice';
 import { readScheduledRecoveryHealth } from '@/lib/paypal/txLedger/scheduledRecoveryHealth';
+import { setupMixedSizeCheckout } from '@/lib/paypal/txLedger/testFixtures/mixedSizeCheckout';
 import {
+  ADMIN_NOTIFICATION_TYPE,
   sendPendingAdminRecoveryNotifications,
   sendPendingAdminRecoveryNotificationsForOrder,
 } from '@/lib/paypal/txLedger/adminNotificationOutbox';
@@ -2355,6 +2357,243 @@ describe('Fulfillment operations', () => {
         global.__merchizeFulfillmentOpsPrisma__ = previousOps;
       });
     }
+
+    async function captureFakeOrder(t: TestContext) {
+      const fixture = await setupMixedSizeCheckout(t);
+      const order = await fixture.start();
+      assert.equal(order.status, 200);
+      const { data } = await order.json();
+      const pay = fixture.payWithGrant(data.orderToken, order);
+      assert.equal((await pay('authorize')).status, 200);
+      assert.equal((await pay('capture')).status, 200);
+      assert.equal(fixture.rows[0].status, 'captured');
+      return fixture;
+    }
+
+    test('scheduled recovery looks beyond older rejected evidence without relaxing payment checks', async (t) => {
+      const now = new Date();
+      t.mock.timers.enable({ apis: ['Date'], now });
+      const fixture = await captureFakeOrder(t);
+      const valid = {
+        ...fixture.rows[0], id: 'verified', orderToken: String(fixture.rows[0].orderToken),
+        updatedAt: new Date(+now - 20 * 60_000), customerRecoveryRequestedAt: now,
+      };
+      const older = (index: number, patch: Row) => ({
+        ...valid, ...patch, id: `old-${index}`, orderToken: `old-${index}`,
+        updatedAt: new Date(+now - (100 - index) * 60_000),
+      });
+      const rows = [
+        ...Array.from({ length: 7 }, (_, index) => older(index, { authorizePayload: null })),
+        ...Array.from({ length: 7 }, (_, index) => older(index + 7, { capturePayload: { status: 'PENDING' } })),
+        valid,
+      ];
+      const delegate = global.__paypalTxLedger__!.paypalIntent;
+      const query = t.mock.method(delegate, 'findMany', async ({ where, take, cursor, skip }: {
+        where: Row; take: number; cursor?: { id: string }; skip?: number;
+      }) => {
+        const ordered = rows.filter((row) => matches(row, where));
+        const start = cursor ? ordered.findIndex(({ id }) => id === cursor.id) + (skip ?? 0) : 0;
+        return ordered.slice(start, start + take);
+      });
+      const scan = await runPayPalRecoveryScanner({ dryRun: true, batchSize: 2 });
+      assert.deepEqual(scan.candidates.map(({ orderToken }) => orderToken), [valid.orderToken]);
+      assert.equal(scan.candidates[0].customerRecoveryRequested, true);
+      assert.equal(scan.candidateSearchLimited, false);
+      assert.equal(query.mock.callCount(), 2);
+      assert.deepEqual(query.mock.calls[1]?.arguments[0]?.cursor, { id: 'old-12' });
+      assert.equal(fixture.receipts.mock.callCount(), 0);
+      rows.splice(0, rows.length, ...Array.from({ length: 30 }, (_, index) =>
+        older(index, { capturePayload: { status: 'PENDING' } })), valid);
+      query.mock.resetCalls();
+      const limited = await runPayPalRecoveryScanner({ dryRun: true, batchSize: 2 });
+      assert.deepEqual(limited.candidates, []);
+      assert.equal(limited.candidateSearchLimited, true);
+      assert.equal(query.mock.callCount(), 4);
+    });
+
+    test('scheduled recovery saves the paid order even when the scanner alert cannot be queued', async (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: new Date() });
+      const fixture = await captureFakeOrder(t);
+      process.env.ORDER_RECOVERY_ADMIN_EMAILS = 'ops@example.test';
+      t.mock.method(global.__adminOpsLedgerPrisma__!.adminNotificationRecipientGroup, 'findUnique', async () => null);
+      const outbox = global.__paypalTxLedger__!.adminNotificationOutbox;
+      const create = outbox.createMany.bind(outbox);
+      let failed = 0;
+      t.mock.method(outbox, 'createMany', async (args: Parameters<typeof create>[0]) => {
+        const rows = Array.isArray(args?.data) ? args.data : [args?.data];
+        if (rows.some((row) => row?.type === ADMIN_NOTIFICATION_TYPE.PAID_ORDER_RECOVERY_SCANNER_CANDIDATE)) {
+          failed++;
+          throw new Error('Synthetic scanner alert insert failure');
+        }
+        return create(args);
+      });
+      t.mock.timers.tick(20 * 60_000);
+      const job = () => POST(new NextRequest('http://localhost/api/jobs/paypal-tx-ledger-recovery-scan', {
+        method: 'POST', headers: { 'x-cron-secret': 'job' },
+      }));
+      const response = await job();
+      const result = await response.json();
+      assert.equal(response.status, 207);
+      assert.equal(result.healthRecorded, true);
+      assert.equal(result.adminNotifications.candidateAlertFailures, 1);
+      assert.equal((await readScheduledRecoveryHealth()).candidateAlertFailures, 1);
+      assert.equal(failed, 1);
+      assert.equal(fixture.receipts.mock.callCount(), 1);
+      assert.deepEqual(fixture.djangoWrites, ['/orders/order-payment', '/orders/process/paid-1']);
+      assert.equal(fixture.supplierImports.length, 1);
+      t.mock.timers.tick(20 * 60_000);
+      await job();
+      assert.equal(fixture.supplierImports.length, 1, 'An uncertain handoff must still stay in review');
+      assert.equal(fixture.capturePayment.mock.callCount(), 1);
+    });
+
+    test('scheduled recovery hold reads give other orders a turn after unmatched replies', async (t) => {
+      isolatedEnvironment(t);
+      const now = new Date('2026-12-03T08:00:00Z');
+      t.mock.timers.enable({ apis: ['Date'], now });
+      const lastLookupAt = new Date(+now - 2 * 60 * 60_000);
+      const orders = ['old-a', 'old-b', 'later'].map((id) => ({
+        id, orderToken: id, merchizeOrderId: `MERCHIZE-${id}`, merchizeExternalOrderNumber: `ORD-${id}`,
+        merchizeIdentifier: 'fixture', heldAt: id === 'old-a' ? lastLookupAt : null,
+        lastLookupAt, duplicateDetectedAt: null, pushVerifiedAt: null,
+      }));
+      const attempts: Row[] = [];
+      const table = fixtureTable(orders);
+      global.__merchizeFulfillmentOpsPrisma__ = {
+        merchizeFulfillmentOrder: {
+          ...table,
+          async findMany({ where, take }: { where: Row; take: number }) {
+            return orders.filter((row) => matches({
+              ...row, syncAttempts: attempts.filter((attempt) => attempt.merchizeFulfillmentOrderId === row.id),
+            }, where)).slice(0, take);
+          },
+        },
+        merchizeFulfillmentSyncAttempt: fixtureTable(attempts),
+      } as unknown as NonNullable<typeof global.__merchizeFulfillmentOpsPrisma__>;
+      const reads: string[][] = [];
+      t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        assert.equal(String(input), 'https://merchize.example.test/bo-api/order/external/orders/list-orders-detail');
+        assert.equal(init?.method, 'POST');
+        const { orders: refs } = JSON.parse(String(init?.body)) as { orders: Array<{ external_number: string }> };
+        reads.push(refs.map(({ external_number }) => external_number));
+        return Response.json({ success: true, data: refs
+          .filter(({ external_number }) => external_number === 'ORD-later')
+          .map((ref) => ({ ...ref, _id: 'MERCHIZE-later', identifier: 'fixture', order_status: 'on_hold' })) });
+      });
+      const scan = () => runMerchizeFulfillmentLifecycleScanner({ batchSize: 2 });
+      assert.deepEqual((await scan()).holdSync, { candidates: 2, saved: 0, unavailable: 2 });
+      assert.equal(attempts.length, 2);
+      assert.ok(attempts.every(({ status, action }) => status === 'failed' && action === 'scheduled_hold_read'));
+      assert.equal(orders[0].heldAt, lastLookupAt);
+      assert.equal(orders[0].lastLookupAt, lastLookupAt);
+      t.mock.timers.tick(30 * 60_000);
+      assert.deepEqual((await scan()).holdSync, { candidates: 1, saved: 1, unavailable: 0 });
+      assert.deepEqual(orders[2].heldAt, new Date());
+      t.mock.timers.tick(61 * 60_000);
+      assert.deepEqual((await scan()).holdSync, { candidates: 2, saved: 0, unavailable: 2 });
+      assert.deepEqual(reads, [['ORD-old-a', 'ORD-old-b'], ['ORD-later'], ['ORD-old-a', 'ORD-old-b']]);
+    });
+
+    test('scheduled recovery health distinguishes partial runs and retains the last success', async (t) => {
+      isolatedEnvironment(t);
+      const start = new Date('2026-12-02T17:00:00Z');
+      t.mock.timers.enable({ apis: ['Date'], now: start });
+      const previousAdmin = global.__adminOpsLedgerPrisma__;
+      const previousUrl = process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL;
+      process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL = 'postgresql://fixture@localhost:1/unused';
+      t.after(() => {
+        global.__adminOpsLedgerPrisma__ = previousAdmin;
+        if (previousUrl === undefined) delete process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL;
+        else process.env.NEON_ADMIN_OPS_LEDGER_POOLED_URL = previousUrl;
+      });
+
+      const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected provider request'));
+      const mail = t.mock.method(SendMailClient.prototype, 'sendMail', () => assert.fail('Unexpected email'));
+      const audits: Array<Row & { createdAt: Date }> = [];
+      let failPaymentRead = false;
+      let failAuditWrite = false;
+      global.__adminOpsLedgerPrisma__ = {
+        adminAuditLog: {
+          async create({ data }: { data: Row }) {
+            if (failAuditWrite) throw new Error('Synthetic audit write failed');
+            audits.push({ ...data, createdAt: new Date() });
+          },
+          async findFirst({ where, orderBy }: { where: Row; orderBy: Row }) {
+            assert.deepEqual(orderBy, { createdAt: 'desc' });
+            return audits.filter((row) => matches(row, where))
+              .sort((a, b) => +b.createdAt - +a.createdAt)[0] ?? null;
+          },
+        },
+      } as unknown as NonNullable<typeof previousAdmin>;
+      global.__paypalTxLedger__ = {
+        paypalIntent: {
+          async findMany() {
+            if (failPaymentRead) throw new Error('Synthetic payment read failed');
+            return [];
+          },
+        },
+        customerNotificationOutbox: fixtureTable([
+          { status: 'sending', lastAttemptAt: new Date(+start - 61 * 60_000) },
+          { status: 'sending', lastAttemptAt: start },
+          { status: 'delivery_unknown', lastAttemptAt: start },
+        ]),
+        adminNotificationOutbox: fixtureTable([{ status: 'failed', lastAttemptAt: start }]),
+      } as unknown as NonNullable<typeof global.__paypalTxLedger__>;
+      global.__merchizeFulfillmentOpsPrisma__ = {
+        merchizeFulfillmentOrder: fixtureTable([]),
+        merchizeFulfillmentSyncAttempt: fixtureTable([]),
+      } as unknown as NonNullable<typeof global.__merchizeFulfillmentOpsPrisma__>;
+
+      const run = async () => {
+        const response = await POST(new NextRequest('http://localhost/api/jobs/paypal-tx-ledger-recovery-scan', {
+          method: 'POST', headers: { 'x-cron-secret': 'fixture-job' },
+        }));
+        return { response, result: await response.json() };
+      };
+      assert.equal((await readScheduledRecoveryHealth()).lastRun, null);
+      const first = await run();
+      assert.equal(first.response.status, 200);
+      assert.equal(first.result.ok, true);
+      const firstHealth = await readScheduledRecoveryHealth();
+      assert.equal(firstHealth.lastSuccess, start.toISOString());
+      assert.deepEqual(firstHealth.buyerEmails, { pending: 0, failed: 0, unconfirmed: 1, staleSending: 1 });
+      assert.deepEqual(firstHealth.adminEmails, { pending: 0, failed: 1, unconfirmed: 0, staleSending: 0 });
+
+      // Simulate a missed trigger by advancing the clock without calling the endpoint.
+      t.mock.timers.tick(60 * 60_000);
+      assert.equal((await readScheduledRecoveryHealth()).lastRun, start.toISOString());
+      assert.equal(audits.length, 1);
+
+      failPaymentRead = true;
+      const partial = await run();
+      assert.equal(partial.response.status, 207);
+      assert.equal(partial.response.ok, true, 'An HTTP 2xx alone does not prove job success');
+      assert.equal(partial.result.ok, false);
+      assert.equal(partial.result.healthRecorded, true);
+      assert.equal(partial.result.paymentRecovery.ok, false);
+      assert.equal(partial.result.fulfillmentLifecycle.ok, true);
+      const health = await readScheduledRecoveryHealth();
+      assert.equal(health.outcome, 'partial');
+      assert.equal(health.lastRun, new Date().toISOString());
+      assert.equal(health.lastSuccess, start.toISOString());
+
+      t.mock.timers.tick(15 * 60_000);
+      failPaymentRead = false;
+      assert.equal((await run()).response.status, 200);
+      const recovered = await readScheduledRecoveryHealth();
+      assert.equal(recovered.outcome, 'success');
+      assert.equal(recovered.lastSuccess, new Date().toISOString());
+
+      t.mock.timers.tick(15 * 60_000);
+      failAuditWrite = true;
+      const unrecorded = await run();
+      assert.equal(unrecorded.response.status, 207);
+      assert.equal(unrecorded.result.ok, false);
+      assert.equal(unrecorded.result.healthRecorded, false);
+      assert.deepEqual(await readScheduledRecoveryHealth(), recovered);
+      assert.equal(fetch.mock.callCount(), 0);
+      assert.equal(mail.mock.callCount(), 0);
+    });
 
     test('scheduled sync adopts a supplier release, sends mail, and tracks packages without provider writes', async (t) => {
       isolatedEnvironment(t);

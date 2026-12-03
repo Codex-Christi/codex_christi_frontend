@@ -33,8 +33,10 @@ import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureComplet
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
 import {
   PaidFulfillmentProcessingError,
+  reservePaidOrderReceiptFile,
   runPaidFulfillmentProcessing,
 } from '@/lib/paypal/txLedger/runPaidFulfillmentProcessing';
+import { requireProcessingLease } from '@/lib/paypal/txLedger/processingLease';
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import {
   getMerchizeFulfillmentRetryEligibility,
@@ -101,7 +103,7 @@ type AdminNotificationActionResult =
 
 type MerchizeRefreshActionResult = AdminNotificationActionResult & { heading?: string };
 
-async function releaseAddressActionLock(orderToken: string, lockId: string | null) {
+async function releaseOrderActionLock(orderToken: string, lockId: string | null) {
   if (!lockId) return;
   await paypalTxLedger.paypalIntent.updateMany({
     where: { orderToken, postProcessingLockId: lockId },
@@ -109,7 +111,7 @@ async function releaseAddressActionLock(orderToken: string, lockId: string | nul
   }).catch(() => undefined);
 }
 
-function addressActionLock(now: Date) {
+function orderActionLock(now: Date) {
   return {
     postProcessingLockId: randomUUID(),
     postProcessingLockedAt: now,
@@ -419,18 +421,19 @@ async function regeneratePaidOrderReceiptFromLedger(row: {
   customerEmail: string;
   djangoOrderIntentOrderId: string | null;
   fulfillmentAddressOverride: unknown;
-  receiptFile?: string | null;
-}) {
+  receiptFile: string | null;
+}, lockId: string) {
   if (!row.authorizePayload) {
     throw new Error('The PayPal authorization snapshot is missing; receipt cannot be regenerated.');
   }
 
   const paymentGate = assertPaidOrderPaymentGate(row);
   const canonicalOrderSnapshot = paymentGate.paymentChain.snapshot;
+  const receiptFileName = await reservePaidOrderReceiptFile(row.orderToken, lockId, row.receiptFile);
 
   const payload: PaymentReceiptProps = {
     orderToken: row.orderToken,
-    receiptFileName: row.receiptFile,
+    receiptFileName,
     authData: row.authorizePayload as PaymentReceiptProps['authData'],
     captureData: row.capturePayload,
     cart: canonicalOrderSnapshot ? undefined : (row.cartSnapshot as CartVariant[]),
@@ -444,17 +447,16 @@ async function regeneratePaidOrderReceiptFromLedger(row: {
     encryptForPostProcessingServerAction(JSON.stringify(payload), 'receipt'),
   );
 
-  if (!result.success || !('pdfReceiptLink' in result) || !('receiptFileName' in result)) {
-    throw new Error('message' in result ? result.message : 'Receipt regeneration failed.');
-  }
+  if (!result.success) throw new Error(result.message);
 
-  await paypalTxLedger.paypalIntent.update({
-    where: { orderToken: row.orderToken },
-    data: {
-      receiptLink: result.pdfReceiptLink,
-      receiptFile: result.receiptFileName,
+  requireProcessingLease(await paypalTxLedger.paypalIntent.updateMany({
+    where: {
+      orderToken: row.orderToken,
+      postProcessingLockId: lockId,
+      postProcessingLockExpiresAt: { gt: new Date() },
     },
-  });
+    data: { receiptLink: result.pdfReceiptLink },
+  }));
 
   return result;
 }
@@ -1568,7 +1570,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
     }
 
     const now = new Date();
-    const lock = addressActionLock(now);
+    const lock = orderActionLock(now);
     const claimed = await paypalTxLedger.paypalIntent.updateMany({
       where: {
         orderToken, updatedAt: ledgerOrder.updatedAt, processingCompletedAt: null,
@@ -1730,7 +1732,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
       error: getAdminActionErrorMessage(error, 'Address confirmation failed.'),
     };
   } finally {
-    await releaseAddressActionLock(orderToken, addressLockId);
+    await releaseOrderActionLock(orderToken, addressLockId);
   }
 }
 
@@ -2024,6 +2026,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
         djangoOrderIntentUuid: true,
         djangoOrderIntentOrderId: true,
         djangoPaymentSaveCustomId: true,
+        receiptFile: true,
         fulfillmentAddressOverride: true,
         merchizeFulfillmentResponsePayload: true,
         merchizeProviderOrderCode: true,
@@ -2046,7 +2049,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
       shipping_country: address.country.trim(),
     };
     const now = new Date();
-    const lock = addressActionLock(now);
+    const lock = orderActionLock(now);
     const claimed = await paypalTxLedger.paypalIntent.updateMany({
       where: {
         orderToken, updatedAt: existing.updatedAt, processingCompletedAt: null,
@@ -2164,7 +2167,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
       await regeneratePaidOrderReceiptFromLedger({
         ...existing,
         fulfillmentAddressOverride: normalizedAddress,
-      });
+      }, lock.postProcessingLockId);
     } catch (receiptError) {
       const receiptMessage = getAdminActionErrorMessage(
         receiptError,
@@ -2249,7 +2252,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
       error: getAdminActionErrorMessage(error, 'Address override could not be saved.'),
     };
   } finally {
-    await releaseAddressActionLock(orderToken, addressLockId);
+    await releaseOrderActionLock(orderToken, addressLockId);
   }
 }
 
@@ -2259,6 +2262,7 @@ export async function regeneratePaidOrderReceiptAction({
   orderToken: string;
 }): Promise<AdminNotificationActionResult> {
   const action = 'shop.paid_order_recovery.receipt_regenerate';
+  let receiptLockId: string | null = null;
   try {
     const admin = await requireAdminAction('shop.recovery.run');
     assertShopOpsMutationAllowed();
@@ -2273,6 +2277,7 @@ export async function regeneratePaidOrderReceiptAction({
       where: { orderToken },
       select: {
         orderToken: true,
+        updatedAt: true,
         authorizePayload: true,
         capturePayload: true,
         cartSnapshot: true,
@@ -2283,12 +2288,27 @@ export async function regeneratePaidOrderReceiptAction({
         customerName: true,
         customerEmail: true,
         djangoOrderIntentOrderId: true,
+        receiptFile: true,
         fulfillmentAddressOverride: true,
       },
     });
     if (!row) return { ok: false, error: 'Recovery row was not found.' };
 
-    await regeneratePaidOrderReceiptFromLedger(row);
+    const now = new Date();
+    const lock = orderActionLock(now);
+    const claim = await paypalTxLedger.paypalIntent.updateMany({
+      where: {
+        orderToken,
+        updatedAt: row.updatedAt,
+        OR: [{ postProcessingLockExpiresAt: null }, { postProcessingLockExpiresAt: { lt: now } }],
+      },
+      data: lock,
+    });
+    if (claim.count !== 1) {
+      return { ok: false, error: 'The order is being updated. Try regenerating the receipt again shortly.' };
+    }
+    receiptLockId = lock.postProcessingLockId;
+    await regeneratePaidOrderReceiptFromLedger(row, receiptLockId);
     await writeAdminAuditLog({
       actor: admin,
       action,
@@ -2310,5 +2330,7 @@ export async function regeneratePaidOrderReceiptAction({
       ok: false,
       error: getAdminActionErrorMessage(error, 'Receipt could not be regenerated.'),
     };
+  } finally {
+    await releaseOrderActionLock(orderToken, receiptLockId);
   }
 }

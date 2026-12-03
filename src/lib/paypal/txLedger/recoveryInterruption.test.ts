@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { r2 } from '@/lib/cloudflare/r2';
+import { opaqueReceiptFile, receiptObjectKey } from '@/lib/shop/orderHistory/receiptReference';
 import type { PrismaClient } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
 import { runPayPalRecoveryScanner, runSelectedPayPalRecoveryScanner } from './recoveryScanner';
 import { runPaidFulfillmentProcessing } from './runPaidFulfillmentProcessing';
+import { matches, type Row } from './testFixtures/inMemoryTable';
 
-test('scanner resumes after a saved receipt without replaying payment or an uncertain handoff', async (t) => {
+test('scanner resumes after a saved receipt without replaying payment or an uncertain handoff', (t) =>
+  checkReceiptInterruption(t, 'after_reference_saved'));
+
+test('scanner reuses the same private file when interrupted after upload but before saving the receipt link', (t) =>
+  checkReceiptInterruption(t, 'before_reference_saved'));
+
+async function checkReceiptInterruption(
+  t: TestContext,
+  checkpoint: 'after_reference_saved' | 'before_reference_saved',
+) {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date() });
   const previous = { ...process.env };
   const clients = {
     paypal: global.__paypalTxLedger__,
@@ -110,18 +122,8 @@ test('scanner resumes after a saved receipt without replaying payment or an unce
   const fakeDb = {
     paypalIntent: {
       findUnique: async () => structuredClone(row),
-      findMany: async ({
-        where,
-      }: {
-        where: {
-          status: { in: string[] };
-          updatedAt: { lte: Date };
-        };
-      }) =>
-        where.status.in.includes(String(row.status)) &&
-        (row.updatedAt as Date) <= where.updatedAt.lte
-          ? [structuredClone(row)]
-          : [],
+      findMany: async ({ where }: { where: Row }) =>
+        matches(row, where) ? [structuredClone(row)] : [],
       updateMany: async ({
         where,
         data,
@@ -131,18 +133,19 @@ test('scanner resumes after a saved receipt without replaying payment or an unce
       }) => {
         assert.equal(where.orderToken, token);
         assert.ok(!('capturePayload' in data), 'Recovery must never write a second capture');
-        if (
-          where.postProcessingLockId !== undefined &&
-          where.postProcessingLockId !== row.postProcessingLockId
-        )
-          return { count: 0 };
-        if (lostLease && where.postProcessingLockExpiresAt) return { count: 0 };
+        // A lost process cannot renew or clear the durable lock in its finally block.
+        if (lostLease || !matches(row, where)) return { count: 0 };
         ledgerWrites++;
         const fields = Object.fromEntries(
           Object.entries(data).filter(([, value]) => value !== undefined),
         );
         Object.assign(row, structuredClone(fields), { updatedAt: new Date() });
-        if (interrupt && data.status === 'receipt_uploaded') lostLease = true;
+        if (
+          interrupt &&
+          checkpoint === 'after_reference_saved' &&
+          data.status === 'receipt_uploaded'
+        )
+          lostLease = true;
         return { count: 1 };
       },
     },
@@ -159,9 +162,14 @@ test('scanner resumes after a saved receipt without replaying payment or an unce
     adminNotificationRecipientGroup: { findUnique: async () => ({ enabled: false }) },
   } as unknown as NonNullable<typeof global.__adminOpsLedgerPrisma__>;
 
+  const uploaded = new Set<string>();
   const receipt = t.mock.method(r2, 'send', async (command: unknown) => {
     assert.ok(command instanceof PutObjectCommand);
     assert.equal(command.input.Bucket, 'offline-receipt');
+    assert.ok(opaqueReceiptFile(row.receiptFile), 'The private file name must precede upload');
+    assert.equal(command.input.Key, `paypal/${row.receiptFile}.pdf`);
+    uploaded.add(command.input.Key);
+    if (interrupt && checkpoint === 'before_reference_saved') lostLease = true;
     return {};
   });
   const attempted: string[] = [];
@@ -203,14 +211,37 @@ test('scanner resumes after a saved receipt without replaying payment or an unce
   const first = await runPayPalRecoveryScanner();
   assert.equal(first.candidates[0]?.customerRecoveryRequested, true);
   assert.equal(row.processingTriggerDetail, 'customer_requested_recovery_scan');
-  assert.equal(first.results[0]?.status, 'receipt_uploaded', JSON.stringify(first.results));
+  assert.equal(
+    first.results[0]?.status,
+    checkpoint === 'after_reference_saved' ? 'receipt_uploaded' : 'captured',
+    JSON.stringify(first.results),
+  );
   assert.equal(receipt.mock.callCount(), 1);
+  const reservedFile = row.receiptFile;
+  assert.ok(opaqueReceiptFile(reservedFile));
+  if (checkpoint === 'before_reference_saved') {
+    assert.equal(row.receiptLink, null);
+    assert.equal(
+      receiptObjectKey({ orderToken: token, receiptLink: null, receiptFile: reservedFile }),
+      null,
+    );
+  }
   assert.deepEqual(attempted, []);
+  const abandonedLock = row.postProcessingLockId;
+  assert.equal(typeof abandonedLock, 'string');
   t.diagnostic('recovery-step: interrupted');
 
   interrupt = false;
   lostLease = false;
-  row.updatedAt = aged();
+  t.mock.timers.tick(2 * 60_000);
+  const beforeExpiry = await runPayPalRecoveryScanner();
+  assert.deepEqual(beforeExpiry.candidates, []);
+  await runPaidFulfillmentProcessing(token, { triggerSource: 'manual_admin' });
+  assert.equal(row.postProcessingLockId, abandonedLock);
+  assert.equal(receipt.mock.callCount(), 1);
+  assert.deepEqual(attempted, []);
+
+  t.mock.timers.tick(4 * 60_000);
   const second = await runSelectedPayPalRecoveryScanner({ orderTokens: [token] });
   assert.equal(
     second.results[0]?.status,
@@ -219,6 +250,8 @@ test('scanner resumes after a saved receipt without replaying payment or an unce
   );
   assert.equal(row.djangoPaymentSaveCustomId, 'payment-1');
   assert.equal(row.lastErrorCode, 'DJANGO_OUTCOME_UNCERTAIN');
+  assert.equal(row.receiptFile, reservedFile);
+  assert.equal(typeof row.receiptLink, 'string');
   t.diagnostic('recovery-step: resumed');
 
   row.updatedAt = aged();
@@ -228,11 +261,12 @@ test('scanner resumes after a saved receipt without replaying payment or an unce
   const replay = await runSelectedPayPalRecoveryScanner({ orderTokens: [token] });
   assert.equal(replay.candidates.length, 0);
   await runPaidFulfillmentProcessing(token, { triggerSource: 'manual_admin' });
-  assert.equal(receipt.mock.callCount(), 1);
+  assert.equal(receipt.mock.callCount(), checkpoint === 'before_reference_saved' ? 2 : 1);
+  assert.deepEqual([...uploaded], [`paypal/${reservedFile}.pdf`]);
   assert.deepEqual(attempted, [
     'https://django.example/api/v1/orders/order-payment',
     'https://django.example/api/v1/orders/process/payment-1',
   ]);
   assert.deepEqual(row.capturePayload, capture);
   t.diagnostic('recovery-step: replay_blocked');
-});
+}

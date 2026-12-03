@@ -699,6 +699,65 @@ Polling stops after a terminal delivery/cancellation state. A non-retryable heal
 deduplicated admin warning. The same snapshot action failing three times creates a separate
 reconciliation warning. Neither path rolls back payment or replays production release.
 
+### Detecting a missed or partial scheduled run
+
+Open **Paid Order Recovery → Scheduled recovery** to compare the latest run with the last
+successful run. The December 2, 2026 offline check found:
+
+| Simulated result | What the job and admin show |
+| --- | --- |
+| Payment recovery fails; fulfillment and email checks continue | HTTP `207`, `ok: false`, `healthRecorded: true`. Admin shows **Needs attention**; the last success does not move. |
+| Scheduler does not call the job | No new result is stored. After 60 fake minutes, Admin still says **Completed** for the old run. Only the unchanged timestamps show that no new run was recorded. |
+| Run completes but cannot save its audit entry | HTTP `207`, `ok: false`, `healthRecorded: false`. The admin view can only show the previous saved result. |
+| Next run succeeds | HTTP `200`, `ok: true`, `healthRecorded: true`. The last successful run advances. |
+
+A monitor that checks only for a `2xx` response misses partial failures. Check the response
+fields and use an independent overdue check based on the deployed schedule plus a grace period.
+Verify the selected data target when reading the timestamps. The fixture did not verify a
+deployed timer or an automatic missed-run alert, and this pass adds neither.
+
+From the repository root, rerun the fake-clock check with network sockets blocked:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='scheduled recovery health distinguishes partial runs' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+### Local scanner fixes and restart checks
+
+**December 3, 2026 (local only):** The recovery scan skips missing payment evidence and
+looks beyond older rejected rows without weakening its payment checks. It stops after four
+pages of up to three times the requested batch size. A scan that reaches that limit before
+filling the batch reports **Needs attention**, not an empty queue. A larger backlog of
+malformed rows can still need operator review. An admin alert write no longer prevents the
+scanner from attempting the paid order; failures are reported separately in the run result.
+
+A failed Merchize hold lookup goes on cooldown for at least 90 minutes, so later orders
+can get checked. It does not overwrite the last successful check or clear a hold. Scheduled
+recovery shows waiting, failed, sending for over an hour, and unconfirmed email counts
+separately for buyers and admins. Unconfirmed mail is not automatically resent.
+
+| Interruption | Recovery path and its limit |
+| --- | --- |
+| Buyer closes the tab after payment is saved | The capture route can start processing via Next.js `after()`. It does not need the buyer's tab. The scheduled job resumes eligible saved work if that callback never runs or stops. |
+| App stops after saving the receipt | A new worker waits while the old five-minute processing lock is valid. When it expires, the next eligible scan can use the saved receipt and continue with Django. The fake-clock test checks that a manual retry also respects the lock. |
+| PayPal takes payment before its result is saved here | The recovery scanner needs saved payment evidence. The separate PayPal reconciliation job can read PayPal by the known reference and save verified evidence without charging again. A verified PayPal webhook is another path for recording that evidence. Neither path should depend on the recovery job returning HTTP `200`. |
+| Django or Merchize may have acted but the reply was lost | The recorded attempt stops a blind retry. Use verified evidence or an exact provider read-back where supported; keep the order in review if the outcome remains unknown. A timeout is not proof that no order was created or released. |
+| Receipt upload finishes before its link is saved | The worker and admin receipt actions reserve the private file name under the order lock before upload. A retry can upload again, but it writes to the same key. The buyer gets no download link from the reservation alone. |
+| Mail service may have accepted the email but no confirmation was saved | Show the uncertain or stalled send to an operator. Do not send it again until the first submission is reconciled. |
+
+The local tests simulate a stopped worker and an expired lock; they do not restart a deployed
+server. From the repository root, use fake services with network sockets blocked:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test src/lib/paypal/txLedger/recoveryInterruption.test.ts src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts src/lib/paypal/txLedger/djangoHandoff.test.ts
+env -i PATH="$PATH" HOME="$HOME" node scripts/rehearse-two-size-delivery.mjs
+```
+
+Results: 192 fixture tests and three browser rehearsal cases passed. There were no real
+charges, provider writes, or emails. Before live PayPal, prove both scheduled calls run
+independently on Leaseweb, alert on overdue or partial runs, and rehearse a restart with
+isolated services. Keep per-order locks even if the scheduler also prevents overlapping runs.
+
 ## Admin evidence read model and request budget
 
 Implemented on 2026-07-22:

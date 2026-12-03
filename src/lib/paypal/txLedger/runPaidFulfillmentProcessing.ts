@@ -64,6 +64,7 @@ import { getMerchizeFulfillmentRetryEligibility } from '@/lib/paypal/txLedger/fu
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
 import { assertShopOpsMutationAllowed } from '@/lib/prisma/shop/shopOpsDataTarget';
 import { encryptForPostProcessingServerAction } from '@/lib/utils/shop/checkout/serverPostProcessingCrypto';
+import { opaqueReceiptFile } from '@/lib/shop/orderHistory/receiptReference';
 import {
   ProcessingLeaseLostError,
   requireProcessingLease,
@@ -234,6 +235,24 @@ async function updateLockedRow<T>(
     : await save(paypalTxLedger);
   await refreshPaidOrderRecoveryProjectionSafely(orderToken);
   return queued;
+}
+
+export async function reservePaidOrderReceiptFile(
+  orderToken: string,
+  lockId: string,
+  currentFile: string | null,
+) {
+  const receiptFile = opaqueReceiptFile(currentFile) ? currentFile : `receipt-${randomUUID()}`;
+  // Keep the same object key even if the upload succeeds but the ledger update does not.
+  requireProcessingLease(await paypalTxLedger.paypalIntent.updateMany({
+    where: {
+      orderToken,
+      postProcessingLockId: lockId,
+      postProcessingLockExpiresAt: { gt: new Date() },
+    },
+    data: { receiptFile },
+  }));
+  return receiptFile;
 }
 
 async function markFulfillmentFailedAndNotify(args: {
@@ -646,10 +665,11 @@ export async function runPaidFulfillmentProcessing(
     if (!row.receiptLink || !row.receiptFile) {
       activeStage = 'receipt_generation';
       await processingLease.assertOwned();
+      const receiptFileName = await reservePaidOrderReceiptFile(orderToken, lockId, row.receiptFile);
       const receiptRes = await savePaymentReceiptToCloud(
         buildPaymentReceiptPayload({
           orderToken: row.orderToken,
-          receiptFileName: row.receiptFile,
+          receiptFileName,
           authData,
           captureData: finalCapturedOrder,
           cart: canonicalOrderSnapshot ? undefined : (row.cartSnapshot as CartVariant[]),
@@ -663,24 +683,17 @@ export async function runPaidFulfillmentProcessing(
       );
       await processingLease.assertOwned();
 
-      if (
-        !receiptRes.success ||
-        !('pdfReceiptLink' in receiptRes) ||
-        !('receiptFileName' in receiptRes)
-      ) {
-        throw new Error('message' in receiptRes ? receiptRes.message : 'Receipt upload failed');
-      }
+      if (!receiptRes.success) throw new Error(receiptRes.message);
 
       await updateLockedRow(orderToken, lockId, {
         status: PAYPAL_LEDGER_STATUS.RECEIPT_UPLOADED,
         receiptLink: receiptRes.pdfReceiptLink,
-        receiptFile: receiptRes.receiptFileName,
         lastErrorCode: null,
         lastErrorMessage: null,
       });
 
       row.receiptLink = receiptRes.pdfReceiptLink;
-      row.receiptFile = receiptRes.receiptFileName;
+      row.receiptFile = receiptFileName;
     }
 
     if (!row.djangoPaymentSaveCustomId) {

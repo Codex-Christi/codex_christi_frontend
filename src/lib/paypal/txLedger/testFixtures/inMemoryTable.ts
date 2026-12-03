@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Prisma } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
 
 export type Row = Record<string, unknown>;
 
@@ -26,8 +27,11 @@ export function matches(row: Row, where: Row): boolean {
         return (
           typeof actual === 'string' && typeof target === 'string' && actual.startsWith(target)
         );
+      if (kind === 'not' && target === Prisma.AnyNull) return actual != null;
       if (kind === 'not' && target !== null && typeof target === 'object')
         return !matches(row, { [key]: target });
+      if (kind === 'none')
+        return !((actual ?? []) as Row[]).some((related) => matches(related, target as Row));
       if (kind === 'not') return target === null ? actual != null : actual !== target;
       if (kind === 'notIn') return !(target as unknown[]).includes(actual);
       if (kind === 'in') return (target as unknown[]).includes(actual);
@@ -87,6 +91,15 @@ export function fixtureTable(rows: Row[]) {
         .map(insert).length,
     }),
     count: async ({ where }: { where: Row }) => rows.filter((row) => matches(row, where)).length,
+    groupBy: async ({ by, where }: { by: string; where: Row }) => {
+      assert.equal(by, 'status');
+      const counts = new Map<string, number>();
+      for (const row of rows.filter((candidate) => matches(candidate, where))) {
+        const status = String(row.status);
+        counts.set(status, (counts.get(status) ?? 0) + 1);
+      }
+      return [...counts].map(([status, n]) => ({ status, _count: { _all: n } }));
+    },
     deleteMany: async () => ({ count: 0 }),
     upsert: async () => ({}),
   };

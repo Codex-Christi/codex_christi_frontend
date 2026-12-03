@@ -134,7 +134,7 @@ export function mapRecoveryCheckoutSummary(row: RecoveryLedgerRow) {
     status: row.status,
     statusLabel: getStepLabel(row),
     receiptLink: row.receiptLink,
-    receiptFile: row.receiptFile,
+    receiptFile: row.receiptLink ? row.receiptFile : null,
     djangoPaymentSaveCustomId: row.djangoPaymentSaveCustomId,
     supportReference: row.orderToken,
     shortSupportReference: row.orderToken.slice(0, 8),

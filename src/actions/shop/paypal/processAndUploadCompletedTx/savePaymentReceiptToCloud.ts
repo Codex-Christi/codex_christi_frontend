@@ -5,12 +5,11 @@ import { createPaypalShopInvoicePDF } from '../createShopInvoicePDF';
 import type { CompletedTxInterface } from '@/types/shop/paypalCompletedTx';
 import { decryptForPostProcessingServerAction } from '@/lib/utils/shop/checkout/serverPostProcessingCrypto';
 import type { CanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/types';
-import { randomUUID } from 'node:crypto';
 import { opaqueReceiptFile } from '@/lib/shop/orderHistory/receiptReference';
 
 export interface PaymentReceiptProps {
   orderToken?: string;
-  receiptFileName?: string | null;
+  receiptFileName: string;
   authData: CompletedTxInterface['authData'];
   captureData: unknown;
   cart?: CompletedTxInterface['cart'];
@@ -43,7 +42,7 @@ export const savePaymentReceiptToCloud = async (
       ORD_string,
       shippingAddressOverride,
       orderToken: suppliedToken,
-      receiptFileName: previousFile,
+      receiptFileName,
     } = JSON.parse(
       decryptForPostProcessingServerAction(encodedProps, 'receipt'),
     ) as PaymentReceiptProps;
@@ -55,9 +54,7 @@ export const savePaymentReceiptToCloud = async (
       suppliedToken ?? auth.purchaseUnits?.[0]?.customId ?? auth.purchase_units?.[0]?.custom_id;
     if (!orderToken || !/^[A-Za-z0-9_-]{1,128}$/u.test(orderToken) || !ORD_string)
       throw new Error('Missing order receipt reference.');
-    const receiptFileName = opaqueReceiptFile(previousFile)
-      ? previousFile
-      : `receipt-${randomUUID()}`;
+    if (!opaqueReceiptFile(receiptFileName)) throw new Error('Missing receipt storage reference.');
 
     const pdfBuffer = await createPaypalShopInvoicePDF(
       authData,
