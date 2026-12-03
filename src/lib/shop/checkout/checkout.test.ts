@@ -2128,7 +2128,13 @@ describe('customer recovery request', () => {
     };
   }
 
-  test('only stalled, verified paid checkpoints can queue; progress, blocks, and completion stay distinct', () => {
+  test('only stalled, verified paid checkpoints can queue; progress, blocks, and completion stay distinct', (t) => {
+    const mode = process.env.PAYPAL_PAYMENT_MODE;
+    process.env.PAYPAL_PAYMENT_MODE = 'sandbox';
+    t.after(() => {
+      if (mode === undefined) delete process.env.PAYPAL_PAYMENT_MODE;
+      else process.env.PAYPAL_PAYMENT_MODE = mode;
+    });
     const now = new Date();
     const row = paidOrder(now);
     const evaluate = (patch: Partial<typeof row>, available = true) =>
@@ -2167,6 +2173,7 @@ describe('customer recovery request', () => {
     for (const [key, value] of Object.entries({
       NODE_ENV: 'development',
       SESSION_SECRET: 'customer-recovery-test-secret-of-at-least-32-bytes',
+      PAYPAL_PAYMENT_MODE: 'sandbox',
       SHOP_OPS_DATA_TARGET: 'dev',
       PAYPAL_TX_LEDGER_NEON_POOLED_DB_DEV_STRING: 'postgresql://fixture:fixture@localhost:1/unused',
       MERCHIZE_FULFILLMENT_OPS_NEON_POOLED_DB_DEV_STRING:
@@ -4200,6 +4207,7 @@ describe('original checkout', () => {
       orderToken: 'original-order',
       userId: null,
       paypalOrderId: 'PAYPAL-ORIGINAL',
+      paypalPaymentMode: null,
       paypalAuthorizationId: null,
       djangoOrderIntentUuid: 'django-intent',
       djangoOrderIntentOrderId: 'ORD-ORIGINAL',
@@ -5155,6 +5163,7 @@ describe('server boundary', () => {
     for (const [key, value] of Object.entries({
       NODE_ENV: 'development',
       SESSION_SECRET: 'checkout-server-test-secret-at-least-32-bytes',
+      PAYPAL_PAYMENT_MODE: 'sandbox',
       // Supplier failures are cached by store. Keep these retries independent of restoration.
       MERCHIZE_STORE_SLUG: 'fixture-checkout-boundary',
       DJANGO_INTERNAL_BASE_URL: 'https://mock.invalid/api/v1',

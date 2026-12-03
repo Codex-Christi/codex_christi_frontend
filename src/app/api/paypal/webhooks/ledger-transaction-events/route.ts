@@ -4,6 +4,7 @@ import { getPayPalWebhookProcessingOwner } from '@/lib/paypal/ledgerWebhookConfi
 import { resolvePayPalLedgerTrustedWebhookIds } from '@/lib/paypal/ledgerWebhookTrust';
 import type { PayPalLedgerTrustedWebhookCandidate } from '@/lib/paypal/ledgerWebhookTrust';
 import { getServerPayPalConfig } from '@/lib/paypal/serverPayPalConfig';
+import { isPayPalLedgerModeAllowed } from '@/lib/paypal/txLedger/processingPolicy';
 import { runPaidFulfillmentProcessing } from '@/lib/paypal/txLedger/runPaidFulfillmentProcessing';
 import {
   ensureWebhookDeliveryRecord,
@@ -264,6 +265,11 @@ export async function POST(req: Request) {
     if (!row) {
       await markWebhookRetry(event.id, 'Ledger row not correlated yet');
       return new Response('Retry later', { status: 500 });
+    }
+
+    if (!isPayPalLedgerModeAllowed(row.paypalPaymentMode, config.paymentMode)) {
+      await markWebhookIgnored(event.id, 'Order payment mode does not match this PayPal webhook.');
+      return new Response('OK', { status: 200 });
     }
 
     const ledgerUpdate = await updateLedgerFromWebhook({

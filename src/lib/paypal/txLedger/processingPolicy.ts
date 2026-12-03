@@ -1,5 +1,18 @@
 import 'server-only';
 
+import type { PayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
+import type { Prisma } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
+
+export function isPayPalLedgerModeAllowed(savedMode: unknown, activeMode: PayPalPaymentMode) {
+  return savedMode === activeMode || (activeMode === 'sandbox' && savedMode == null);
+}
+
+export function payPalLedgerModeWhere(activeMode: PayPalPaymentMode): Prisma.PaypalIntentWhereInput {
+  return activeMode === 'live'
+    ? { paypalPaymentMode: 'live' }
+    : { OR: [{ paypalPaymentMode: 'sandbox' }, { paypalPaymentMode: null }] };
+}
+
 function requiredBooleanEnv(name: string) {
   const value = process.env[name]?.toLowerCase();
 

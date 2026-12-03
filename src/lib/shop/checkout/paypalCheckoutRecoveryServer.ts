@@ -1,10 +1,15 @@
 import 'server-only';
 import { OrdersController, type Order } from '@paypal/paypal-server-sdk';
 import { getPayPalClient } from '@/lib/paymentClients/paypalClient';
+import {
+  getConfiguredPayPalPaymentMode,
+  getOptionalConfiguredPayPalPaymentMode,
+} from '@/lib/paypal/ledgerWebhookConfig';
+import { isPayPalLedgerModeAllowed } from '@/lib/paypal/txLedger/processingPolicy';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import type { PayPalCheckoutRecoveryState } from '@/lib/paypal/txLedger/mapLedgerToProcessingState';
 import type { CanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/types';
-import { PayPalCheckoutRecoveryError } from './serverRequest';
+import { CheckoutRequestError, PayPalCheckoutRecoveryError } from './serverRequest';
 import { requireSavedCheckoutAvailability } from './savedCheckoutAvailability';
 
 const progressedFields = [
@@ -38,6 +43,7 @@ const progressedFields = [
 type RecoveryOrder = {
   orderToken: string;
   paypalOrderId: string | null;
+  paypalPaymentMode?: string | null;
   status: string;
   retryCount: number;
   lastEventType: string | null;
@@ -50,6 +56,18 @@ export function isUnprogressedCheckoutPayment(row: RecoveryOrder) {
     (!row.lastEventType || row.lastEventType === 'CHECKOUT.ORDER.CREATED') &&
     !progressedFields.some((field) => row[field] != null)
   );
+}
+
+export function requirePayPalCheckoutMode(
+  savedMode: unknown,
+  activeMode = getConfiguredPayPalPaymentMode(),
+) {
+  if (!isPayPalLedgerModeAllowed(savedMode, activeMode))
+    throw new CheckoutRequestError(
+      'This payment attempt cannot continue here. Check the existing order status before trying again.',
+      409,
+      'PAYPAL_PAYMENT_MODE_MISMATCH',
+    );
 }
 
 function hasHostedApprovalLink(order: Order, orderId: string) {
@@ -108,6 +126,9 @@ export async function checkPayPalCheckoutRecovery(
 ): Promise<PayPalCheckoutRecoveryState> {
   if (!isUnprogressedCheckoutPayment(row)) return 'progressed';
   if (!row.paypalOrderId || signal?.aborted) return 'uncertain';
+  const { paymentMode } = getOptionalConfiguredPayPalPaymentMode();
+  if (!paymentMode || !isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode))
+    return 'uncertain';
   const timeout = AbortSignal.timeout(7_000);
   const abortSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {

@@ -1787,6 +1787,7 @@ describe('Fulfillment operations', () => {
       t.after(() => { global.__merchizeFulfillmentOpsPrisma__ = beforeOps; });
       for (const [key, value] of Object.entries({
         SHOP_OPS_DATA_TARGET: 'dev',
+        PAYPAL_PAYMENT_MODE: 'sandbox',
         PAYPAL_TX_LEDGER_NEON_BRANCH: 'dev',
         MERCHIZE_FULFILLMENT_OPS_NEON_BRANCH: 'dev',
         PAYPAL_TX_LEDGER_NEON_POOLED_DB_DEV_STRING: 'postgresql://fixture:fixture@localhost:1/unused',
@@ -2395,6 +2396,7 @@ describe('Fulfillment operations', () => {
       const previousOps = global.__merchizeFulfillmentOpsPrisma__;
       for (const [key, value] of Object.entries({
         SHOP_OPS_DATA_TARGET: 'dev',
+        PAYPAL_PAYMENT_MODE: 'sandbox',
         PAYPAL_TX_LEDGER_NEON_BRANCH: 'dev',
         MERCHIZE_FULFILLMENT_OPS_NEON_BRANCH: 'dev',
         PAYPAL_TX_LEDGER_NEON_POOLED_DB_DEV_STRING: 'postgresql://fixture:fixture@localhost:1/unused',

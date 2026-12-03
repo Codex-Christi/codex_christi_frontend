@@ -3,10 +3,12 @@ import 'server-only';
 import { assertShopOpsMutationAllowed } from '@/lib/prisma/shop/shopOpsDataTarget';
 import { getCanonicalPaymentProjectionState } from '@/lib/paypal/txLedger/canonicalPaymentProjectionState';
 import { hasAutomaticRecoveryEvidence } from '@/lib/paypal/txLedger/automaticRecoveryPolicy';
+import { getOptionalConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
 import {
   getRecoveryScannerBatchSize,
   getRecoveryScannerMinAgeMinutes,
   isRecoveryScannerEnabled,
+  isPayPalLedgerModeAllowed,
 } from '@/lib/paypal/txLedger/processingPolicy';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import type { CustomerRecoveryRequestState } from './customerRecoveryRequestState';
@@ -30,6 +32,7 @@ export function getCustomerRecoveryRequestState(
     updatedAt: Date;
     customerRecoveryRequestedAt?: Date | null;
     processingCompletedAt?: Date | null;
+    paypalPaymentMode?: string | null;
     postProcessingLockExpiresAt?: Date | null;
   },
   {
@@ -45,6 +48,9 @@ export function getCustomerRecoveryRequestState(
     return requested ? (payment.paymentFailure ? 'review_required' : 'completed') : null;
   }
   if (!hasAutomaticRecoveryEvidence(row, payment)) return requested ? 'review_required' : null;
+  const { paymentMode } = getOptionalConfiguredPayPalPaymentMode();
+  if (!paymentMode) return 'unavailable';
+  if (!isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode)) return 'review_required';
   if (row.postProcessingLockExpiresAt && row.postProcessingLockExpiresAt >= now)
     return requested ? 'processing' : null;
   if (!requested && now.getTime() - row.updatedAt.getTime() < CUSTOMER_RECOVERY_GRACE_MS)

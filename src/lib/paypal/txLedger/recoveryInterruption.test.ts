@@ -27,6 +27,7 @@ async function checkReceiptInterruption(
   };
   Object.assign(process.env, {
     SHOP_OPS_DATA_TARGET: 'dev',
+    PAYPAL_PAYMENT_MODE: 'sandbox',
     PAYPAL_TX_LEDGER_NEON_POOLED_DB_DEV_STRING: 'postgresql://fixture:fixture@localhost:1/unused',
     MERCHIZE_FULFILLMENT_OPS_NEON_POOLED_DB_DEV_STRING:
       'postgresql://fixture:fixture@localhost:1/unused',

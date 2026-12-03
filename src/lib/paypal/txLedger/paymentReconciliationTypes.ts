@@ -1,6 +1,7 @@
 export type PaymentLedgerRow = {
   orderToken: string;
   paypalOrderId: string | null;
+  paypalPaymentMode?: string | null;
   paypalAuthorizationId: string | null;
   customerName: string;
   customerEmail: string;

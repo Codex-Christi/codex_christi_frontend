@@ -5,6 +5,7 @@ import {
   readCheckoutBody,
 } from '@/lib/shop/checkout/serverRequest';
 import { requireCheckoutAccess } from '@/lib/shop/checkout/serverAccess';
+import { requirePayPalCheckoutMode } from '@/lib/shop/checkout/paypalCheckoutRecoveryServer';
 import { requireSavedCheckoutReview } from '@/lib/shop/checkout/checkoutReview';
 import { requireSavedCheckoutAvailability } from '@/lib/shop/checkout/savedCheckoutAvailability';
 import { parseCanonicalOrderSnapshotFromLedger } from '@/lib/paypal/orderSnapshot/canonicalize';
@@ -178,6 +179,7 @@ export async function POST(req: Request) {
     }
 
     await requireCheckoutAccess(intent, true, req);
+    requirePayPalCheckoutMode(intent.paypalPaymentMode);
 
     if (!intent.paypalOrderId || intent.paypalOrderId !== orderID) {
       return routeError({

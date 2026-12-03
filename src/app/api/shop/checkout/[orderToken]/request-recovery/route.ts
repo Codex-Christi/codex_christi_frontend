@@ -41,6 +41,7 @@ export async function POST(
         orderToken,
         userId: row.userId,
         status: row.status,
+        paypalPaymentMode: row.paypalPaymentMode,
         updatedAt: row.updatedAt,
         processingCompletedAt: null,
         customerRecoveryRequestedAt: null,

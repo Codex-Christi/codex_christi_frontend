@@ -55,6 +55,7 @@ import {
 import { workUnitAsyncStorage } from 'next/dist/server/app-render/work-unit-async-storage.external';
 import { POST as capture } from '@/app/api/paypal/orders/capture/route';
 import { POST as authorize } from '@/app/api/paypal/orders/authorize/route';
+import { POST as receiveWebhook } from '@/app/api/paypal/webhooks/ledger-transaction-events/route';
 import { checkoutGrantCookieName, createCheckoutGrant } from '@/lib/shop/checkout/checkoutProof';
 import type { PrismaClient } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
 import { canonicalReviewItemsHash } from '@/lib/shop/checkout/checkoutReviewLines';
@@ -62,6 +63,157 @@ import {
   mockPayPalCheckoutLookup,
   mockSavedCheckoutCatalog,
 } from '@/lib/shop/checkout/paypalCheckoutRecoveryTestSupport';
+import { setupMixedSizeCheckout } from './testFixtures/mixedSizeCheckout';
+import { runPayPalRecoveryScanner, runSelectedPayPalRecoveryScanner } from './recoveryScanner';
+import { runPaidFulfillmentProcessing } from './runPaidFulfillmentProcessing';
+import {
+  runPayPalPaymentReconciliationScanner,
+  runSelectedPayPalPaymentReconciliation,
+} from './paymentReconciliation';
+import { getCustomerRecoveryRequestState } from '@/lib/shop/checkout/customerRecoveryRequestServer';
+
+describe('PayPal mode isolation', () => {
+  async function fakeCheckout(t: TestContext) {
+    const fixture = await setupMixedSizeCheckout(t);
+    Object.assign(process.env, {
+      PAYPAL_PAYMENT_MODE: 'live',
+      PAYPAL_LIVE_CLIENT_ID: 'fake-live-client',
+      PAYPAL_LIVE_CLIENT_SECRET: 'fake-live-secret',
+      PAYPAL_LIVE_PRODUCTION_WEBHOOK_ID: 'fake-live-webhook',
+      PAYPAL_LIVE_WEBHOOK_PROCESSING_OWNER: 'live_production',
+      PAYPAL_LEDGER_WEBHOOK_ACTIVATION_SOURCE: 'env',
+      PAYPAL_WEBHOOK_SIGNATURE_VERIFICATION: 'required',
+    });
+    const response = await fixture.start();
+    assert.equal(response.status, 200);
+    const { data } = await response.json();
+    const row = fixture.rows[0];
+    assert.equal(row.paypalPaymentMode, 'live', 'Record the server mode at intent creation');
+    return { fixture, row, pay: fixture.payWithGrant(data.orderToken, response) };
+  }
+
+  test('live recovery accepts a matching live order without picking up sandbox or unknown rows', async (t) => {
+    const { fixture, row, pay } = await fakeCheckout(t);
+    assert.equal((await pay('authorize')).status, 200);
+    assert.equal((await pay('capture')).status, 200);
+    row.updatedAt = new Date(Date.now() - 180_000);
+
+    for (const mode of ['sandbox', null, 'LIVE']) {
+      row.paypalPaymentMode = mode;
+      const before = structuredClone(row);
+      const token = String(row.orderToken);
+      assert.deepEqual((await runPayPalRecoveryScanner()).candidates, []);
+      const selected = await runSelectedPayPalRecoveryScanner({ orderTokens: [token] });
+      assert.deepEqual(selected.results, []);
+      assert.equal(selected.skipped.length, 1);
+      await assert.rejects(runPaidFulfillmentProcessing(token, { triggerSource: 'manual_admin' }), {
+        code: 'PAYPAL_PAYMENT_MODE_MISMATCH',
+      });
+      for (const response of [await fixture.start(), await pay('authorize'), await pay('capture')]) {
+        assert.equal(response.status, 409);
+        assert.equal((await response.json()).code, 'PAYPAL_PAYMENT_MODE_MISMATCH');
+      }
+      assert.deepEqual(row, before);
+    }
+    assert.equal(fixture.createPayment.mock.callCount(), 1);
+    assert.equal(fixture.authorizePayment.mock.callCount(), 1);
+    assert.equal(fixture.capturePayment.mock.callCount(), 1);
+    assert.equal(fixture.receipts.mock.callCount(), 0);
+    assert.deepEqual(fixture.djangoWrites, []);
+
+    row.paypalPaymentMode = 'live';
+    process.env.PAYPAL_PAYMENT_MODE = 'sandbox';
+    assert.deepEqual((await runPayPalRecoveryScanner({ dryRun: true })).candidates, []);
+    process.env.PAYPAL_PAYMENT_MODE = 'live';
+    const run = await runPayPalRecoveryScanner();
+    assert.deepEqual(run.candidates.map(({ orderToken }) => orderToken), [row.orderToken]);
+    assert.equal(fixture.receipts.mock.callCount(), 1);
+    assert.deepEqual(fixture.djangoWrites, ['/orders/order-payment', '/orders/process/paid-1']);
+    assert.equal(fixture.capturePayment.mock.callCount(), 1);
+
+  });
+
+  test('live reconciliation only looks up a saved live payment, even after a candidate changes', async (t) => {
+    const { row, pay, fixture } = await fakeCheckout(t);
+    assert.equal((await pay('authorize')).status, 200);
+    row.updatedAt = new Date(Date.now() - 180_000);
+    const lookup = t.mock.method(OrdersController.prototype, 'getOrder', async () => {
+      throw new Error('Fake PayPal lookup unavailable');
+    });
+    const authorizationLookup = t.mock.method(PaymentsController.prototype, 'getAuthorizedPayment', async () => {
+      throw new Error('Fake PayPal authorization lookup unavailable');
+    });
+    for (const mode of ['sandbox', null, 'LIVE']) {
+      row.paypalPaymentMode = mode;
+      assert.deepEqual((await runPayPalPaymentReconciliationScanner()).candidates, []);
+      const selected = await runSelectedPayPalPaymentReconciliation({
+        orderTokens: [String(row.orderToken)],
+      });
+      assert.deepEqual(selected.candidates, []);
+      assert.equal(selected.skipped.length, 1);
+    }
+    assert.equal(lookup.mock.callCount(), 0);
+    assert.equal(authorizationLookup.mock.callCount(), 0);
+    row.paypalPaymentMode = 'live';
+    const table = global.__paypalTxLedger__!.paypalIntent;
+    const load = table.findUnique.bind(table);
+    const changed = t.mock.method(table, 'findUnique', async (query: Parameters<typeof load>[0]) => {
+      const current = await load(query);
+      return current && { ...current, paypalPaymentMode: null };
+    });
+    assert.equal((await runPayPalPaymentReconciliationScanner()).skipped.length, 1);
+    assert.equal(lookup.mock.callCount(), 0);
+    changed.mock.restore();
+    const result = await runPayPalPaymentReconciliationScanner();
+    assert.equal(result.candidates.length, 1);
+    assert.equal(result.results[0].action, 'scanner_failed');
+    assert.equal(lookup.mock.callCount(), 1);
+    assert.equal(authorizationLookup.mock.callCount(), 1);
+    assert.equal(fixture.capturePayment.mock.callCount(), 0);
+    assert.deepEqual(fixture.djangoWrites, []);
+  });
+
+  test('a verified live webhook and buyer recovery do not change a sandbox or unknown order', async (t) => {
+    const { fixture, row, pay } = await fakeCheckout(t);
+    assert.equal((await pay('authorize')).status, 200);
+    assert.equal((await pay('capture')).status, 200);
+    const verify = t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      assert.equal(url.origin, 'https://api-m.paypal.com');
+      if (url.pathname === '/v1/oauth2/token') return Response.json({ access_token: 'fake' });
+      assert.equal(url.pathname, '/v1/notifications/verify-webhook-signature');
+      return Response.json({ verification_status: 'SUCCESS' });
+    });
+    const events = global.__paypalTxLedger__!.paypalWebhookEvent;
+    for (const mode of ['sandbox', null]) {
+      row.paypalPaymentMode = mode;
+      const before = structuredClone(row);
+      const eventId = `fixture-webhook-${mode}`;
+      const response = await receiveWebhook(new Request('https://example.test/webhook', {
+        method: 'POST',
+        headers: {
+          'paypal-auth-algo': 'fake', 'paypal-cert-url': 'https://example.test/signature',
+          'paypal-transmission-id': 'fake', 'paypal-transmission-sig': 'fake',
+          'paypal-transmission-time': 'fake',
+        },
+        body: JSON.stringify({
+          id: eventId, event_type: 'PAYMENT.CAPTURE.REFUNDED',
+          resource: { custom_id: row.orderToken },
+        }),
+      }));
+      assert.equal(response.status, 200);
+      assert.equal((await events.findUnique({ where: { eventId } }))?.processingStatus, 'ignored');
+      const read = await global.__paypalTxLedger__!.paypalIntent.findUnique({
+        where: { orderToken: String(row.orderToken) },
+      });
+      assert.equal(getCustomerRecoveryRequestState(read!), 'review_required');
+      assert.deepEqual(row, before);
+    }
+    assert.equal(verify.mock.callCount(), 4);
+    assert.equal(fixture.receipts.mock.callCount(), 0);
+    assert.deepEqual(fixture.djangoWrites, []);
+  });
+});
 
 function usdOrderSnapshot() {
   return finalizeCanonicalOrderSnapshot({
@@ -1348,11 +1500,15 @@ describe('Address review at payment routes', () => {
   function preserveTestState(t: TestContext) {
     const previousClient = global.__paypalTxLedger__;
     const previousSecret = process.env.SESSION_SECRET;
+    const previousMode = process.env.PAYPAL_PAYMENT_MODE;
     process.env.SESSION_SECRET = 'address-review-boundary-test-secret-at-least-32-bytes';
+    process.env.PAYPAL_PAYMENT_MODE = 'sandbox';
     t.after(() => {
       global.__paypalTxLedger__ = previousClient;
       if (previousSecret === undefined) delete process.env.SESSION_SECRET;
       else process.env.SESSION_SECRET = previousSecret;
+      if (previousMode === undefined) delete process.env.PAYPAL_PAYMENT_MODE;
+      else process.env.PAYPAL_PAYMENT_MODE = previousMode;
     });
   }
 

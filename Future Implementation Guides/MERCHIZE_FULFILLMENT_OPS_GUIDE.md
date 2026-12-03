@@ -807,11 +807,11 @@ Prepare this without changing the current sandbox storefront:
    and the test inbox for duplicates. Use isolated downstream targets, or obtain explicit
    approval and agree on supplier cost before any real downstream write.
 2. **Resolve old sandbox work before switching modes.** A production database target is
-   not proof of a live PayPal payment. The current paid-order scanner checks saved capture
-   evidence but does not query by a stored PayPal mode, and payment reconciliation uses
-   the active mode's credentials. Review unfinished sandbox orders, pending approvals and
-   queued notices. Require a verified way to keep sandbox or unknown-mode rows out of
-   live release and reconciliation before enabling live payments. Keep existing records.
+   not proof of a live PayPal payment. Apply the mode migration and deploy the guards in
+   sandbox first. Review unfinished sandbox orders, pending approvals and queued notices.
+   The live recovery and reconciliation scans select only rows explicitly tagged `live`
+   when checkout started. Keep existing records; do not tag older rows based on today's
+   runtime setting or their database branch.
 3. **Build the browser and server settings as a pair.** The browser needs
    `NEXT_PUBLIC_PAYPAL_PAYMENT_MODE=live` and `NEXT_PUBLIC_PAYPAL_LIVE_CLIENT_ID` at build time.
    At deployment, the server needs matching `PAYPAL_PAYMENT_MODE=live`,
@@ -835,6 +835,33 @@ Prepare this without changing the current sandbox storefront:
 The existing public build-settings validator accepted a matching fake live client and rejected
 missing or mismatched mode/client settings on December 3. The server secret stayed out of the
 public export. This does not verify real live credentials, webhook delivery, or a deployed image.
+
+#### PayPal payment-mode isolation
+
+New checkout attempts record the server's PayPal mode before sending the create-order request.
+Retries do not relabel a saved order. The payment scanners filter by mode before choosing a
+batch. The runner checks again when taking its order lock, and reconciliation checks the saved
+row before asking PayPal for evidence. An incompatible order cannot use a saved checkout to
+authorize or capture, queue buyer recovery, accept a webhook state change, or use a direct
+fulfillment retry to bypass the payment gate. Order history and receipts remain readable
+under their existing access rules.
+
+The [ledger migration](../prisma/shop/paypal/migrations/20261203000000_add_paypal_payment_mode/migration.sql)
+adds a nullable field and index. It does not backfill old orders. Sandbox can continue older
+untagged rows; live requires an explicit `live` value. Sandbox also refuses an explicitly live
+row. This gate covers PayPal recovery and release processing. It does not turn off status
+updates for orders already released to the supplier or change existing mail delivery rules.
+
+Run from the repository root with fake providers and outbound network blocked:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='PayPal mode isolation' src/lib/paypal/txLedger/paymentReconciliationLedgerTransitions.test.ts
+```
+
+The fixtures cover live capture and recovery, rejection of sandbox and untagged rows through
+scheduled and selected scans, refusal of a direct retry, reconciliation mode recheck, and a
+verified webhook that cannot update a row in the wrong mode. The schema was validated offline.
+No migration, production environment change, or live provider call was made.
 
 ## Admin evidence read model and request budget
 

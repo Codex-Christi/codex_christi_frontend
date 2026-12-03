@@ -4,7 +4,10 @@ import {
   getRecoveryScannerBatchSize,
   getRecoveryScannerMinAgeMinutes,
   isRecoveryScannerEnabled,
+  isPayPalLedgerModeAllowed,
+  payPalLedgerModeWhere,
 } from '@/lib/paypal/txLedger/processingPolicy';
+import { getConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
 import { runPaidFulfillmentProcessing } from '@/lib/paypal/txLedger/runPaidFulfillmentProcessing';
 import {
   AUTOMATIC_RECOVERY_STATUSES,
@@ -127,6 +130,7 @@ async function scanPayPalRecoveryCandidates(args?: {
   const orderTokens = args?.orderTokens?.map((orderToken) => orderToken.trim()).filter(Boolean);
   const candidates: PayPalRecoveryScanCandidate[] = [];
   if (orderTokens?.length === 0) return { candidates, limited: false };
+  const paymentMode = getConfiguredPayPalPaymentMode();
   const pageSize = batchSize * 3;
   let cursor: string | undefined;
   for (let page = 0; page < MAX_CANDIDATE_PAGES; page++) {
@@ -138,6 +142,7 @@ async function scanPayPalRecoveryCandidates(args?: {
         updatedAt: { lte: cutoff },
         authorizePayload: { not: Prisma.AnyNull },
         capturePayload: { not: Prisma.AnyNull },
+        AND: [payPalLedgerModeWhere(paymentMode)],
         OR: [{ postProcessingLockExpiresAt: null }, { postProcessingLockExpiresAt: { lt: now } }],
       },
       orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
@@ -146,6 +151,7 @@ async function scanPayPalRecoveryCandidates(args?: {
       select: {
         id: true,
         orderToken: true,
+        paypalPaymentMode: true,
         status: true,
         customerEmail: true,
         customerName: true,
@@ -170,7 +176,12 @@ async function scanPayPalRecoveryCandidates(args?: {
     });
 
     for (const row of rows) {
-      if (hasAutomaticRecoveryEvidence(row)) candidates.push(toCandidate(row));
+      if (
+        isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode) &&
+        hasAutomaticRecoveryEvidence(row)
+      ) {
+        candidates.push(toCandidate(row));
+      }
       if (candidates.length === batchSize) return { candidates, limited: false };
     }
     if (rows.length < pageSize) return { candidates, limited: false };

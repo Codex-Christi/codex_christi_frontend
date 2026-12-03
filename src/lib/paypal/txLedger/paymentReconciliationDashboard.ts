@@ -7,7 +7,10 @@ import {
   getRecoveryScannerBatchSize,
   getRecoveryScannerMinAgeMinutes,
   isRecoveryScannerEnabled,
+  isPayPalLedgerModeAllowed,
+  payPalLedgerModeWhere,
 } from '@/lib/paypal/txLedger/processingPolicy';
+import { getConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
 import type {
@@ -51,6 +54,7 @@ const PAYMENT_RECONCILIATION_ERROR_CODES = new Set<string>([
 export const PAYMENT_RECONCILIATION_ROW_SELECT = {
   orderToken: true,
   paypalOrderId: true,
+  paypalPaymentMode: true,
   paypalAuthorizationId: true,
   customerName: true,
   customerEmail: true,
@@ -216,11 +220,14 @@ export async function findPayPalPaymentReconciliationRows(args?: {
       (args?.minAgeMinutes ?? getPaymentReconciliationScannerMinAgeMinutes()) * 60_000,
   );
   const orderTokens = args?.orderTokens?.map((token) => token.trim()).filter(Boolean);
+  if (orderTokens?.length === 0) return [];
+  const paymentMode = getConfiguredPayPalPaymentMode();
   const rows = await paypalTxLedger.paypalIntent.findMany({
     where: {
       ...(orderTokens?.length ? { orderToken: { in: orderTokens } } : {}),
       processingCompletedAt: null,
       updatedAt: { lte: cutoff },
+      AND: [payPalLedgerModeWhere(paymentMode)],
       OR: [
         { paypalAuthorizationId: { not: null } },
         { capturePayload: { not: Prisma.AnyNull } },
@@ -233,7 +240,14 @@ export async function findPayPalPaymentReconciliationRows(args?: {
     select: PAYMENT_RECONCILIATION_ROW_SELECT,
   });
 
-  return rows.filter(isPaymentReconciliationCandidate).slice(0, batchSize).map(mapRow);
+  return rows
+    .filter(
+      (row) =>
+        isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode) &&
+        isPaymentReconciliationCandidate(row),
+    )
+    .slice(0, batchSize)
+    .map(mapRow);
 }
 
 export async function getPayPalPaymentReconciliationDashboard(): Promise<PayPalPaymentReconciliationDashboard> {

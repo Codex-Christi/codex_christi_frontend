@@ -984,6 +984,7 @@ export const PaypalIntentScalarFieldEnum = {
   id: 'id',
   orderToken: 'orderToken',
   paypalOrderId: 'paypalOrderId',
+  paypalPaymentMode: 'paypalPaymentMode',
   paypalAuthorizationId: 'paypalAuthorizationId',
   djangoOrderIntentUuid: 'djangoOrderIntentUuid',
   djangoOrderIntentOrderId: 'djangoOrderIntentOrderId',

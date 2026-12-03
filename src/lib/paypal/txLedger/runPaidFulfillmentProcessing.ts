@@ -58,6 +58,8 @@ import {
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureCompletion';
+import { getConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
+import { isPayPalLedgerModeAllowed, payPalLedgerModeWhere } from './processingPolicy';
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
 import { refreshPaidOrderRecoveryProjectionSafely } from '@/lib/paypal/txLedger/paidOrderRecoveryProjection';
 import { getMerchizeFulfillmentRetryEligibility } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
@@ -522,6 +524,7 @@ export async function runPaidFulfillmentProcessing(
     localProductionMasterConfirmed: options.localProductionMasterConfirmed === true,
   });
 
+  const paymentMode = getConfiguredPayPalPaymentMode();
   const now = new Date();
   const lockId = randomUUID();
   const leaseExpiresAt = new Date(now.getTime() + POST_PROCESSING_LEASE_MS);
@@ -531,6 +534,7 @@ export async function runPaidFulfillmentProcessing(
     where: {
       orderToken,
       processingCompletedAt: null,
+      AND: [payPalLedgerModeWhere(paymentMode)],
       OR: [{ postProcessingLockExpiresAt: null }, { postProcessingLockExpiresAt: { lt: now } }],
     },
     data: {
@@ -543,7 +547,22 @@ export async function runPaidFulfillmentProcessing(
     },
   });
 
-  if (lease.count === 0) return;
+  if (lease.count === 0) {
+    if (options.triggerSource === 'manual_admin') {
+      const row = await paypalTxLedger.paypalIntent.findUnique({
+        where: { orderToken },
+        select: { paypalPaymentMode: true },
+      });
+      if (row && !isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode)) {
+        throw new PaidFulfillmentProcessingError({
+          code: 'PAYPAL_PAYMENT_MODE_MISMATCH',
+          message: 'This order was not verified for the active PayPal payment mode.',
+          stage: 'ledger_validation',
+        });
+      }
+    }
+    return;
+  }
 
   const row = await paypalTxLedger.paypalIntent.findUnique({ where: { orderToken } });
   if (!row) {
@@ -552,7 +571,11 @@ export async function runPaidFulfillmentProcessing(
 
   if (row.postProcessingLockId !== lockId) return;
 
-  if (row.processingCompletedAt || row.status === PAYPAL_LEDGER_STATUS.COMPLETED) {
+  if (
+    !isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode) ||
+    row.processingCompletedAt ||
+    row.status === PAYPAL_LEDGER_STATUS.COMPLETED
+  ) {
     await clearLock(orderToken, lockId);
     return;
   }

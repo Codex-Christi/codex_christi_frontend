@@ -31,6 +31,7 @@ import {
 } from './paypalCheckoutRecoveryServer';
 
 const originalCheckoutSelect = {
+  paypalPaymentMode: true,
   orderToken: true,
   userId: true,
   paypalOrderId: true,
