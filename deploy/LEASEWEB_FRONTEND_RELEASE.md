@@ -9,7 +9,7 @@ on the VPS. It does not move public traffic or enable a deployment gate.
 | --- | --- | --- |
 | Frontend | `/home/codex-christi/codexchristi` | Next.js image, existing frontend Prisma clients and catalog |
 | Nginx | `/home/codex-christi/codex-nginx` | Codex routing, caching, reload checks and its own Actions workflow |
-| Shared Caddy | `/opt/jambo-codex-dev-edge` | Shared HTTPS entrance, separate Git history and manual maintenance |
+| Caddy | `/opt/jambo-codex-dev-edge` | Edge configuration source. The host service loads `/etc/caddy/codex-christi/Caddyfile`. |
 | Backend | `/home/codex-christi/codex_christi_backend` | Backend developer's established Django/PostgreSQL workflow |
 
 Keep the backend's source, Compose file, settings and database standards under
@@ -105,14 +105,27 @@ external payment or database access. Only when the main-branch staging gate is
 enabled does it package and transfer those same tested images into the bounded
 inbox and verify the receipt. Staging is not deployment. Administrator approval
 and a separately reviewed protected release path are required before activation.
+A source-only fast-forward updates the Git checkout. The running frontend
+continues to use the image and runtime recorded in its release checkpoint.
 
-The VPS script serializes frontend/proxy operations, refuses a dirty or wrong
-checkout, checks runtime settings without network access, and verifies
-the catalog and existing Neon schemas read-only before replacing the app.
-It waits for revision readiness, reloads Nginx to refresh the new upstream IP,
-and checks the HTTPS routes. A failed replacement attempts recovery using the
-retained image, Compose file and runtime environment; a failed recovery is
-reported as failure. Recovery does not restore or rewrite application data.
+The VPS script holds the shared frontend and proxy release lock. It requires a
+clean checkout at the target revision, checks runtime settings offline, and
+verifies the SQLite catalog and existing Neon schemas read-only before
+replacing the app.
+
+On Leaseweb, the script verifies host Caddy and its firewall service, then
+checks the configuration of the running `codex-christi-host-nginx` container.
+Before replacement and after the app reports ready, it checks fresh HTTPS
+readiness on all four public hostnames and matches each request in the live
+Nginx log. It also checks the homepages, build assets, storefront routes, and
+the Django product endpoint. Nginx uses Docker DNS to find the replacement app.
+
+If replacement or its public checks fail, the script restores the previous
+frontend image, Compose file, and runtime environment. It checks the restored
+revision through the same public path. The failed release still exits with
+an error. Manual rollback uses the same checks and restores application
+runtime files only. The isolated private rehearsal can supply its own
+`PROXY_RELOAD_SCRIPT`.
 The new settings-check capability has version 2. Version 1 remains supported
 for recorded rollback targets using their embedded compiled settings; do not
 reuse the historical private-rehearsal receipts as proof of a new candidate.
@@ -143,14 +156,10 @@ existing named image/proxy caches. Deployment never uses global pruning,
    disabled until the intended `main` revisions and staging workflow checks pass.
    Keep the old deployment switches disabled during the transition.
 
-The current private Caddy entrance publishes only `127.0.0.1:8443`. Before
-rehearsing this new image through the browser, review a separate Caddy change
-to allow only GET and HEAD for the exact `/next-api/runtime-config` path. Keep
-the existing private preview guard and every other restricted route unchanged.
-Preview restrictions block account, checkout, payment and job routes; successful
-GET checks do not prove those business flows. Current settings preserve sandbox
-PayPal mode. Confirm the desired payment mode, credentials and webhook ownership
-before accepting real customer payments.
+The original private rehearsal used a separate Caddy entrance at
+`127.0.0.1:8443`. Its limited GET and HEAD checks covered readiness and runtime
+configuration. Production release checks use public HTTPS through host Caddy.
+Payment and other business flows have their own verification.
 
 ## Public move and recovery
 
