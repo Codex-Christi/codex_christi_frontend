@@ -14,7 +14,9 @@ import MainNav from '@/components/UI/general/MainNav';
 import ShopNav from '@/components/UI/Shop/Nav/Navbar';
 import ProfileLayoutShell from '@/components/UI/profile/ProfileLayoutShell';
 import ProfilePage from '@/components/UI/profile/ProfilePageMainComponent';
-import Settings from '@/components/UI/profile/Settings/ProfileSettingsPage';
+import Settings, {
+  type SettingsSection,
+} from '@/components/UI/profile/Settings/ProfileSettingsPage';
 import Account from '@/app/shop/account-overview/_components/account-overview-tabs';
 import AccountLayout from '@/app/shop/account-overview/layout';
 import CometsContainer from '@/components/UI/general/CometsContainer';
@@ -26,7 +28,7 @@ import { accountActions } from './account-actions';
 const q = new URLSearchParams(location.search),
   view = q.get('view') || 'signin',
   shop = q.get('shop') === '1';
-const auth: any = {
+const auth: Readonly<Partial<Record<string, React.ComponentType>>> = {
   signin: SignIn,
   signup: SignUp,
   forgot: Forgot,
@@ -34,15 +36,21 @@ const auth: any = {
   verify: Verify,
   unavailable: () => <Unavailable retryTo='/profile' isRetrying={q.get('state') === 'busy'} />,
 };
+const requestedSection = q.get('section');
+const initialSection: SettingsSection =
+  requestedSection === 'security' || requestedSection === 'preferences'
+    ? requestedSection
+    : 'profile';
+
 function Page() {
-  if (auth[view]) {
-    const Component = auth[view];
+  const AuthView = Object.hasOwn(auth, view) ? auth[view] : undefined;
+  if (AuthView) {
     return (
       <>
         {shop ? <ShopNav /> : <MainNav />}
         <AuthRoutesProvider routes={getAuthRoutes('localhost', shop)}>
           <FormContainer>
-            <Component />
+            <AuthView />
           </FormContainer>
         </AuthRoutesProvider>
         {shop && <Footer />}
@@ -63,7 +71,7 @@ function Page() {
         <Settings
           actions={accountActions}
           capabilities={{ emailChange: true, passwordChange: true }}
-          initialSection={(q.get('section') as any) || 'profile'}
+          initialSection={initialSection}
         />
       </CometsContainer>
     );

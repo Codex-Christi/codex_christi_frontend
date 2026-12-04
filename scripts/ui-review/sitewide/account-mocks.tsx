@@ -1,4 +1,9 @@
 import { create } from 'zustand';
+import type { UserProfileDataInterface } from '@/lib/types/user-profile/main-user-profile';
+import type { IUserShopProfile } from '@/lib/types/user-shop-interface';
+import type { WishlistProduct, WishlistResponse } from '@/lib/wishlist/types';
+import type { AuthState } from '@/stores/authStore';
+
 const state = new URLSearchParams(location.search).get('state') || 'populated';
 export const fixtureState = state;
 export const fixtureProfile = {
@@ -16,49 +21,82 @@ export const fixtureProfile = {
   profile_pic: null,
 };
 const isEmpty = state === 'empty';
-const profile =
+const profile: UserProfileDataInterface | null =
   state === 'loading' || state === 'error'
     ? null
     : isEmpty
       ? { id: 'fixture-account', email: 'maya@example.test', first_name: 'Maya' }
       : fixtureProfile;
-export const useUserMainProfileStore = create<any>((set) => ({
+type ProfileFixtureState<T> = {
+  isLoading: boolean;
+  error: string | null;
+  setProfileFromServer: () => Promise<void>;
+} & T;
+
+export const useUserMainProfileStore = create<
+  ProfileFixtureState<{
+    userMainProfile: UserProfileDataInterface | null;
+    setUserMainProfile: (profile: UserProfileDataInterface | null) => void;
+  }>
+>((set) => ({
   userMainProfile: profile,
   isLoading: state === 'loading',
   error: state === 'error' ? 'Your profile could not load. Please try again.' : null,
   setProfileFromServer: async () => {},
-  setUserMainProfile: (p: any) => set({ userMainProfile: p }),
+  setUserMainProfile: (userMainProfile) => set({ userMainProfile }),
 }));
-const shopProfile = {
+export const fixtureShopProfile: IUserShopProfile = {
+  status: 200,
+  message: '',
+  success: true,
   data: {
     first_name: 'Maya',
     last_name: 'Review',
+    bio: '',
+    profile_pic: '',
+    username: fixtureProfile.username,
     shipping_address: '123 Fixture Lane',
     shipping_city: 'Test City',
     shipping_state: 'CA',
     shipping_country: 'US',
   },
 };
-export const useUserShopProfile = create<any>((set) => ({
+export const useUserShopProfile = create<
+  ProfileFixtureState<{
+    userShopProfile: IUserShopProfile | null;
+    setUserShopProfile: (profile: IUserShopProfile | null) => void;
+  }>
+>((set) => ({
   userShopProfile:
     state === 'loading' || state === 'error'
       ? null
       : isEmpty
-        ? { data: { first_name: 'Maya', last_name: 'Review' } }
-        : shopProfile,
+        ? {
+            ...fixtureShopProfile,
+            data: {
+              ...fixtureShopProfile.data,
+              shipping_address: null,
+              shipping_city: null,
+              shipping_state: null,
+              shipping_country: null,
+            },
+          }
+        : fixtureShopProfile,
   isLoading: state === 'loading',
   error: state === 'error' ? 'Your shop details could not load. Please try again.' : null,
   setProfileFromServer: async () => {},
-  setUserShopProfile: (p: any) => set({ userShopProfile: p }),
+  setUserShopProfile: (userShopProfile) => set({ userShopProfile }),
 }));
-export const useAuthStore = create<any>((set) => ({
+export const useAuthStore = create<
+  Pick<AuthState, 'isAuthenticated' | 'accountOwnerId' | 'userSessionInfo' | 'setSessionState'>
+>((set) => ({
   isAuthenticated: state !== 'signed-out',
   accountOwnerId: 'fixture-account',
   userSessionInfo: { user_id: 'fixture-account' },
-  setSessionState: (p: any) => set({ isAuthenticated: p.isAuthenticated }),
+  setSessionState: ({ isAuthenticated }) => set({ isAuthenticated }),
 }));
 export default useAuthStore;
-const wishlistItems = [
+const wishlistItems: WishlistProduct[] = [
   {
     productId: 'fixture-product-1',
     title: 'Faith in action — a deliberately long saved product name for wrapping',
@@ -74,10 +112,14 @@ const wishlistItems = [
     available: false,
   },
 ];
+function fixtureWishlist(data: WishlistProduct[]): WishlistResponse {
+  return { status: 200, success: true, message: '', data, userId: 'fixture-account' };
+}
+
 const getWishlist = async () => {
   if (state === 'loading') return new Promise<void>(() => {});
   useWishlist.setState({
-    wishlist: { data: state === 'empty' ? [] : wishlistItems, userId: 'fixture-account' },
+    wishlist: fixtureWishlist(state === 'empty' ? [] : wishlistItems),
     isLoading: false,
     error:
       state === 'error' || state === 'stale-error'
@@ -85,10 +127,21 @@ const getWishlist = async () => {
         : null,
     authRequired: state === 'signed-out',
   });
-  if (state === 'error')
-    useWishlist.setState({ wishlist: { data: [], userId: 'fixture-account' } });
+  if (state === 'error') useWishlist.setState({ wishlist: fixtureWishlist([]) });
 };
-export const useWishlist = create<any>((set) => ({
+
+type WishlistFixtureState = {
+  wishlist: WishlistResponse | null;
+  isLoading: boolean;
+  error: string | null;
+  authRequired: boolean;
+  pendingProductIds: string[];
+  getWishlist: () => Promise<void>;
+  clearWishlist: () => void;
+  removeWishlistItem: (id: string) => Promise<void>;
+};
+
+export const useWishlist = create<WishlistFixtureState>((set) => ({
   wishlist: null,
   isLoading: state === 'loading',
   error: null,
@@ -96,18 +149,20 @@ export const useWishlist = create<any>((set) => ({
   pendingProductIds: state === 'pending' ? ['fixture-product-1'] : [],
   getWishlist,
   clearWishlist: () => {},
-  removeWishlistItem: async (id: string) => {
-    set((s: any) => ({
-      wishlist: { ...s.wishlist, data: s.wishlist.data.filter((x: any) => x.productId !== id) },
-    }));
+  removeWishlistItem: async (id) => {
+    set(({ wishlist }) =>
+      wishlist
+        ? { wishlist: { ...wishlist, data: wishlist.data.filter((item) => item.productId !== id) } }
+        : {},
+    );
   },
 }));
-export const useCartStore = create<any>(() => ({
+export const useCartStore = create(() => ({
   addToCart: async () => ({ success: true }),
   conflicts: [],
   items: [],
 }));
-export const useCurrencyCookie = create<any>(() => ({
+export const useCurrencyCookie = create(() => ({
   fx: { currency: 'USD', currency_symbol: '$' },
   country: 'USA',
   iso3: 'USA',

@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Check, Copy, Link2, Loader2, RefreshCw } from 'lucide-react';
+import { Check, Copy, Link2, Loader2 } from 'lucide-react';
 import { getAuthGeneration } from '@/lib/auth/session-generation';
 import CheckOrderTracking from '@/components/UI/Shop/GlobalShopComponents/CheckOrderTracking';
 import styles from '../orderHistory.module.css';
