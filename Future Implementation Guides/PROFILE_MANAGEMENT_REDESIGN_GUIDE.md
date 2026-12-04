@@ -49,6 +49,23 @@ node --import tsx scripts/ui-review/sitewide/account-build.mjs
 ACCOUNT_UI_CASES=profile-menu ACCOUNT_UI_WIDTHS=320,1280 node scripts/ui-review/sitewide/account-check.mjs
 ```
 
+### Account fixture types
+
+On December 4, 2026, the account preview fixtures adopted the app's action,
+profile and wishlist types. `yarn lint`, `yarn tsc --noEmit --incremental false --pretty false`,
+and the synthetic account preview build passed. No live accounts were used.
+
+The existing preview runner passed sign-in busy/success, profile save, pending
+security changes, email confirmation, and populated/empty wishlist at 320px
+and 1280px. The sign-in service-error assertion and the shipping preview's
+async layout also failed on unchanged `ba0a68b2`; they remain separate fixture issues.
+
+```sh
+export ACCOUNT_UI_OUT="$(mktemp -d)"
+node --import tsx scripts/ui-review/sitewide/account-build.mjs
+ACCOUNT_UI_CASES=main-signin-busy,main-signin-success,settings-edit-save,settings-pending,settings-email-confirm,wishlist-populated,wishlist-empty ACCOUNT_UI_WIDTHS=320,1280 node scripts/ui-review/sitewide/account-check.mjs
+```
+
 ## Recommended page and editing model
 
 Use the supplied desktop, tablet and mobile modal canvases as the visual reference. Preserve the typography, portrait, outlined inputs, optional detail rows, white intermediate Next buttons and blue final Save. Compare genuinely different layouts rather than new themes.
