@@ -5,7 +5,7 @@ import {
   HeartIcon,
   MapPinIcon,
   TimerResetIcon,
-  FilesIcon,
+  Settings,
   LogOut,
 } from 'lucide-react';
 import { useUserShopProfile } from '@/stores/shop_stores/use-user-shop-profile';
@@ -45,10 +45,12 @@ const AccountOverviewTabs = () => {
           className='inline-flex items-center gap-4 transition-all ease-linear duration-200 hover:gap-6 w-auto'
           href='/shop'
         >
-          <ArrowLeftIcon strokeWidth={1.2} />
-          Account Overview
+          <ArrowLeftIcon strokeWidth={1.2} aria-hidden='true' />
+          Back to shop
         </CustomShopLink>
       </div>
+
+      <h1 className='text-xl font-semibold'>Account overview</h1>
 
       <div className='rounded-lg grid grid-cols-2 md:grid-cols-3'>
         <div className='text-center border border-b-0 border-[#F3F3F3] py-4 px-2 grid gap-4 rounded-tl-lg place-content-center hover:bg-[linear-gradient(180deg,_rgba(243,_243,_243,_0.08)_0%,_rgba(141,_141,_141,_0.08)_100%)] transition-color duration-300 ease-linear'>
@@ -102,12 +104,13 @@ const AccountOverviewTabs = () => {
 
         <CustomShopLink
           className='text-center border max-md:border-t-0 border-[#F3F3F3] py-4 px-2 grid gap-4 max-md:rounded-bl-lg place-content-center md:border-l-0 hover:bg-[linear-gradient(180deg,_rgba(243,_243,_243,_0.08)_0%,_rgba(141,_141,_141,_0.08)_100%)] transition-color duration-300 ease-linear'
-          href='/shop/account-overview/payment-info'
+          href='/profile/settings'
+          redirectToParentSite
         >
-          <h3 className='font-semibold text-sm'>Payment Information</h3>
+          <h3 className='font-semibold text-sm'>Profile & settings</h3>
 
           <div className='mx-auto'>
-            <FilesIcon strokeWidth={1.2} />
+            <Settings strokeWidth={1.2} aria-hidden='true' />
           </div>
         </CustomShopLink>
 

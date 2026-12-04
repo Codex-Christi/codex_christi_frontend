@@ -6,6 +6,8 @@ import type { CartVariant } from '@/stores/shop_stores/cartStore';
 import type { CanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/types';
 import { parseCanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/canonicalize';
 import { getCanonicalInvoicePricing } from '@/lib/paypal/orderSnapshot/consumerData';
+import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureCompletion';
+import { receiptStructure } from './receiptStructure';
 
 type InvoiceLineItem = {
   name: string;
@@ -27,13 +29,14 @@ type InvoiceShippingAddressOverride = {
   shipping_country: string;
 };
 
-function getCreateTime(authData: OrderResponseBody) {
-  return (
-    (authData as OrderResponseBody & { createTime?: string }).createTime ??
-    authData.create_time ??
-    ''
-  );
-}
+const receiptDate = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });
+const receiptColumns = [
+  { title: 'Description', x: 50, width: 145, align: 'left' },
+  { title: 'SKU', x: 210, width: 135, align: 'left' },
+  { title: 'Qty', x: 350, width: 50, align: 'right' },
+  { title: 'Price', x: 400, width: 70, align: 'right' },
+  { title: 'Total', x: 470, width: 80, align: 'right' },
+] as const;
 
 function getPayerEmail(payer: OrderResponseBody['payer'] | null | undefined) {
   return (
@@ -118,14 +121,17 @@ function getCartLineItems(cart: CartVariant[] | undefined, currencyCode: string)
   })) satisfies InvoiceLineItem[];
 }
 
-// Main Func
 export const createPaypalShopInvoicePDF = async (
   authData: OrderResponseBody,
+  captureData: unknown,
   cart?: CartVariant[],
   shippingAddressOverride?: InvoiceShippingAddressOverride | null,
   canonicalOrderSnapshot?: CanonicalOrderSnapshot | null,
   customer?: { name: string; email: string },
 ) => {
+  if (!getPayPalCaptureCompletion(captureData).ok) {
+    throw new Error('A paid receipt requires a completed PayPal capture.');
+  }
   ensureHelveticaAFM();
 
   // A canonical receipt never mixes its lines or totals with mutable PayPal/browser data.
@@ -136,7 +142,13 @@ export const createPaypalShopInvoicePDF = async (
 
   // Generate PDF
   const pdfBuffer = await new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
+    const issuedAt = new Date();
+    const doc = new PDFDocument({
+      size: 'A4', margin: 50,
+      pdfVersion: '1.7', tagged: true, lang: 'en-US', displayTitle: true,
+      info: { Title: 'Codex Christi payment receipt', CreationDate: issuedAt },
+    });
+    const { group, marked, artifact } = receiptStructure(doc);
 
     const buffers: Buffer[] = [];
 
@@ -150,29 +162,25 @@ export const createPaypalShopInvoicePDF = async (
         : 'public/media/img/general/logo-glow-tiny.jpg';
 
     // Header
-    doc
-      .image(imagePath, 50, 45, { width: 100 })
-      .fillColor('#333')
-      .fontSize(20)
-      .text('PAYMENT RECEIPT', { align: 'right' })
-      .moveDown(0.5);
-
-    // Invoice details
-    doc
-      .fontSize(10)
-      .text(`Invoice #: ${authData.id || ''}`, { align: 'right' })
-      .text(`Date: ${new Date(getCreateTime(authData)).toLocaleDateString()}`, {
-        align: 'right',
-      })
-      .text(`Status: ${authData.status || ''}`, { align: 'right' })
-      .moveDown(1);
+    artifact(() => doc.image(imagePath, 50, 45, { width: 100 }));
+    doc.fillColor('#333').fontSize(20);
+    marked('H1', () => doc.text('PAYMENT RECEIPT', { align: 'right' }));
+    doc.moveDown(0.5).fontSize(10);
+    if (authData.id) marked('P', () => doc.text(`Invoice #: ${authData.id}`, { align: 'right' }));
+    marked('P', () =>
+      doc.text(`Receipt issued: ${receiptDate.format(issuedAt)} (UTC)`, { align: 'right' }),
+    );
+    marked('P', () => doc.text('Payment status: Paid', { align: 'right' }));
+    doc.moveDown(1);
 
     const drawContactDetails = (label: string, lines: string[], x: number, width: number) => {
-      doc.fontSize(12).text(label, x, 150, { width });
+      doc.fontSize(12);
+      const contact = group('Sect');
+      marked('H2', () => doc.text(label, x, 150, { width }), contact);
       let y = 165;
       for (const line of lines.filter((line) => line.trim())) {
         const height = doc.heightOfString(line, { width });
-        doc.text(line, x, y, { width });
+        marked('P', () => doc.text(line, x, y, { width }), contact);
         y += Math.max(15, height + 2);
       }
       return y;
@@ -268,33 +276,33 @@ export const createPaypalShopInvoicePDF = async (
     const startY = Math.max(270, contactBottom + 20);
 
     const contentBottom = 730;
-    const drawFooter = () => {
-      doc
-        .font('Helvetica')
-        .fontSize(10)
-        .fillColor('#333')
-        .text('Thank you for your purchase!', 50, 750, { align: 'center' })
-        .text('Questions? contact@codexchristi.shop', 50, 765, { align: 'center' });
+    const drawFooter = (lastPage: boolean) => {
+      doc.font('Helvetica').fontSize(10).fillColor('#333');
+      for (const [text, y] of [
+        ['Thank you for your purchase!', 750],
+        ['Questions? contact@codexchristi.shop', 765],
+      ] as const) {
+        const draw = () => doc.text(text, 50, y, { align: 'center' });
+        if (lastPage) marked('P', draw);
+        else artifact(draw);
+      }
     };
-    const drawTableHeader = (top: number) => {
-      doc
-        .font('Helvetica')
-        .fontSize(10)
-        .fillColor('#333')
-        .text('Description', 50, top)
-        .text('SKU', 210, top)
-        .text('Qty', 350, top, { width: 50, align: 'right' })
-        .text('Price', 400, top, { width: 70, align: 'right' })
-        .text('Total', 470, top, { width: 80, align: 'right' })
-        .moveTo(50, top + 15)
-        .lineTo(550, top + 15)
-        .stroke();
+    const table = group('Table');
+    const drawTableHeader = (top: number, repeated = false) => {
+      doc.font('Helvetica').fontSize(10).fillColor('#333');
+      const row = repeated ? null : group('TR', table);
+      for (const { title, x, width, align } of receiptColumns) {
+        const draw = () => doc.text(title, x, top, { width, align });
+        if (row) marked('TH', draw, row);
+        else artifact(draw);
+      }
+      artifact(() => doc.moveTo(50, top + 15).lineTo(550, top + 15).stroke());
       return top + 25;
     };
     const nextPage = () => {
-      drawFooter();
+      drawFooter(false);
       doc.addPage();
-      return drawTableHeader(50);
+      return drawTableHeader(50, true);
     };
 
     let y = drawTableHeader(startY);
@@ -308,13 +316,11 @@ export const createPaypalShopInvoicePDF = async (
       const totalText = canonicalPricing
         ? (item.lineAmount ?? '0')
         : (quantity * parseFloat(unitAmount?.value || '0')).toFixed(2);
-      const cells = [
-        { text: item.name || '', x: 50, width: 145 },
-        { text: item.sku || '', x: 210, width: 135 },
-        { text: quantity.toString(), x: 350, width: 50, align: 'right' as const },
-        { text: `${priceText} ${itemCurrencyCode}`, x: 400, width: 70, align: 'right' as const },
-        { text: `${totalText} ${itemCurrencyCode}`, x: 470, width: 80, align: 'right' as const },
+      const values = [
+        item.name, item.sku, String(quantity),
+        `${priceText} ${itemCurrencyCode}`, `${totalText} ${itemCurrencyCode}`,
       ];
+      const cells = receiptColumns.map((column, index) => ({ ...column, text: values[index] }));
       const rowHeight = Math.max(
         30,
         ...cells.map((cell) => doc.heightOfString(cell.text, cell) + 10),
@@ -324,8 +330,9 @@ export const createPaypalShopInvoicePDF = async (
       }
       if (y + rowHeight > contentBottom) y = nextPage();
 
+      const row = group('TR', table);
       for (const cell of cells) {
-        doc.fillColor('#333').text(cell.text, cell.x, y, cell);
+        marked('TD', () => doc.fillColor('#333').text(cell.text, cell.x, y, cell), row);
       }
       y += rowHeight;
     }
@@ -358,33 +365,23 @@ export const createPaypalShopInvoicePDF = async (
       const totalText =
         canonicalPricing?.total ?? parseFloat(amount?.value || '0').toFixed(2);
 
-      doc
-        .moveTo(400, y + 20)
-        .lineTo(550, y + 20)
-        .stroke()
-        .text('Subtotal:', 400, y + 30, { width: 70, align: 'right' })
-        .text(`${subtotalText} ${summaryCurrencyCode}`, 470, y + 30, {
-          width: 80,
-          align: 'right',
-        })
-        .text('Shipping:', 400, y + 50, { width: 70, align: 'right' })
-        .text(`${shippingText} ${summaryCurrencyCode}`, 470, y + 50, {
-          width: 80,
-          align: 'right',
-        })
-        .moveTo(400, y + 70)
-        .lineTo(550, y + 70)
-        .stroke()
-        .font('Helvetica-Bold')
-        .text('Total:', 400, y + 80, { width: 70, align: 'right' })
-        .text(`${totalText} ${summaryCurrencyCode}`, 470, y + 80, {
-          width: 80,
-          align: 'right',
-        })
-        .font('Helvetica');
+      for (const offset of [20, 70]) {
+        artifact(() => doc.moveTo(400, y + offset).lineTo(550, y + offset).stroke());
+      }
+      for (const [label, value, offset] of [
+        ['Subtotal:', subtotalText, 30],
+        ['Shipping:', shippingText, 50],
+        ['Total:', totalText, 80],
+      ] as const) {
+        doc.font(label === 'Total:' ? 'Helvetica-Bold' : 'Helvetica');
+        marked('P', () => {
+          doc.text(label + ' ', 400, y + offset, { width: 70, align: 'right' });
+          doc.text(`${value} ${summaryCurrencyCode}`, 470, y + offset, { width: 80, align: 'right' });
+        });
+      }
     }
 
-    drawFooter();
+    drawFooter(true);
 
     doc.end();
   });

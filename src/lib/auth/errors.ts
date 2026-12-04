@@ -13,7 +13,8 @@ export class AccountRequestError extends Error {
 }
 
 export type AccountResult<T> =
-  { success: true; data: T } | { success: false; error: string; code: AuthFailureCode };
+  | { success: true; data: T }
+  | { success: false; error: string; code: AuthFailureCode; securityCode?: string };
 
 export function accountFailure(error: unknown): AccountResult<never> {
   return error instanceof AccountRequestError

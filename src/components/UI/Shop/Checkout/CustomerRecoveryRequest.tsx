@@ -9,7 +9,7 @@ import {
 } from '@/lib/shop/checkout/customerRecoveryRequestState';
 
 const messages: Record<Exclude<CustomerRecoveryRequestState, 'available'>, string> = {
-  queued: 'Your request is saved. You can close this page and check back for updates.',
+  queued: 'Your request is saved. Check back for updates.',
   processing: 'We’re working on your order. You can check back for updates.',
   review_required: 'We need to review this order. Keep your order reference.',
   completed: 'Recovery complete.',

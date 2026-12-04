@@ -17,6 +17,7 @@ import {
 } from './productSearch';
 import { upsertStorefrontProductSnapshot } from './snapshot';
 import { getUnpublishedStorefrontProductIds } from './publicationSnapshot';
+import type { BasicProductInterface } from './productTypes';
 
 const MAX_INDEX_PRODUCTS = 1000;
 
@@ -79,8 +80,28 @@ export type ProductSearchResults = {
   source: 'supplier' | 'saved' | 'similar' | 'unavailable';
 };
 
+type ScheduleSnapshotWrites = (write: () => Promise<void>) => void;
+
+async function saveSearchSnapshots(
+  products: BasicProductInterface['data'][],
+  observedAt: Date,
+  preserveUnpublished = false,
+) {
+  try {
+    for (const product of products) {
+      await upsertStorefrontProductSnapshot(product, { observedAt, preserveUnpublished });
+    }
+  } catch {
+    console.warn('[shop.search] display snapshots could not be updated');
+  }
+}
+
 export const searchStorefrontProducts = cache(
-  async (input: string, page = 1): Promise<ProductSearchResults> => {
+  async (
+    input: string,
+    page = 1,
+    deferPublishedWrites?: ScheduleSnapshotWrites,
+  ): Promise<ProductSearchResults> => {
     const query = normalizeSearchQuery(input);
     if (!query || !Number.isSafeInteger(page) || page < 1 || page > 1000)
       throw new RangeError('Invalid product search.');
@@ -99,6 +120,7 @@ export const searchStorefrontProducts = cache(
         page: String(page),
         limit: String(SEARCH_PAGE_SIZE),
       });
+      const observedAt = new Date();
       const response = await fetchMerchizeJson(
         `${baseUrl}/product/products?${params}`,
         {
@@ -109,31 +131,34 @@ export const searchStorefrontProducts = cache(
       );
       const data = parseStorefrontListing(response, page, SEARCH_PAGE_SIZE);
       const published = data.products.filter(publishedProduct);
-      // Reuse the existing display snapshot, never the checkout availability evidence.
-      try {
-        for (const product of data.products) await upsertStorefrontProductSnapshot(product);
-      } catch {
-        console.warn(
-          '[shop.search] display snapshots could not be updated; returning supplier results',
-        );
-      }
+      // Non-public observations keep the existing synchronous snapshot path.
+      await saveSearchSnapshots(
+        data.products.filter((product) => !publishedProduct(product)),
+        observedAt,
+      );
       const unpublishedIds = await getUnpublishedStorefrontProductIds(
         published.map((product) => product._id),
       ).catch(() => new Set<string>());
-      if (data.total > 0 || page > 1)
+      if (data.total > 0 || page > 1) {
+        const visible = published.filter((product) => !unpublishedIds.has(product._id));
+        if (visible.length) {
+          // Search may be reading a cached listing. It cannot publish a known private snapshot.
+          const write = () => saveSearchSnapshots(visible, observedAt, true);
+          if (deferPublishedWrites) deferPublishedWrites(write);
+          else await write();
+        }
         return {
-          products: published
-            .filter((product) => !unpublishedIds.has(product._id))
-            .map((product) => ({
-              id: product._id,
-              title: product.title,
-              image: resolveProductGalleryImages({ metadata: product })[0] ?? null,
-              price: Number(product.retail_price),
-            })),
+          products: visible.map((product) => ({
+            id: product._id,
+            title: product.title,
+            image: resolveProductGalleryImages({ metadata: product })[0] ?? null,
+            price: Number(product.retail_price),
+          })),
           page,
           totalPages: data.pages,
           source,
         };
+      }
       source = 'similar';
     } catch (error) {
       if (!canUseSavedListing(error)) {

@@ -22,6 +22,7 @@ import {
   type MerchizePushRequestOutcome,
 } from '@/lib/merchizeFulfillmentOps/pushMerchizeFulfillmentOrderToProduction';
 import { isMerchizeFulfillmentPushEnabled } from '@/lib/merchizeFulfillmentOps/pushPolicy';
+import { isLocalFirstPushLedgerCandidate, localFirstPushCostLimit } from '@/lib/merchizeFulfillmentOps/localFirstPushReview';
 import { CODEX_CHRISTI_FULFILLMENT_IDENTIFIER } from '@/lib/merchizeFulfillmentOps/fulfillmentIdentifier';
 import { syncMerchizeFulfillmentOrder } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOrder';
 import { MERCHIZE_FULFILLMENT_CANCELED_CODE } from '@/lib/merchizeFulfillmentOps/status';
@@ -31,6 +32,7 @@ import {
 } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { syncMerchizeFulfillmentOperationalSnapshots } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOperationalSnapshots';
 import { runMerchizeProductionReadinessChecks } from '@/lib/merchizeFulfillmentOps/runMerchizeProductionReadinessChecks';
+import { hasExhaustedReleaseReadRetries, type ReleaseReadPhase } from '@/lib/merchizeFulfillmentOps/releaseRetryBudget';
 import { verifyMerchizeFulfillmentPush } from '@/lib/merchizeFulfillmentOps/verifyMerchizeFulfillmentPush';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/lib/merchizeFulfillmentOps/merchizeMapper';
 import { getMerchizeBuyerAddressExpectationFromLedger } from '@/lib/merchizeFulfillmentOps/addressCorrectionVerification';
@@ -56,12 +58,15 @@ import {
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureCompletion';
+import { getConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
+import { isPayPalLedgerModeAllowed, payPalLedgerModeWhere } from './processingPolicy';
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
 import { refreshPaidOrderRecoveryProjectionSafely } from '@/lib/paypal/txLedger/paidOrderRecoveryProjection';
 import { getMerchizeFulfillmentRetryEligibility } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
 import { assertShopOpsMutationAllowed } from '@/lib/prisma/shop/shopOpsDataTarget';
 import { encryptForPostProcessingServerAction } from '@/lib/utils/shop/checkout/serverPostProcessingCrypto';
+import { opaqueReceiptFile } from '@/lib/shop/orderHistory/receiptReference';
 import {
   ProcessingLeaseLostError,
   requireProcessingLease,
@@ -76,6 +81,7 @@ const POST_PROCESSING_LEASE_MS = 5 * 60_000;
 type RunPaidFulfillmentProcessingOptions = {
   overrideMerchizeFulfillmentPushDisabled?: boolean;
   allowStaleMerchizeOrderManualRelease?: boolean;
+  localFirstPushEstimateUsd?: number;
   executionScope?: 'full_post_payment' | 'merchize_fulfillment_only';
   localProductionMasterConfirmed?: boolean;
   triggerDetail?: string;
@@ -231,6 +237,24 @@ async function updateLockedRow<T>(
     : await save(paypalTxLedger);
   await refreshPaidOrderRecoveryProjectionSafely(orderToken);
   return queued;
+}
+
+export async function reservePaidOrderReceiptFile(
+  orderToken: string,
+  lockId: string,
+  currentFile: string | null,
+) {
+  const receiptFile = opaqueReceiptFile(currentFile) ? currentFile : `receipt-${randomUUID()}`;
+  // Keep the same object key even if the upload succeeds but the ledger update does not.
+  requireProcessingLease(await paypalTxLedger.paypalIntent.updateMany({
+    where: {
+      orderToken,
+      postProcessingLockId: lockId,
+      postProcessingLockExpiresAt: { gt: new Date() },
+    },
+    data: { receiptFile },
+  }));
+  return receiptFile;
 }
 
 async function markFulfillmentFailedAndNotify(args: {
@@ -500,6 +524,7 @@ export async function runPaidFulfillmentProcessing(
     localProductionMasterConfirmed: options.localProductionMasterConfirmed === true,
   });
 
+  const paymentMode = getConfiguredPayPalPaymentMode();
   const now = new Date();
   const lockId = randomUUID();
   const leaseExpiresAt = new Date(now.getTime() + POST_PROCESSING_LEASE_MS);
@@ -509,6 +534,7 @@ export async function runPaidFulfillmentProcessing(
     where: {
       orderToken,
       processingCompletedAt: null,
+      AND: [payPalLedgerModeWhere(paymentMode)],
       OR: [{ postProcessingLockExpiresAt: null }, { postProcessingLockExpiresAt: { lt: now } }],
     },
     data: {
@@ -521,7 +547,22 @@ export async function runPaidFulfillmentProcessing(
     },
   });
 
-  if (lease.count === 0) return;
+  if (lease.count === 0) {
+    if (options.triggerSource === 'manual_admin') {
+      const row = await paypalTxLedger.paypalIntent.findUnique({
+        where: { orderToken },
+        select: { paypalPaymentMode: true },
+      });
+      if (row && !isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode)) {
+        throw new PaidFulfillmentProcessingError({
+          code: 'PAYPAL_PAYMENT_MODE_MISMATCH',
+          message: 'This order was not verified for the active PayPal payment mode.',
+          stage: 'ledger_validation',
+        });
+      }
+    }
+    return;
+  }
 
   const row = await paypalTxLedger.paypalIntent.findUnique({ where: { orderToken } });
   if (!row) {
@@ -530,7 +571,11 @@ export async function runPaidFulfillmentProcessing(
 
   if (row.postProcessingLockId !== lockId) return;
 
-  if (row.processingCompletedAt || row.status === PAYPAL_LEDGER_STATUS.COMPLETED) {
+  if (
+    !isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode) ||
+    row.processingCompletedAt ||
+    row.status === PAYPAL_LEDGER_STATUS.COMPLETED
+  ) {
     await clearLock(orderToken, lockId);
     return;
   }
@@ -643,11 +688,13 @@ export async function runPaidFulfillmentProcessing(
     if (!row.receiptLink || !row.receiptFile) {
       activeStage = 'receipt_generation';
       await processingLease.assertOwned();
+      const receiptFileName = await reservePaidOrderReceiptFile(orderToken, lockId, row.receiptFile);
       const receiptRes = await savePaymentReceiptToCloud(
         buildPaymentReceiptPayload({
           orderToken: row.orderToken,
-          receiptFileName: row.receiptFile,
+          receiptFileName,
           authData,
+          captureData: finalCapturedOrder,
           cart: canonicalOrderSnapshot ? undefined : (row.cartSnapshot as CartVariant[]),
           canonicalOrderSnapshot,
           customer,
@@ -659,24 +706,17 @@ export async function runPaidFulfillmentProcessing(
       );
       await processingLease.assertOwned();
 
-      if (
-        !receiptRes.success ||
-        !('pdfReceiptLink' in receiptRes) ||
-        !('receiptFileName' in receiptRes)
-      ) {
-        throw new Error('message' in receiptRes ? receiptRes.message : 'Receipt upload failed');
-      }
+      if (!receiptRes.success) throw new Error(receiptRes.message);
 
       await updateLockedRow(orderToken, lockId, {
         status: PAYPAL_LEDGER_STATUS.RECEIPT_UPLOADED,
         receiptLink: receiptRes.pdfReceiptLink,
-        receiptFile: receiptRes.receiptFileName,
         lastErrorCode: null,
         lastErrorMessage: null,
       });
 
       row.receiptLink = receiptRes.pdfReceiptLink;
-      row.receiptFile = receiptRes.receiptFileName;
+      row.receiptFile = receiptFileName;
     }
 
     if (!row.djangoPaymentSaveCustomId) {
@@ -930,6 +970,36 @@ export async function runPaidFulfillmentProcessing(
         });
         return;
       }
+      const releaseContext = {
+        orderToken, lockId, row,
+        requestPayload: fulfillmentRequestPayload,
+        responsePayload: fulfillmentResponsePayload,
+        merchizeFulfillmentProcessingId,
+        merchizeProviderOrderId,
+        merchizeProviderOrderCode,
+      };
+      async function deferOrEscalateReleaseRead(
+        phase: ReleaseReadPhase,
+        errorCode: string,
+        errorMessage: string,
+        retryable: boolean,
+      ) {
+        const exhausted = retryable && await hasExhaustedReleaseReadRetries(orderToken, phase);
+        await processingLease.assertOwned();
+        if (retryable && !exhausted) {
+          await markFulfillmentProviderPendingForAutomaticRetry({ ...releaseContext, errorCode });
+          return true;
+        }
+        await markFulfillmentAttentionRequiredAndNotify({
+          ...releaseContext,
+          errorCode,
+          errorMessage,
+          issueSummary: exhausted
+            ? [errorMessage, 'Automatic checks stopped after repeated attempts. Review the existing order before resuming.']
+            : [errorMessage],
+        });
+        return false;
+      }
       await processingLease.assertOwned();
       const readinessCheck = await runMerchizeProductionReadinessChecks(orderToken, {
         allowStaleOrderManualRelease: options.allowStaleMerchizeOrderManualRelease,
@@ -937,21 +1007,20 @@ export async function runPaidFulfillmentProcessing(
       });
       await processingLease.assertOwned();
       if (!readinessCheck.ok) {
-        await markFulfillmentProviderPendingForAutomaticRetry({
-          orderToken,
-          lockId,
-          errorCode: readinessCheck.errorCode,
-          requestPayload: fulfillmentRequestPayload,
-          responsePayload: fulfillmentResponsePayload,
-          merchizeFulfillmentProcessingId,
-          merchizeProviderOrderId,
-          merchizeProviderOrderCode,
-        });
+        await deferOrEscalateReleaseRead(
+          'production_readiness',
+          readinessCheck.errorCode,
+          readinessCheck.errorMessage,
+          readinessCheck.retryable,
+        );
         return;
       }
 
       const { readiness } = readinessCheck;
-      if (!readiness.ready) {
+      const hasRecordedPush = readinessCheck.hasUnconfirmedPush ||
+        Boolean(readinessCheck.pushAcknowledgedAt || readinessCheck.pushVerifiedAt);
+      // Once a push may have happened, read back that release instead of applying pre-push gates.
+      if (!readiness.ready && !hasRecordedPush) {
         const primaryBlocker = readiness.primaryBlocker;
         const errorCode = primaryBlocker?.code ?? 'MERCHIZE_PRODUCTION_READINESS_BLOCKED';
         const errorMessage =
@@ -967,17 +1036,15 @@ export async function runPaidFulfillmentProcessing(
         });
         const waitingOnCorrectedAddress = correctionFlag === 'waiting';
 
-        if (retryableOnly || waitingOnCorrectedAddress) {
+        if (waitingOnCorrectedAddress) {
           await markFulfillmentProviderPendingForAutomaticRetry({
-            orderToken,
-            lockId,
-            errorCode: waitingOnCorrectedAddress ? 'MERCHIZE_ADDRESS_VALIDATION_PENDING' : errorCode,
-            requestPayload: fulfillmentRequestPayload,
-            responsePayload: fulfillmentResponsePayload,
-            merchizeFulfillmentProcessingId,
-            merchizeProviderOrderId,
-            merchizeProviderOrderCode,
+            ...releaseContext,
+            errorCode: 'MERCHIZE_ADDRESS_VALIDATION_PENDING',
           });
+          return;
+        }
+        if (retryableOnly) {
+          await deferOrEscalateReleaseRead('production_readiness', errorCode, errorMessage, true);
           return;
         }
 
@@ -1003,8 +1070,13 @@ export async function runPaidFulfillmentProcessing(
 
       let pushVerification: Awaited<ReturnType<typeof verifyMerchizeFulfillmentPush>> | null = null;
       let pushRequestOutcome: MerchizePushRequestOutcome = 'not_sent';
-      const hasRecordedPush = readinessCheck.hasUnconfirmedPush ||
-        Boolean(readinessCheck.pushAcknowledgedAt || readinessCheck.pushVerifiedAt);
+      const localFirstPushRequested = options.localFirstPushEstimateUsd !== undefined;
+      const canReviewLocalFirstPush = localFirstPushRequested &&
+        options.triggerSource === 'manual_admin' &&
+        options.executionScope === 'merchize_fulfillment_only' &&
+        isLocalFirstPushLedgerCandidate(row) &&
+        readiness.providerPushProgress === 'validating' &&
+        localFirstPushCostLimit(orderToken) !== null;
       if (readiness.providerPushState === 'pushed') {
         activeStage = 'merchize_push_verification';
         await processingLease.assertOwned();
@@ -1050,7 +1122,7 @@ export async function runPaidFulfillmentProcessing(
 
       if (!pushVerification) {
         const shouldVerifyExistingPush =
-          readiness.providerPushState === 'pending' ||
+          (localFirstPushRequested ? !canReviewLocalFirstPush : readiness.providerPushState === 'pending') ||
           hasRecordedPush;
 
         if (!shouldVerifyExistingPush) {
@@ -1062,6 +1134,7 @@ export async function runPaidFulfillmentProcessing(
               merchizeExternalOrderNumber,
               merchizeOrderCode: merchizeProviderOrderCode,
               identifier: CODEX_CHRISTI_FULFILLMENT_IDENTIFIER,
+              localFirstPushEstimateUsd: options.localFirstPushEstimateUsd,
             });
           } catch (pushError) {
             if (pushError instanceof ProcessingLeaseLostError) throw pushError;
@@ -1096,17 +1169,13 @@ export async function runPaidFulfillmentProcessing(
       await processingLease.assertOwned();
 
       if (pushVerification.status === 'pending') {
-        await markFulfillmentProviderPendingForAutomaticRetry({
-          orderToken,
-          lockId,
-          errorCode: 'MERCHIZE_PUSH_VERIFICATION_PENDING',
-          requestPayload: fulfillmentRequestPayload,
-          responsePayload: fulfillmentResponsePayload,
-          merchizeFulfillmentProcessingId,
-          merchizeProviderOrderId,
-          merchizeProviderOrderCode,
-        });
-        return { status: 'push_verification_pending' as const, pushRequestOutcome };
+        const deferred = await deferOrEscalateReleaseRead(
+          'push_verification', 'MERCHIZE_PUSH_VERIFICATION_PENDING',
+          'Merchize has not confirmed that this order was released. Do not send another push while the outcome is unknown.',
+          true,
+        );
+        if (deferred) return { status: 'push_verification_pending' as const, pushRequestOutcome };
+        return;
       }
 
       if (pushVerification.status === 'failed') {

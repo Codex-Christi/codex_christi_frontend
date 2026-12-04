@@ -1,4 +1,5 @@
 import 'server-only';
+import { readMerchizeImportLink } from './existingImportLink';
 
 import {
   getMerchizeFulfillmentOpsPrisma,
@@ -28,6 +29,7 @@ import {
   observedOrderHold,
   readExternalOrderState,
 } from './merchizeOrderHold';
+import { localFirstPushCostLimit, priorPushAttemptWhere, readLocalFirstPushEvidence } from './localFirstPushReview';
 
 export class MerchizeFulfillmentPushError extends Error {
   code: string;
@@ -55,6 +57,7 @@ type PushInput = {
   merchizeExternalOrderNumber?: string | null;
   merchizeOrderCode?: string | null;
   identifier?: string | null;
+  localFirstPushEstimateUsd?: number;
 };
 
 export type MerchizePushRequestOutcome = 'acknowledged' | 'unconfirmed' | 'not_sent';
@@ -95,7 +98,7 @@ export function classifyMerchizePushReply(response: unknown) {
   const record = asRecord(response);
   if (record?.success === true && record.data !== false && !record.error)
     return 'acknowledged';
-  if (record?.success === false || (record?.success !== true && record?.data === false))
+  if (record?.success === false && (record.data == null || record.data === false))
     return 'rejected';
   return 'unconfirmed';
 }
@@ -189,6 +192,21 @@ export async function pushMerchizeFulfillmentOrderToProduction(
       code: order.heldAt ? MERCHIZE_ORDER_ON_HOLD : 'MERCHIZE_PUSH_EVIDENCE_EXISTS',
     });
   }
+  const reviewingFirstPush = input.localFirstPushEstimateUsd !== undefined;
+  if (await readMerchizeImportLink(order.orderToken, order)) {
+    throw new MerchizeFulfillmentPushError('The existing order was linked for review. Release is blocked.', {
+      code: 'MERCHIZE_LINKED_RELEASE_BLOCKED',
+    });
+  }
+  if (reviewingFirstPush) {
+    const configuredLimit = localFirstPushCostLimit(input.orderToken);
+    const confirmedLimit = input.localFirstPushEstimateUsd;
+    if (!configuredLimit || !confirmedLimit || !Number.isFinite(confirmedLimit) ||
+      confirmedLimit <= 0 || confirmedLimit > configuredLimit) return 'not_sent';
+    const estimate = await readLocalFirstPushEvidence(order.merchizeOrderId, confirmedLimit)
+      .catch(() => null);
+    if (estimate === null) return 'not_sent';
+  }
   const now = new Date();
   // The operator may have paused the order in Merchize since readiness was checked.
   const detail = await getMerchizeOrderByExternalNumber(
@@ -205,6 +223,8 @@ export async function pushMerchizeFulfillmentOrderToProduction(
     db.merchizeFulfillmentOrder.updateMany({
       where: {
         ...holdLookupVersion(order),
+        productionGateStatus: order.productionGateStatus,
+        lastReadinessCheckAt: order.lastReadinessCheckAt,
         duplicateDetectedAt: null,
         heldAt: null,
         pushAcknowledgedAt: null,
@@ -231,10 +251,19 @@ export async function pushMerchizeFulfillmentOrderToProduction(
     });
   }
 
+  if (order.productionGateStatus !== MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.READY ||
+    !order.lastReadinessCheckAt) {
+    throw new MerchizeFulfillmentPushError('The order must pass production readiness before release.', {
+      code: 'MERCHIZE_PUSH_READINESS_REQUIRED',
+    });
+  }
+
   const attempt = await prisma.$transaction(async (tx) => {
     const write = await saveObservedState(tx);
     const earlier = await tx.merchizeFulfillmentSyncAttempt.findFirst({
-      where: { orderToken: input.orderToken, ...MERCHIZE_UNCONFIRMED_PUSH_ATTEMPT },
+      where: reviewingFirstPush
+        ? priorPushAttemptWhere(input.orderToken, order.id)
+        : { orderToken: input.orderToken, ...MERCHIZE_UNCONFIRMED_PUSH_ATTEMPT },
       select: { id: true },
     });
     if (earlier) return null;

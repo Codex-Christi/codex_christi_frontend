@@ -298,7 +298,7 @@ export async function readSavedSupplierVariants(skus: string[]) {
 }
 
 export function createDemandCatalogResolver(
-  options: { forceRefresh?: boolean; signal?: AbortSignal } = {},
+  options: { forceRefresh?: boolean; signal?: AbortSignal; persistCatalogEvidence?: boolean } = {},
 ) {
   const baseUrl = process.env.MERCHIZE_CATALOG_URL;
   const scope = supplierEvidenceStoreScope();
@@ -317,6 +317,7 @@ export function createDemandCatalogResolver(
       return { product, verifiedAt: row.verifiedAt };
     },
     async write(productSku, value) {
+      if (options.persistCatalogEvidence === false) return;
       const id = keyFor(productSku);
       await db.$transaction(async (tx) => {
         const existing = await tx.supplierCatalogProductEvidence.findUnique({

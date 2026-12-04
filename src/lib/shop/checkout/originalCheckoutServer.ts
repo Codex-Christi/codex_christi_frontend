@@ -16,13 +16,22 @@ import {
 } from '@/lib/utils/shop/checkout/normalizeCountryToIso3';
 import { checkoutAddressHash } from './checkoutProof';
 import { currencyExponent } from './orderMoney';
-import type { OriginalCheckout } from './originalCheckout';
+import {
+  ORIGINAL_CHECKOUT_REVIEW_REQUIRED,
+  type OriginalCheckout,
+  type SavedCheckoutAvailability,
+} from './originalCheckout';
 import { requireCheckoutAccess } from './serverAccess';
 import { checkoutEmail, checkoutString, CheckoutRequestError, record } from './serverRequest';
 import { CHECKOUT_REVIEW_VERSION, canonicalReviewItemsHash } from './checkoutReviewLines';
 import { checkoutInputFingerprint } from './checkoutReview';
+import {
+  isUnprogressedCheckoutPayment,
+  requireResumablePayPalCheckout,
+} from './paypalCheckoutRecoveryServer';
 
 const originalCheckoutSelect = {
+  paypalPaymentMode: true,
   orderToken: true,
   userId: true,
   paypalOrderId: true,
@@ -73,39 +82,11 @@ export type OriginalCheckoutRow = Prisma.PaypalIntentGetPayload<{
   select: typeof originalCheckoutSelect;
 }>;
 
-const progressedFields = [
-  'paypalAuthorizationId',
-  'authorizePayload',
-  'capturePayload',
-  'lastErrorCode',
-  'lastErrorMessage',
-  'receiptLink',
-  'receiptFile',
-  'djangoPaymentSaveCustomId',
-  'djangoPaymentSaveResponsePayload',
-  'merchizeFulfillmentRequestPayload',
-  'merchizeFulfillmentResponsePayload',
-  'merchizeFulfillmentProcessingId',
-  'merchizeProviderOrderId',
-  'merchizeProviderOrderCode',
-  'fulfillmentAddressOverride',
-  'fulfillmentAddressOverrideReason',
-  'fulfillmentAddressOverriddenBy',
-  'fulfillmentAddressOverriddenAt',
-  'processingTriggerSource',
-  'processingTriggerDetail',
-  'processingTriggeredAt',
-  'processingCompletedAt',
-  'postProcessingLockId',
-  'postProcessingLockedAt',
-  'postProcessingLockExpiresAt',
-] as const;
-
 function reviewRequired(): never {
   throw new CheckoutRequestError(
     'This checkout needs a payment status check before it can continue.',
     409,
-    'ORIGINAL_CHECKOUT_REVIEW_REQUIRED',
+    ORIGINAL_CHECKOUT_REVIEW_REQUIRED,
   );
 }
 
@@ -135,16 +116,10 @@ function imageUrl(value: string) {
   }
 }
 
-/** No catalog fallback: resuming payment uses only the already-created order's sealed truth. */
+/** Display the saved order without repricing it or checking live availability. */
 export function toOriginalCheckout(row: OriginalCheckoutRow): OriginalCheckout {
   try {
-    if (
-      row.status !== PAYPAL_LEDGER_STATUS.INTENT_CREATED ||
-      row.retryCount !== 0 ||
-      progressedFields.some((field) => row[field] != null) ||
-      (row.lastEventType && row.lastEventType !== 'CHECKOUT.ORDER.CREATED')
-    )
-      reviewRequired();
+    if (!isUnprogressedCheckoutPayment(row)) reviewRequired();
     const parsed = parseCanonicalOrderSnapshotFromLedger(row);
     if (!parsed.snapshot) reviewRequired();
     const snapshot = parsed.snapshot;
@@ -229,12 +204,27 @@ export function toOriginalCheckout(row: OriginalCheckoutRow): OriginalCheckout {
   }
 }
 
-export async function getOriginalCheckout(orderToken: string) {
-  const row = await readOriginalCheckoutRow(orderToken);
+/** Check saved details only. The caller checks ownership; PayPal is checked when continuing. */
+export function getOriginalCheckoutAvailability(
+  row: OriginalCheckoutRow,
+): SavedCheckoutAvailability | undefined {
+  if (!isUnprogressedCheckoutPayment(row)) return undefined;
+  try {
+    toOriginalCheckout(row);
+    return 'available';
+  } catch (error) {
+    if (error instanceof CheckoutRequestError && error.code === ORIGINAL_CHECKOUT_REVIEW_REQUIRED)
+      return 'incomplete';
+    throw error;
+  }
+}
+
+export async function getOriginalCheckout(orderToken: string, accountOwnerOnly = false) {
+  const row = await readOriginalCheckoutRow(orderToken, accountOwnerOnly);
   return toOriginalCheckout(row);
 }
 
-async function readOriginalCheckoutRow(orderToken: string) {
+async function readOriginalCheckoutRow(orderToken: string, accountOwnerOnly = false) {
   const token = checkoutString(orderToken, 128);
   const row = await paypalTxLedger.paypalIntent.findUnique({
     where: { orderToken: token },
@@ -243,7 +233,13 @@ async function readOriginalCheckoutRow(orderToken: string) {
   if (!row)
     throw new CheckoutRequestError('This checkout could not be found.', 404, 'CHECKOUT_NOT_FOUND');
   // A GET must never claim ownership or issue a new payment grant.
-  await requireCheckoutAccess(row, true);
+  const access = await requireCheckoutAccess(row, true);
+  if (accountOwnerOnly && !access.accountOwnsOrder)
+    throw new CheckoutRequestError(
+      'Sign in to the account that owns this checkout to continue.',
+      403,
+      'CHECKOUT_ACCESS_REQUIRED',
+    );
   return row;
 }
 
@@ -268,6 +264,7 @@ export async function acknowledgeOriginalCheckout(
       'CHECKOUT_REVIEW_CHANGED',
     );
   const snapshot = parseCanonicalOrderSnapshotFromLedger(row).snapshot!;
+  await requireResumablePayPalCheckout(row, snapshot, request.signal);
   const session = await getServerSessionState();
   const saved = record(row.djangoOrderIntentVerifyPayload) ?? {};
   const review = {

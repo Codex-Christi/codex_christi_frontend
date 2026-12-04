@@ -45,7 +45,10 @@ type QuoteState = {
   error?: string;
 };
 
-export default function CheckoutPage({ checkoutPaused = false }: { checkoutPaused?: boolean }) {
+export default function CheckoutPage({
+  checkoutPaused = false,
+  resumeOrderToken,
+}: { checkoutPaused?: boolean; resumeOrderToken?: string } = {}) {
   const [step, setStep] = useState<CheckoutStep>('basic-checkout-info');
   const restoredStep = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -153,7 +156,7 @@ export default function CheckoutPage({ checkoutPaused = false }: { checkoutPause
             </CustomShopLink>
             <h1 className='text-2xl font-semibold sm:text-3xl'>Checkout</h1>
           </header>
-          <CheckoutAttemptRecovery checkoutPaused={checkoutPaused}>
+          <CheckoutAttemptRecovery checkoutPaused={checkoutPaused} resumeOrderToken={resumeOrderToken}>
             {checkoutPaused ? (
               <CheckoutPausedNotice />
             ) : !hydrated ? (

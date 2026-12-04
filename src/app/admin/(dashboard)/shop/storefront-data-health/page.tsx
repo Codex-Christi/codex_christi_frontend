@@ -5,6 +5,7 @@ import { getVariantPublicationIssueSummary } from './variantPublicationIssuesDat
 import { merchizeCatalogPrisma } from '@/lib/prisma/shop/merchize/merchizeCatalogPrisma';
 import { requireAdminPage } from '@/lib/admin/require-admin';
 import { getManagedStorefrontProductIds } from '@/lib/merchizeStorefront/managedProducts';
+import { readProductShareImageCacheState } from '@/lib/shop/seoManifest/productShareImageCache';
 
 export const metadata: Metadata = {
   title: 'Storefront Health | Codex Christi Admin',
@@ -17,19 +18,25 @@ export const dynamic = 'force-dynamic';
 async function getStorefrontDataHealthPageData() {
   try {
     const managedIds = await getManagedStorefrontProductIds();
-    const [syncState, productChecks, storefrontSnapshotStats, variantPublicationIssueSummary] =
-      await Promise.all([
-        merchizeCatalogPrisma.syncState.findUnique({
-          where: { id: 'merchize_catalog' },
-        }),
-        merchizeCatalogPrisma.storefrontProductCheck.findMany({
-          where: { merchizeProductId: { in: managedIds } },
-          orderBy: { checkedAt: 'desc' },
-          omit: { supplierOptionsJson: true },
-        }),
-        getStorefrontSnapshotStats(),
-        getVariantPublicationIssueSummary(),
-      ]);
+    const [
+      syncState,
+      productChecks,
+      storefrontSnapshotStats,
+      variantPublicationIssueSummary,
+      previewCache,
+    ] = await Promise.all([
+      merchizeCatalogPrisma.syncState.findUnique({
+        where: { id: 'merchize_catalog' },
+      }),
+      merchizeCatalogPrisma.storefrontProductCheck.findMany({
+        where: { merchizeProductId: { in: managedIds } },
+        orderBy: { checkedAt: 'desc' },
+        omit: { supplierOptionsJson: true },
+      }),
+      getStorefrontSnapshotStats(),
+      getVariantPublicationIssueSummary(),
+      readProductShareImageCacheState(),
+    ]);
 
     return {
       managedProductCount: managedIds.length,
@@ -37,6 +44,7 @@ async function getStorefrontDataHealthPageData() {
       productChecks,
       storefrontSnapshotStats,
       variantPublicationIssueSummary,
+      previewCache,
     };
   } catch (error) {
     console.error('Failed to fetch storefront data health:', error);
@@ -61,6 +69,7 @@ export default async function StorefrontDataHealthAdminPage() {
           managedProductCount={pageData.managedProductCount}
           initialStorefrontSnapshotStats={pageData.storefrontSnapshotStats}
           initialVariantPublicationIssueSummary={pageData.variantPublicationIssueSummary}
+          previewCacheResetAt={pageData.previewCache.resetAt}
         />
       ) : (
         <div className='grid min-h-[60dvh] place-items-center px-4 text-white'>

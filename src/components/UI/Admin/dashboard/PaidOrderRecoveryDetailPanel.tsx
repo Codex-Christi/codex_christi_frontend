@@ -30,10 +30,14 @@ import type {
 import type { ShopOpsDataTargetView } from '@/lib/prisma/shop/shopOpsDataTarget';
 import { getMerchizeReleaseReview } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import ShopOpsDataTargetBadge from './ShopOpsDataTargetBadge';
+import { isRecoverySandboxTestAvailable } from '@/lib/paypal/txLedger/recoverySandboxTest';
+import PaidOrderRecoveryPreview from './PaidOrderRecoveryPreview';
+import MerchizeImportCheck from './MerchizeImportCheck';
 
 type PaidOrderRecoveryDetailPanelProps = {
   recovery: PaidOrderRecoveryRow;
   detail: PaidOrderRecoveryDetail;
+  masterCanReviewLink?: boolean;
   timeline?: TimelineItem[];
   notifications?: AdminNotificationHistoryItem[];
   customerNotifications?: CustomerNotificationHistoryItem[];
@@ -51,6 +55,7 @@ export default function PaidOrderRecoveryDetailPanel({
   shopOpsDataTarget,
   onClose,
   variant = 'panel',
+  masterCanReviewLink = false,
 }: PaidOrderRecoveryDetailPanelProps) {
   const releaseReadinessWarning = getManualReleaseReadinessWarning(detail.merchizeFulfillmentOps);
 
@@ -66,11 +71,11 @@ export default function PaidOrderRecoveryDetailPanel({
     >
       {variant === 'panel' ? (
         <div className='flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-4 text-slate-300 sm:px-5'>
-          <div className='text-sm font-medium'>Paid Order Recovery</div>
+          <div className='text-sm font-medium'>Order details</div>
           {onClose ? (
             <button
               type='button'
-              aria-label='Close paid order recovery detail'
+              aria-label='Close order details'
               onClick={onClose}
               className='rounded-md p-1 text-slate-300 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200/60'
             >
@@ -90,7 +95,7 @@ export default function PaidOrderRecoveryDetailPanel({
 
         <div className='flex min-w-0 flex-col gap-4 xl:grid xl:grid-cols-2 xl:items-start'>
           <div className='contents xl:block xl:space-y-4'>
-            <section aria-label='Recovery case' className='order-1 min-w-0'>
+            <section aria-label='Order summary' className='order-1 min-w-0'>
               <PaidOrderRecoveryCaseSummary recovery={recovery} detail={detail} />
             </section>
             <section aria-label='Post-payment pipeline' className='order-4 min-w-0'>
@@ -122,6 +127,7 @@ export default function PaidOrderRecoveryDetailPanel({
               <PaidOrderRecoveryBlockerPanel recovery={recovery} detail={detail} />
               <div className='xl:sticky xl:top-24'>
                 <RecoveryActionsPanel
+                  masterCanReviewLink={masterCanReviewLink}
                   recovery={recovery}
                   detail={detail}
                   manualReleaseReadinessWarning={releaseReadinessWarning}
@@ -132,10 +138,11 @@ export default function PaidOrderRecoveryDetailPanel({
           </div>
 
           <section
+            id='delivery'
             aria-label='Provider readiness evidence'
-            className='order-5 min-w-0 xl:col-span-2'
+            className='order-5 min-w-0 scroll-mt-24 xl:col-span-2'
           >
-            <PaidOrderRecoveryFulfillmentEvidenceSection detail={detail} />
+            <PaidOrderRecoveryFulfillmentEvidenceSection detail={detail} orderToken={recovery.orderToken} />
           </section>
         </div>
 
@@ -158,17 +165,36 @@ export default function PaidOrderRecoveryDetailPanel({
 }
 
 function RecoveryActionsPanel({
+  masterCanReviewLink,
   recovery,
   detail,
   manualReleaseReadinessWarning,
   shopOpsDataTarget,
 }: {
+  masterCanReviewLink: boolean;
   recovery: PaidOrderRecoveryRow;
   detail: PaidOrderRecoveryDetail;
   manualReleaseReadinessWarning: string | null;
   shopOpsDataTarget: ShopOpsDataTargetView;
 }) {
   if (isMerchizeFulfillmentCanceled(detail.merchizeFulfillmentOps?.deliveryStatus)) return null;
+  if (detail.importLinkedAt || detail.importReviewVersion) {
+    return (
+      <AdminGlassPanel className='space-y-3 p-4 sm:p-5'>
+        <h3 className='text-base font-semibold text-white'>Fulfillment handoff in review</h3>
+        {detail.importLinkedAt ? (
+          <p role='status'>Linked to the existing Merchize order on {detail.importLinkedAt}. Release remains blocked.</p>
+        ) : detail.importReviewVersion && <MerchizeImportCheck
+          key={recovery.orderToken + ':' + detail.importReviewVersion}
+          orderToken={recovery.orderToken}
+          version={detail.importReviewVersion}
+          canLink={masterCanReviewLink && !detail.importLinkHistoryUnavailable}
+          hasSavedConfirmation={detail.hasSavedHandoffConfirmation === true}
+        />}
+        {detail.importLinkHistoryUnavailable && <p className='text-sm text-amber-100'>Link history is unavailable. Do not release this order.</p>}
+      </AdminGlassPanel>
+    );
+  }
 
   const addressReviewStatus = detail.merchizeFulfillmentOps?.addressReviewStatus;
   const releaseVerificationPending =
@@ -189,12 +215,18 @@ function RecoveryActionsPanel({
         </p>
       </div>
       <div className='p-4 sm:p-5'>
+        <PaidOrderRecoveryPreview
+          preview={detail.recoveryPreview}
+          scannerState={detail.scannerState}
+          canRunFixture={isRecoverySandboxTestAvailable()}
+        />
         <AdminPaidOrderRecoveryActionsPanel
           orderToken={recovery.orderToken}
           isCompleted={recovery.status === 'completed'}
           needsProviderDetailSync={detail.needsProviderDetailSync}
           requiresManualRelease={detail.requiresManualRelease}
           releaseVerificationPending={releaseVerificationPending}
+          localFirstPushEstimateUsd={detail.localFirstPushEstimateUsd}
           canConfirmProviderAddress={canConfirmProviderAddress}
           manualReleaseReadinessWarning={manualReleaseReadinessWarning}
           retryMode={detail.buyerAddressCorrectionState ? 'none' : detail.retryMode}

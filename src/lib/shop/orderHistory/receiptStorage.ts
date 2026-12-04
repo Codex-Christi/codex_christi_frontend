@@ -1,7 +1,7 @@
 import 'server-only';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { receiptObjectKey } from './receiptReference';
+import { receiptDownloadFilename, receiptObjectKey } from './receiptReference';
 import { isAdminScopeAllowed, type AdminRole, type AdminScope } from '@/lib/admin/admin-config';
 
 export const RECEIPT_DOWNLOAD_SECONDS = 60;
@@ -37,7 +37,7 @@ export async function signReceiptDownload(row: Parameters<typeof receiptObjectKe
       Bucket: bucket,
       Key: key,
       ResponseContentType: 'application/pdf',
-      ResponseContentDisposition: 'attachment; filename="Codex-Christi-receipt.pdf"',
+      ResponseContentDisposition: `attachment; filename="${receiptDownloadFilename(row.orderToken)}"`,
       ResponseCacheControl: 'private, no-store, max-age=0',
     }),
     { expiresIn: RECEIPT_DOWNLOAD_SECONDS },

@@ -19,6 +19,7 @@ import type {
   PayPalPaymentReconciliationRow,
 } from '@/lib/paypal/txLedger/paymentReconciliation';
 import { cn } from '@/lib/utils';
+import { adminOrderDetailsPath } from '@/lib/admin/admin-paths';
 import AdminGlassPanel from './dashboard/AdminGlassPanel';
 
 type AdminShopPaymentReconciliationClientProps = {
@@ -246,7 +247,7 @@ function PaymentReconciliationTable({ rows }: { rows: PayPalPaymentReconciliatio
                     <td className='px-4 py-3'>{row.updated}</td>
                     <td className='px-4 py-3'>
                       <Link
-                        href={`/admin/shop/paid-order-recovery/${encodeURIComponent(row.orderToken)}`}
+                        href={adminOrderDetailsPath(row.orderToken, '/admin/shop/paypal-reconciliation')}
                         className='inline-flex min-w-[78px] items-center justify-center rounded-lg border border-cyan-300/20 bg-cyan-300/[0.06] px-3 py-2 text-xs font-medium text-cyan-100 transition hover:border-cyan-300/40 hover:bg-cyan-300/10'
                       >
                         Detail
@@ -273,7 +274,7 @@ function PaymentReconciliationTable({ rows }: { rows: PayPalPaymentReconciliatio
 function MobilePaymentRow({ row }: { row: PayPalPaymentReconciliationRow }) {
   return (
     <Link
-      href={`/admin/shop/paid-order-recovery/${encodeURIComponent(row.orderToken)}`}
+      href={adminOrderDetailsPath(row.orderToken, '/admin/shop/paypal-reconciliation')}
       className='block bg-slate-950/14 px-4 py-4 transition hover:bg-white/[0.04]'
     >
       <div className='flex items-start justify-between gap-3'>

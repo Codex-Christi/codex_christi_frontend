@@ -17,6 +17,10 @@ export class ProductOptionsError extends Error {
   }
 }
 
+export function productOptionsPath(productId: string) {
+  return `/next-api/shop/products/${encodeURIComponent(productId)}/variants`;
+}
+
 export async function fetchProductOptions(
   productId: string,
   country: string,
@@ -24,9 +28,13 @@ export async function fetchProductOptions(
   request: typeof fetch = fetch,
 ): Promise<ProductOptionsResponse> {
   const response = await request(
-    `/next-api/shop/products/${encodeURIComponent(productId)}/variants?country=${encodeURIComponent(country)}`,
+    `${productOptionsPath(productId)}?country=${encodeURIComponent(country)}`,
     { cache: 'no-store', credentials: 'same-origin', signal },
   );
+  return readProductOptionsResponse(response, signal);
+}
+
+export async function readProductOptionsResponse(response: Response, signal: AbortSignal) {
   const payload: unknown = await response.json().catch((error: unknown) => {
     if (signal.aborted) throw error;
     return null;

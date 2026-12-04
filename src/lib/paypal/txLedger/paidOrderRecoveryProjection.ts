@@ -7,6 +7,7 @@ import {
   getPayPalLedgerProcessingSourceDisplay,
 } from '@/lib/paypal/txLedger/paypalLedgerProvenance';
 import { readRuntimeSiteOrigins } from '@/lib/siteBaseUrls.server';
+import { getRecoveryCaptureAmountLabel } from '@/lib/paypal/txLedger/paymentReconciliationEvidence';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import {
   getMerchizeFulfillmentOpsPrisma,
@@ -68,8 +69,6 @@ const FULFILLMENT_RETRY_STATUSES = new Set<string>([
 
 type AdminRecoveryStatus = 'failed' | 'recovery' | 'pending' | 'completed' | 'sync' | 'attention';
 
-type JsonRecord = Record<string, unknown>;
-
 type ProjectionLedgerRow = NonNullable<Awaited<ReturnType<typeof getProjectionLedgerRow>>>;
 
 type ProjectionMerchizeOpsRow = {
@@ -119,59 +118,6 @@ export type PaidOrderRecoveryProjectionBackfillResult = {
   orderTokens: string[];
   errors: Array<{ orderToken: string; error: string }>;
 };
-
-function asRecord(value: unknown): JsonRecord | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : null;
-}
-
-function asNumber(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) {
-    return Number(value);
-  }
-  return null;
-}
-
-function asString(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function getPath(root: unknown, path: Array<string | number>) {
-  return path.reduce<unknown>((current, key) => {
-    if (typeof key === 'number') return Array.isArray(current) ? current[key] : undefined;
-    return asRecord(current)?.[key];
-  }, root);
-}
-
-function getCaptureAmountLabel(capturePayload: unknown, fallbackCurrency?: string | null) {
-  const amountPaths = [
-    ['amount'],
-    ['sellerReceivableBreakdown', 'grossAmount'],
-    ['seller_receivable_breakdown', 'gross_amount'],
-    ['purchaseUnits', 0, 'payments', 'captures', 0, 'amount'],
-    ['purchase_units', 0, 'payments', 'captures', 0, 'amount'],
-  ];
-
-  for (const path of amountPaths) {
-    const amount = asRecord(getPath(capturePayload, path));
-    const value = asNumber(amount?.value);
-    const currency =
-      asString(amount?.currencyCode) ?? asString(amount?.currency_code) ?? fallbackCurrency;
-
-    if (value !== null && currency) {
-      try {
-        return new Intl.NumberFormat('en', {
-          style: 'currency',
-          currency,
-        }).format(value);
-      } catch {
-        return `${currency} ${value.toFixed(2)}`;
-      }
-    }
-  }
-
-  return null;
-}
 
 function getWebhookSourceLabel(webhook: ProjectionWebhookRow | null) {
   if (!webhook) return null;
@@ -514,7 +460,7 @@ function buildProjectionData({
     // This projection field is rendered as "Paid" in customer/admin recovery surfaces, so it is
     // populated only from completed PayPal capture evidence.
     paidAmountLabel: paymentState.captureCompletion.ok
-      ? getCaptureAmountLabel(ledgerRow.capturePayload, ledgerRow.initialCurrency)
+      ? getRecoveryCaptureAmountLabel(ledgerRow.capturePayload, ledgerRow.initialCurrency)
       : null,
     processingSourceLabel: processingSource.label,
     processingSourceTone: processingSource.tone,

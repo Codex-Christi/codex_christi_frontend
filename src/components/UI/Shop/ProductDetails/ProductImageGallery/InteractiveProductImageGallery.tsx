@@ -66,6 +66,7 @@ type ProductImageGalleryProps = {
   productMetaData?: BasicProductInterface['data'];
   initialImageUrls?: string[];
   initialOpen?: boolean;
+  initialIndex?: number;
 };
 
 const EMPTY_IMAGE_URLS: string[] = [];
@@ -74,13 +75,20 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
   productMetaData,
   initialImageUrls,
   initialOpen = false,
+  initialIndex = 0,
 }) => {
-  const [currentItem, setCurrentItem] = useState(0);
+  const [currentItem, setCurrentItem] = useState(initialIndex);
   const [open, setOpen] = useState(initialOpen);
   const [api, setApi] = useState<CarouselApi | null>(null);
+  const activePhotoButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
 
   // Back button support while fullscreen
   useLightboxHistory(open, () => setOpen(false));
+  useEffect(() => {
+    if (wasOpen.current && !open) activePhotoButton.current?.focus({ preventScroll: true });
+    wasOpen.current = open;
+  }, [open]);
 
   const matchingVariant = useCurrentVariant((s) => s.matchingVariant);
   const productDetailsContext = useContext(ProductDetailsContext);
@@ -103,49 +111,15 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
   }, [matchingVariant, metadata, productVariants, stableInitialImageUrls]);
 
   const loader = useImageListLoader(images);
-  const imageKey = useMemo(() => images.join('|'), [images]);
-
-  // Pre-measure natural sizes for Lightbox zoom only after the user opens it.
-  const [dimsState, setDimsState] = useState<{
-    imageKey: string;
-    dims: Record<number, { w: number; h: number }>;
-  }>({
-    imageKey,
-    dims: {},
-  });
-
-  useEffect(() => {
-    if (!open) return;
-
-    images.forEach((src, i) => {
-      const img = new window.Image();
-      img.onload = () =>
-        setDimsState((prev) => {
-          const currentDims = prev.imageKey === imageKey ? prev.dims : {};
-          if (currentDims[i]) {
-            return prev.imageKey === imageKey ? prev : { imageKey, dims: currentDims };
-          }
-
-          return {
-            imageKey,
-            dims: {
-              ...currentDims,
-              [i]: { w: img.naturalWidth, h: img.naturalHeight },
-            },
-          };
-        });
-      img.src = src;
-    });
-  }, [imageKey, images, open]);
 
   // Embla -> React state
   useEffect(() => {
     if (!api) return;
     const onSelect = () => setCurrentItem(api.selectedScrollSnap());
-    api.on('select', onSelect);
+    api.on('select', onSelect).on('reInit', onSelect);
     onSelect();
     return () => {
-      api.off?.('select', onSelect);
+      api.off('select', onSelect).off('reInit', onSelect);
     };
   }, [api]);
 
@@ -157,22 +131,15 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
     [api],
   );
 
-  // Build slides with known width/height when available
-  const slides = useMemo(() => {
-    const activeDims = dimsState.imageKey === imageKey ? dimsState.dims : {};
-
-    return images.map((src, i) =>
-      activeDims[i] ? { src, width: activeDims[i].w, height: activeDims[i].h } : { src },
-    );
-  }, [dimsState, imageKey, images]);
-  const safeCurrentItem = images.length === 1 ? 0 : currentItem;
+  const slides = useMemo(() => images.map((src) => ({ src })), [images]);
+  const safeCurrentItem = currentItem < images.length ? currentItem : 0;
 
   return (
     <div className={styles.galleryPanel} id='mainGallery'>
       {/* Thumbnails */}
       <ThumbsPanel
         images={images}
-        currentIndex={currentItem}
+        currentIndex={safeCurrentItem}
         onSelect={(i) => scrollTo(i)}
         metaTitle={metadata?.title}
         loader={loader}
@@ -182,13 +149,16 @@ export const InteractiveProductImageGallery: React.FC<ProductImageGalleryProps> 
       <div className={styles.galleryMainColumn}>
         <MainStage
           images={images}
+          activeIndex={safeCurrentItem}
+          initialIndex={initialIndex}
           metaTitle={metadata?.title}
-          setOpen={setOpen}
+          onOpenFullscreen={() => setOpen(true)}
+          activePhotoButton={activePhotoButton}
           api={api}
-          setApi={(a) => setApi(a)}
+          setApi={setApi}
           loader={loader}
         />
-        <ActionButtons productTitle={metadata?.title ?? 'Product'} setOpen={setOpen} />
+        <ActionButtons productTitle={metadata?.title ?? 'Product'} />
       </div>
 
       {/* Fullscreen Lightbox (no custom zoom UI) */}

@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Offline checkout zoom check",
+  "version": "1.0",
+  "permissions": ["tabs"],
+  "background": { "service_worker": "zoom.js" }
+}

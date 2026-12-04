@@ -10,9 +10,11 @@ supplier test order.
    runtime and datastore-check images together. Keep the prior healthy image,
    runtime settings, and Compose configuration available for rollback.
 2. Verify the intended production PayPal ledger and migration history with a
-   read-only check. If `20261121000000_add_customer_recovery_request` is
-   pending, apply it separately after approval, using the production migration
-   connection. The Docker release checks the schema but does not modify it.
+   read-only check. The release needs `20261121000000_add_customer_recovery_request`
+   and `20261203000000_add_paypal_payment_mode`. Apply any pending migration
+   separately after approval. The Docker release checks the schema but does not
+   modify it. The checker also validates User Security if the app has its
+   database URL configured; it does not provision that database.
 3. Use the private VPS runtime settings. Keep `PAYPAL_PAYMENT_MODE=sandbox`
    and leave live payment disabled. If legacy public settings are present,
    they must agree with the server settings. Do not include environment files
@@ -23,8 +25,9 @@ supplier test order.
 
 ## Before switching PayPal
 
-- Finish any sandbox payment recovery before switching credentials. Keep the
-  signed listener and scheduled recovery working for orders already paid.
+- Finish any sandbox payment recovery before switching credentials. Live
+  recovery will not process sandbox orders or older orders without a saved mode.
+  Keep PayPal signature verification and scheduled recovery enabled.
 - Verify login and order ownership, address correction, confirmation, and
   notification delivery in a controlled environment. Make sure stale
   confirmation links do not send buyers to the wrong ledger.
@@ -36,9 +39,8 @@ supplier test order.
   signature verification required. Fund and approve one controlled live
   checkout before accepting public live payments.
 
-The checkout access wording and any owner-specific changes still under review
-are separate from the deployment infrastructure. Do not publish unrelated
-local drafts, test-only release overrides, or profile and design work.
+Keep uncommitted work out of the release. Verify the tested revision before
+installing it; committing or staging the code does not install it.
 
 ## Buyer recovery and development email
 
@@ -70,7 +72,8 @@ local drafts, test-only release overrides, or profile and design work.
   webhooks, and the scheduled job are not paused.
 - In **Paid Order Recovery**, check **Scheduled recovery** for the selected
   data target. **Latest run** shows the last recorded job result. **Last
-  successful run** advances only when all enabled steps report success.
+  successful run** advances only when both workers are enabled and all steps
+  report success.
   Dry runs and manual retries do not change these times. Check the scheduler
   logs if the latest timestamp stops moving or shows **Needs attention**.
 - The existing scheduled endpoint adds one small result to the admin audit

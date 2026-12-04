@@ -4,6 +4,7 @@ import { getPayPalWebhookProcessingOwner } from '@/lib/paypal/ledgerWebhookConfi
 import { resolvePayPalLedgerTrustedWebhookIds } from '@/lib/paypal/ledgerWebhookTrust';
 import type { PayPalLedgerTrustedWebhookCandidate } from '@/lib/paypal/ledgerWebhookTrust';
 import { getServerPayPalConfig } from '@/lib/paypal/serverPayPalConfig';
+import { isPayPalLedgerModeAllowed } from '@/lib/paypal/txLedger/processingPolicy';
 import { runPaidFulfillmentProcessing } from '@/lib/paypal/txLedger/runPaidFulfillmentProcessing';
 import {
   ensureWebhookDeliveryRecord,
@@ -21,6 +22,7 @@ import { refreshPaidOrderRecoveryProjectionSafely } from '@/lib/paypal/txLedger/
 import { notifyCanonicalPaymentFailure } from '@/lib/paypal/txLedger/canonicalPaymentFailureNotification';
 import { commitOptimisticLedgerTransition } from '@/lib/paypal/txLedger/optimisticLedgerTransition';
 import { buildPayPalWebhookLedgerTransition } from '@/lib/paypal/txLedger/payPalWebhookLedgerTransition';
+import { commitCaptureWithNotice } from '@/lib/paypal/txLedger/commitCaptureWithNotice';
 import type { Prisma } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
 
 export const runtime = 'nodejs';
@@ -130,6 +132,9 @@ async function updateLedgerFromWebhook(args: {
       buildPayPalWebhookLedgerTransition(row, args.eventType, args.webhookResource),
     commit: async (row, transition) => {
       if (!transition.data) return true;
+      if (args.eventType === 'PAYMENT.CAPTURE.COMPLETED' && transition.shouldScheduleFulfillment) {
+        return commitCaptureWithNotice(row, transition.data as Prisma.PaypalIntentUpdateManyMutationInput, after);
+      }
       const updated = await paypalTxLedger.paypalIntent.updateMany({
         where: {
           orderToken: args.orderToken,
@@ -260,6 +265,11 @@ export async function POST(req: Request) {
     if (!row) {
       await markWebhookRetry(event.id, 'Ledger row not correlated yet');
       return new Response('Retry later', { status: 500 });
+    }
+
+    if (!isPayPalLedgerModeAllowed(row.paypalPaymentMode, config.paymentMode)) {
+      await markWebhookIgnored(event.id, 'Order payment mode does not match this PayPal webhook.');
+      return new Response('OK', { status: 200 });
     }
 
     const ledgerUpdate = await updateLedgerFromWebhook({

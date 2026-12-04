@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { merchizeCatalogPrisma } from '@/lib/prisma/shop/merchize/merchizeCatalogPrisma';
 import type { Prisma } from '@/lib/prisma/shop/merchize/generated/merchizeCatalog/client';
 import type {
@@ -207,6 +208,7 @@ export async function upsertStorefrontProductSnapshot(
   opts: {
     force?: boolean;
     refreshPublication?: boolean;
+    preserveUnpublished?: boolean;
     observedAt?: Date;
     signal?: AbortSignal;
   } = {},
@@ -227,6 +229,7 @@ export async function upsertStorefrontProductSnapshot(
     opts.signal?.throwIfAborted();
     const publication = getStorefrontPublication(validProduct);
     const previousPublication = getStorefrontPublication(existing?.rawProductJson);
+    if (opts.preserveUnpublished && previousPublication === 'unpublished') return;
     // A slow older positive check cannot resurrect a newer confirmed removal.
     if (
       publication === 'published' &&
@@ -439,18 +442,52 @@ export async function upsertStorefrontCategoryPageSnapshot(input: CategoryPageSn
   }
 }
 
-export async function getBasicProductFromSnapshot(productIDorSlug: string) {
-  const snapshot = await merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
+async function readProductSnapshot(productIDorSlug: string) {
+  return merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
     where: productSnapshotWhere(productIDorSlug),
   });
+}
 
+const readProductSnapshotForRender = cache(readProductSnapshot);
+
+type ProductSnapshotReadOptions = { reuseWithinRender?: boolean };
+
+export async function getBasicProductFromSnapshot(
+  productIDorSlug: string,
+  { reuseWithinRender = false }: ProductSnapshotReadOptions = {},
+) {
+  const read = reuseWithinRender ? readProductSnapshotForRender : readProductSnapshot;
+  const snapshot = await read(productIDorSlug);
   return snapshot ? toBasicProductData(snapshot) : null;
 }
 
-export async function getBasicProductSnapshotState(productIDorSlug: string) {
-  const snapshot = await merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
+function readProductPublicationSnapshot(productIDorSlug: string) {
+  return merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
     where: productSnapshotWhere(productIDorSlug),
+    select: { rawProductJson: true },
   });
+}
+
+export async function getProductSnapshotPublication(
+  productIDorSlug: string,
+  { reuseWithinRender = false }: ProductSnapshotReadOptions = {},
+) {
+  // A failure reading gallery data must not prevent the visibility-only check.
+  const snapshot = reuseWithinRender
+    ? await readProductSnapshotForRender(productIDorSlug).catch(() =>
+        readProductPublicationSnapshot(productIDorSlug),
+      )
+    : await readProductPublicationSnapshot(productIDorSlug);
+  return getStorefrontPublication(snapshot?.rawProductJson);
+}
+
+export async function getBasicProductSnapshotState(
+  productIDorSlug: string,
+  { reuseWithinRender = false }: ProductSnapshotReadOptions = {},
+) {
+  const snapshot = await (reuseWithinRender ? readProductSnapshotForRender : readProductSnapshot)(
+    productIDorSlug,
+  );
 
   if (!snapshot) return null;
 
@@ -462,10 +499,7 @@ export async function getBasicProductSnapshotState(productIDorSlug: string) {
 }
 
 export async function getProductVariantsFromSnapshot(productIDorSlug: string) {
-  const snapshot = await merchizeCatalogPrisma.storefrontProductSnapshot.findFirst({
-    where: productSnapshotWhere(productIDorSlug),
-    select: { variantsJson: true },
-  });
+  const snapshot = await readProductSnapshotForRender(productIDorSlug);
 
   if (!isProductVariantsData(snapshot?.variantsJson)) return null;
   return snapshot.variantsJson;
@@ -560,13 +594,14 @@ export async function getCategoryProductsSnapshotState({
   page_size: number;
 }): Promise<{
   products: SnapshotCategoryProductsResponse;
+  merchizeCategoryId: string | null;
   isFresh: boolean;
   lastFetchedAt: Date | null;
 } | null> {
   const categorySlug = normalizeStorefrontCategorySlug(category);
   const snapshot = await merchizeCatalogPrisma.storefrontCategorySnapshot.findUnique({
     where: { categorySlug },
-    select: { id: true, totalProducts: true, lastProductsFetchAt: true },
+    select: { id: true, merchizeCategoryId: true, totalProducts: true, lastProductsFetchAt: true },
   });
 
   if (!snapshot?.lastProductsFetchAt) return null;
@@ -609,6 +644,7 @@ export async function getCategoryProductsSnapshotState({
       totalPages,
       count,
     },
+    merchizeCategoryId: snapshot.merchizeCategoryId,
     isFresh: isFresh(pageFetchedAt),
     lastFetchedAt: pageFetchedAt,
   };

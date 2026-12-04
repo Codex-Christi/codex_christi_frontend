@@ -1,5 +1,5 @@
 'use client';
-import React, { useCallback, useState, forwardRef, useMemo, useSyncExternalStore } from 'react';
+import React, { useCallback, useState, useMemo, useSyncExternalStore } from 'react';
 
 // shadcn
 import {
@@ -43,18 +43,7 @@ function isMobileUserAgent() {
   return /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 }
 
-// Country interface
-export interface Country {
-  alpha2: string;
-  alpha3: string;
-  countryCallingCodes: string[];
-  currencies: string[];
-  emoji?: string;
-  ioc: string;
-  languages: string[];
-  name: string;
-  status: string;
-}
+export type Country = (typeof countries.all)[number];
 
 // Slot class names for full external customization
 type ClassNames = {
@@ -74,6 +63,7 @@ type ClassNames = {
 
 // Dropdown props
 interface CountryDropdownProps {
+  ref?: React.Ref<HTMLButtonElement>;
   id?: string;
   'aria-label'?: string;
   'aria-describedby'?: string;
@@ -130,31 +120,29 @@ interface CountryDropdownProps {
   initiallyOpen?: boolean;
 }
 
-const CountryDropdownComponent = (
-  {
-    options = countries.all.filter(
-      (country: Country) => country.emoji && country.status !== 'deleted' && country.ioc !== 'PRK',
-    ),
-    onChange,
-    defaultValue,
-    value,
-    disabled = false,
-    placeholder = 'Select a country',
-    slim = false,
-    classNames,
-    unstyled = false,
-    disableAutoFocusOnOpen = false,
-    searchReadOnlyUntilInteract = false,
-    mobileBlockAutoFocus = true,
-    isMobileOverride,
-    popoverModal = true,
-    trapInsideDrawer = false,
-    portalContainer,
-    initiallyOpen = false,
-    ...restTriggerProps
-  }: CountryDropdownProps,
-  ref: React.ForwardedRef<HTMLButtonElement>,
-) => {
+const CountryDropdownComponent = ({
+  options = countries.all.filter(
+    (country: Country) => country.emoji && country.status !== 'deleted' && country.ioc !== 'PRK',
+  ),
+  onChange,
+  defaultValue,
+  value,
+  disabled = false,
+  placeholder = 'Select a country',
+  slim = false,
+  classNames,
+  unstyled = false,
+  disableAutoFocusOnOpen = false,
+  searchReadOnlyUntilInteract = false,
+  mobileBlockAutoFocus = true,
+  isMobileOverride,
+  popoverModal = true,
+  trapInsideDrawer = false,
+  portalContainer,
+  initiallyOpen = false,
+  ref,
+  ...restTriggerProps
+}: CountryDropdownProps) => {
   const [open, setOpen] = useState(initiallyOpen);
   const [searchRO, setSearchRO] = useState<boolean>(searchReadOnlyUntilInteract);
 
@@ -356,4 +344,4 @@ const CountryDropdownComponent = (
 
 CountryDropdownComponent.displayName = 'CountryDropdownComponent';
 
-export const CountryDropdown = forwardRef(CountryDropdownComponent);
+export const CountryDropdown = CountryDropdownComponent;

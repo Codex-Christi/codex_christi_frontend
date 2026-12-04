@@ -1,0 +1,284 @@
+{
+  "schemaVersion": 1,
+  "scope": "Local production Turbopack build; three saved products, both public domain shapes; no production deployment",
+  "baselineRevision": "e7a7599e",
+  "metadataChecks": 24,
+  "ogImage": {
+    "width": 1200,
+    "height": 630,
+    "format": "png",
+    "photoPanel": {
+      "width": 566,
+      "height": 566,
+      "crop": "contain",
+      "maxPixelDifference": 0
+    },
+    "gallerySettingsChanged": false,
+    "originalsChanged": false,
+    "warmCacheVerified": true,
+    "privateAndMissingReturn404": true,
+    "failedRender": {
+      "firstStatus": 500,
+      "secondStatus": 500,
+      "isrHit": false,
+      "savedCacheEntry": false
+    }
+  },
+  "navigation": [
+    {
+      "file": "bulk-order.svg",
+      "bytes": 1597,
+      "sha256": "dbcb0d8deced5e3e0cf792f27f1f4ae02e29ca8ce10522c0bc86a13f6bbf3da3",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "categories.svg",
+      "bytes": 2523,
+      "sha256": "ab0e9c202fe2be0f9c7a23e9b1d7719f4607f90e73f8f639aa8071463a319cfe",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "contact-us.svg",
+      "bytes": 553,
+      "sha256": "de839e5e53dfd8aaf7c58f60274a6e5007108c23e32ecef765ac694c4843967e",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "headwears.svg",
+      "bytes": 2468,
+      "sha256": "88186001e0b038494355634522910727f2065d1123fb1a231a19cd9f6f727102",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "hoodies.svg",
+      "bytes": 2286,
+      "sha256": "1d7f9e24d3e8164d995d9fb52e3ad2931bcd74f3feff0b29be9e219f35953172",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "jackets.svg",
+      "bytes": 35756,
+      "sha256": "8fbc32911ee9e0e19551257a863dfe9a5bfb2660314291bac157b344265eeff3",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "launch-merch.svg",
+      "bytes": 1477,
+      "sha256": "9750f10df8b081b3d6bc713ceaa08b79a184b1560a07f694c11e3245f1f8b7c9",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "sneakers.svg",
+      "bytes": 7692,
+      "sha256": "efc164aa33078e49818b6252760fd2eca4f77ee8e33c40eebf9a25506f3475ac",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "stationery.svg",
+      "bytes": 2281,
+      "sha256": "2c8ea0d5549912db4a730d1dfec3a32ca6b20b2ece998a4ec873582ef62f8ef0",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "t-shirts.svg",
+      "bytes": 11392,
+      "sha256": "d6150c069c01163d2747c8c09bbfee60ad27be466459253e5a10c01c3d1583f2",
+      "pixelDifferenceAt3x": 0
+    },
+    {
+      "file": "track-order.svg",
+      "bytes": 1016,
+      "sha256": "cc4e0da004a3b99cea8fd0932fbc7a05e675551cb6ab5c317c4ce04b65980535",
+      "pixelDifferenceAt3x": 0
+    }
+  ],
+  "measurements": [
+    {
+      "id": "68ce4f301581a3330802f9b6",
+      "host": "codexchristi.shop",
+      "htmlBytes": {
+        "before": 241595,
+        "after": 104118
+      },
+      "gzipBytes": {
+        "before": 74694,
+        "after": 17452
+      },
+      "flightScriptBytes": {
+        "before": 123795,
+        "after": 53347
+      },
+      "inlineSvgBytes": {
+        "before": 78846,
+        "after": 8424
+      }
+    },
+    {
+      "id": "68cf4e6371d61e390dbf2a73",
+      "host": "codexchristi.shop",
+      "htmlBytes": {
+        "before": 241275,
+        "after": 103792
+      },
+      "gzipBytes": {
+        "before": 74663,
+        "after": 17426
+      },
+      "flightScriptBytes": {
+        "before": 123475,
+        "after": 53019
+      },
+      "inlineSvgBytes": {
+        "before": 78846,
+        "after": 8424
+      }
+    },
+    {
+      "id": "69426154836110f3e6e856cf",
+      "host": "codexchristi.shop",
+      "htmlBytes": {
+        "before": 241434,
+        "after": 103957
+      },
+      "gzipBytes": {
+        "before": 74647,
+        "after": 17415
+      },
+      "flightScriptBytes": {
+        "before": 123634,
+        "after": 53186
+      },
+      "inlineSvgBytes": {
+        "before": 78846,
+        "after": 8424
+      }
+    },
+    {
+      "id": "68ce4f301581a3330802f9b6",
+      "host": "codexchristi.org",
+      "htmlBytes": {
+        "before": 241595,
+        "after": 104118
+      },
+      "gzipBytes": {
+        "before": 74694,
+        "after": 17452
+      },
+      "flightScriptBytes": {
+        "before": 123795,
+        "after": 53347
+      },
+      "inlineSvgBytes": {
+        "before": 78846,
+        "after": 8424
+      }
+    },
+    {
+      "id": "68cf4e6371d61e390dbf2a73",
+      "host": "codexchristi.org",
+      "htmlBytes": {
+        "before": 241275,
+        "after": 103792
+      },
+      "gzipBytes": {
+        "before": 74663,
+        "after": 17426
+      },
+      "flightScriptBytes": {
+        "before": 123475,
+        "after": 53019
+      },
+      "inlineSvgBytes": {
+        "before": 78846,
+        "after": 8424
+      }
+    },
+    {
+      "id": "69426154836110f3e6e856cf",
+      "host": "codexchristi.org",
+      "htmlBytes": {
+        "before": 241434,
+        "after": 103957
+      },
+      "gzipBytes": {
+        "before": 74647,
+        "after": 17415
+      },
+      "flightScriptBytes": {
+        "before": 123634,
+        "after": 53186
+      },
+      "inlineSvgBytes": {
+        "before": 78846,
+        "after": 8424
+      }
+    }
+  ],
+  "notes": [
+    "Gzip figures are local zlib estimates, not a live production transfer measurement.",
+    "Navigation SVG bytes move to independently cacheable resources; first-use icon requests still have transfer cost.",
+    "Inventory responses in browser checks are controlled fixtures; no auth or payment writes are sent.",
+    "Original logos and product gallery assets are retained."
+  ],
+  "browserChecks": [
+    {
+      "host": "codexchristi.shop",
+      "mobile": true,
+      "productTitle": "Designer For Christ Female Hoodie",
+      "categoryLinks": [
+        "/category/launch-merch",
+        "/category/headwears",
+        "/category/t-shirts",
+        "/category/jackets",
+        "/category/hoodies"
+      ],
+      "errors": 0
+    },
+    {
+      "host": "codexchristi.shop",
+      "mobile": false,
+      "productTitle": "Designer For Christ Female Hoodie",
+      "categoryLinks": [
+        "/category/launch-merch",
+        "/category/headwears",
+        "/category/t-shirts",
+        "/category/jackets",
+        "/category/hoodies"
+      ],
+      "errors": 0
+    },
+    {
+      "host": "codexchristi.org",
+      "mobile": true,
+      "productTitle": "Designer For Christ Female Hoodie",
+      "categoryLinks": [
+        "/shop/category/launch-merch",
+        "/shop/category/headwears",
+        "/shop/category/t-shirts",
+        "/shop/category/jackets",
+        "/shop/category/hoodies"
+      ],
+      "errors": 0
+    },
+    {
+      "host": "codexchristi.org",
+      "mobile": false,
+      "productTitle": "Designer For Christ Female Hoodie",
+      "categoryLinks": [
+        "/shop/category/launch-merch",
+        "/shop/category/headwears",
+        "/shop/category/t-shirts",
+        "/shop/category/jackets",
+        "/shop/category/hoodies"
+      ],
+      "errors": 0
+    }
+  ],
+  "checks": {
+    "turbopackProductionBuild": true,
+    "yarnLint": true,
+    "yarnTypeCheck": true,
+    "storefrontTestsPassed": 126,
+    "supplierHeadingDemotion": true
+  }
+}

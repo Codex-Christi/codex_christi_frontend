@@ -5,73 +5,63 @@ import {
   AccountHistoryAccessError,
   InvalidHistoryQueryError,
 } from '@/lib/shop/orderHistory/reader';
-import Orders, {
-  HistoryEmpty,
-  HistoryHeader,
-  HistoryUnavailable,
-  historyPath,
-} from './_components/orders';
+import Orders, { HistoryEmpty, HistoryHeader, HistoryUnavailable } from './_components/orders';
+import HistorySort from './_components/history-sort';
 import HistoryOwnerBoundary from './_components/history-owner-boundary';
 import styles from './orderHistory.module.css';
 import { orderHistoryMetadata } from './metadata';
 import { LinkGuestOrder } from './_components/history-actions';
+import { orderHistoryListPath } from '@/lib/shop/checkout/customerOrderPaths';
 
 export const metadata = orderHistoryMetadata;
 
 export default async function OrderHistory({
   searchParams,
 }: {
-  searchParams: Promise<{ filter?: string | string[]; cursor?: string | string[] }>;
+  searchParams: Promise<{
+    filter?: string | string[];
+    sort?: string | string[];
+    cursor?: string | string[];
+  }>;
 }) {
+  const { filter: legacyFilter, sort, cursor: requestedCursor } = await searchParams;
+  const cursor = legacyFilter === 'refunds' ? undefined : requestedCursor;
   let result;
   try {
-    result = await accountOrders.list(await searchParams);
+    result = await accountOrders.list({ sort, cursor });
   } catch (error) {
     if (error instanceof AccountHistoryAccessError)
       return <p role='status'>Sign in to view your orders.</p>;
     return <HistoryUnavailable invalid={error instanceof InvalidHistoryQueryError} />;
   }
-  const query = await searchParams;
-  const next = new URLSearchParams({ filter: result.filter });
-  if (result.nextCursor) next.set('cursor', result.nextCursor);
+  const listLocation = { sort: result.sort };
+  const location = { ...listLocation, cursor };
   return (
     <HistoryOwnerBoundary session={result.session}>
       <HistoryHeader />
       <LinkGuestOrder />
-      <nav aria-label='Purchase filters' className={styles.filters}>
-        <CustomShopLink
-          href={historyPath}
-          prefetch={false}
-          aria-current={result.filter === 'all' ? 'page' : undefined}
-        >
-          All purchases
-        </CustomShopLink>
-        <CustomShopLink
-          href={`${historyPath}?filter=refunds`}
-          prefetch={false}
-          aria-current={result.filter === 'refunds' ? 'page' : undefined}
-        >
-          Refunds recorded
-        </CustomShopLink>
-      </nav>
+      <div className={styles.toolbar}>
+        <span className={styles.toolbarLabel}>All orders</span>
+        <HistorySort {...listLocation} />
+      </div>
       {result.orders.length ? (
-        <Orders orders={result.orders} />
+        <Orders orders={result.orders} location={location} />
       ) : (
-        <HistoryEmpty paged={Boolean(query.cursor)} refunds={result.filter === 'refunds'} />
+        <HistoryEmpty paged={Boolean(cursor)} />
       )}
       <nav aria-label='Order history pages' className={styles.pagination}>
-        {query.cursor && (
-          <CustomShopLink href={`${historyPath}?filter=${result.filter}`} prefetch={false}>
-            Newest purchases
+        {cursor && (
+          <CustomShopLink href={orderHistoryListPath(listLocation)} prefetch={false}>
+            First page
           </CustomShopLink>
         )}
         {result.nextCursor && (
           <CustomShopLink
-            href={`${historyPath}?${next}`}
+            href={orderHistoryListPath({ ...listLocation, cursor: result.nextCursor })}
             prefetch={false}
             className={styles.action}
           >
-            Older purchases <ArrowRight size={18} />
+            Next page <ArrowRight size={18} aria-hidden='true' />
           </CustomShopLink>
         )}
       </nav>

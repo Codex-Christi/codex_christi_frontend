@@ -448,9 +448,20 @@ export function matchStorefrontVariantToCurrentPresets(
   const targetProductionOptions = new Map(
     [...parsed.selectedOptions].filter(([key]) => !NON_PRODUCTION_STOREFRONT_OPTION_KEYS.has(key)),
   );
-  const candidates = currentCandidates.filter((candidate) =>
+  let candidates = currentCandidates.filter((candidate) =>
     mapsEqual(targetProductionOptions, candidate.selectedOptions),
   );
+  // The 6014 storefront's "Blues Spruce" is sold as "Blue Spruce" in its supplier preset.
+  if (
+    candidates.length === 0 &&
+    targetProductionOptions.get('color') === 'bluesspruce' &&
+    normalizeProductLineCompatibilityToken(parsed.productLineName) ===
+      'longsleevetshirtcomfortcolors6014madeinus'
+  ) {
+    const correctedOptions = new Map(targetProductionOptions).set('color', 'bluespruce');
+    candidates = parseCurrentCandidates(matchingPresets.filter((preset) => preset.sku === '6014US'))
+      .filter((candidate) => mapsEqual(correctedOptions, candidate.selectedOptions));
+  }
   const commonEvidence = {
     returnedPresetCount: presets.length,
     exactProductLinePresetCount: matchingPresets.length,

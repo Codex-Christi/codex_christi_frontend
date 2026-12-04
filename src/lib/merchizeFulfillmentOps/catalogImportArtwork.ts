@@ -63,8 +63,8 @@ function verifyArtworkSource(source: unknown, productId: string, now: number) {
   return source;
 }
 
-async function readProductArtwork(productId: string) {
-  const result = await getMerchizeProductArtwork(productId).catch(() =>
+async function readProductArtwork(productId: string, signal?: AbortSignal) {
+  const result = await getMerchizeProductArtwork(productId, signal).catch(() =>
     unavailable('Could not read the product artwork from Merchize. No order was imported.'),
   );
   const envelope = asRecord(result);
@@ -91,12 +91,14 @@ async function readProductArtwork(productId: string) {
 /** Read one list per product and decide once per selected variant, in checkout line order. */
 export async function resolveCatalogImportArtwork(
   lines: readonly SelectedVariant[],
+  signal?: AbortSignal,
 ): Promise<CatalogImportDesignFields[]> {
   const products = [...new Set(lines.map((line) => line.productId))];
   const artworkByProduct = new Map<string, Artwork[]>();
   for (let index = 0; index < products.length; index += ARTWORK_LOOKUP_CONCURRENCY) {
     const batch = products.slice(index, index + ARTWORK_LOOKUP_CONCURRENCY);
-    const lists = await Promise.all(batch.map(readProductArtwork));
+    signal?.throwIfAborted();
+    const lists = await Promise.all(batch.map((id) => readProductArtwork(id, signal)));
     batch.forEach((productId, offset) => artworkByProduct.set(productId, lists[offset]));
   }
 
@@ -130,7 +132,7 @@ export async function resolveCatalogImportArtwork(
 
     let exemption = exemptions.get(productId);
     if (!exemption) {
-      exemption = fetchStrictLiveStorefrontProduct(productId)
+      exemption = fetchStrictLiveStorefrontProduct(productId, signal)
         .then((product) => product._id === productId && product.no_need_artworks === true)
         .catch(() => false);
       exemptions.set(productId, exemption);

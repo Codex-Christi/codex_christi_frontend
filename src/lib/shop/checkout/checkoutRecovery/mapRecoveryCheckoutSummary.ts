@@ -7,8 +7,12 @@ import type {
   CanonicalOrderSnapshot,
 } from '@/lib/paypal/orderSnapshot/types';
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
-
-type JsonRecord = Record<string, unknown>;
+import {
+  asNumber,
+  asRecord,
+  asString,
+  getRecoveryCaptureAmountLabel,
+} from '@/lib/paypal/txLedger/paymentReconciliationEvidence';
 
 type RecoveryLedgerRow = CanonicalOrderSnapshotLedgerEnvelope & {
   orderToken: string;
@@ -26,67 +30,8 @@ type RecoveryLedgerRow = CanonicalOrderSnapshotLedgerEnvelope & {
   updatedAt: Date;
 };
 
-function asRecord(value: unknown): JsonRecord | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : null;
-}
-
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
-}
-
-function asString(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function asNumber(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) {
-    return Number(value);
-  }
-  return null;
-}
-
-function getPath(root: unknown, path: Array<string | number>) {
-  return path.reduce<unknown>((current, key) => {
-    if (typeof key === 'number') return Array.isArray(current) ? current[key] : undefined;
-    return asRecord(current)?.[key];
-  }, root);
-}
-
-function getCaptureAmount(capturePayload: unknown) {
-  const amountPaths = [
-    ['amount'],
-    ['sellerReceivableBreakdown', 'grossAmount'],
-    ['seller_receivable_breakdown', 'gross_amount'],
-    ['purchaseUnits', 0, 'payments', 'captures', 0, 'amount'],
-    ['purchase_units', 0, 'payments', 'captures', 0, 'amount'],
-  ];
-
-  for (const path of amountPaths) {
-    const amount = asRecord(getPath(capturePayload, path));
-    const value = asNumber(amount?.value);
-    const currency = asString(amount?.currencyCode) ?? asString(amount?.currency_code);
-
-    if (value !== null && currency) return { value, currency };
-  }
-
-  return null;
-}
-
-function formatMoney(
-  amount: ReturnType<typeof getCaptureAmount>,
-  fallbackCurrency?: string | null,
-) {
-  if (!amount) return null;
-
-  try {
-    return new Intl.NumberFormat('en', {
-      style: 'currency',
-      currency: amount.currency ?? fallbackCurrency ?? 'USD',
-    }).format(amount.value);
-  } catch {
-    return `${amount.currency ?? fallbackCurrency ?? 'USD'} ${amount.value.toFixed(2)}`;
-  }
 }
 
 function getCartSummary(cartSnapshot: unknown) {
@@ -173,7 +118,6 @@ export function mapRecoveryCheckoutSummary(row: RecoveryLedgerRow) {
     // corrupt canonical metadata must never revive mutable cart/address values as order truth.
     canonicalEnvelopeInvalid = true;
   }
-  const captureAmount = getCaptureAmount(row.capturePayload);
   const canonicalPaymentChain = reconcileCanonicalPayPalPaymentChain(
     row,
     row.authorizePayload,
@@ -190,7 +134,7 @@ export function mapRecoveryCheckoutSummary(row: RecoveryLedgerRow) {
     status: row.status,
     statusLabel: getStepLabel(row),
     receiptLink: row.receiptLink,
-    receiptFile: row.receiptFile,
+    receiptFile: row.receiptLink ? row.receiptFile : null,
     djangoPaymentSaveCustomId: row.djangoPaymentSaveCustomId,
     supportReference: row.orderToken,
     shortSupportReference: row.orderToken.slice(0, 8),
@@ -199,7 +143,7 @@ export function mapRecoveryCheckoutSummary(row: RecoveryLedgerRow) {
     placedAtLabel: formatPlacedAt(row.createdAt),
     // This label describes money PayPal actually captured. The canonical total remains the
     // expected order value and must never be presented as paid when the two disagree.
-    paidAmountLabel: formatMoney(captureAmount),
+    paidAmountLabel: getRecoveryCaptureAmountLabel(row.capturePayload),
     itemCount: cartSummary.itemCount,
     itemSummaryLabel: cartSummary.label,
     itemTitles: cartSummary.itemTitles,

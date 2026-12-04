@@ -1,45 +1,52 @@
 import Image from 'next/image';
-import { ArrowLeft, ArrowRight, FileDown, Package } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FileDown, ListChecks, Package } from 'lucide-react';
 import CustomShopLink from '@/components/UI/Shop/HelperComponents/CustomShopLink';
 import type { HistoryOrder } from '@/lib/shop/orderHistory/model';
+import {
+  orderHistoryDetailPath,
+  orderHistoryListPath,
+  orderHistoryPath,
+  savedOrderStatusPath,
+  type OrderHistoryLocation,
+  type OrderStatusLocation,
+} from '@/lib/shop/checkout/customerOrderPaths';
 import styles from '../orderHistory.module.css';
 import RefreshOrders from './refresh-orders';
-import { CopyReference } from './history-actions';
 
-export const historyPath = '/shop/account-overview/order-history';
+export { orderHistoryPath as historyPath };
 
-export function HistoryHeader({ detail = false }: { detail?: boolean }) {
+export function HistoryHeader({
+  detail = false,
+  location,
+}: {
+  detail?: boolean;
+  location?: OrderHistoryLocation;
+}) {
   return (
     <header className={styles.header}>
       <CustomShopLink
-        href={detail ? historyPath : '/shop/account-overview'}
+        href={detail ? orderHistoryListPath(location) : '/shop/account-overview'}
         prefetch={false}
-        ariaLabel={detail ? 'Back to order history' : 'Back to account'}
-        className={styles.iconButton}
+        className={styles.backLink}
       >
-        <ArrowLeft size={20} />
+        <ArrowLeft size={17} aria-hidden='true' />
+        {detail ? 'Back to orders' : 'Back to account'}
       </CustomShopLink>
-      <h1>{detail ? 'Order details' : 'Order history'}</h1>
-      <RefreshOrders />
+      <div className={styles.headerRow}>
+        <h1>{detail ? 'Order details' : 'Your orders'}</h1>
+        <RefreshOrders />
+      </div>
     </header>
   );
 }
 
-export function HistoryEmpty({
-  paged = false,
-  refunds = false,
-}: {
-  paged?: boolean;
-  refunds?: boolean;
-}) {
+export function HistoryEmpty({ paged = false }: { paged?: boolean }) {
   return (
     <div className={styles.empty}>
       <Package size={40} aria-hidden='true' />
-      <h2>
-        {paged ? 'No purchases on this page' : refunds ? 'No refunds recorded' : 'No purchases yet'}
-      </h2>
-      <CustomShopLink href={paged || refunds ? historyPath : '/shop'} prefetch={false}>
-        {paged || refunds ? 'View all purchases' : 'Browse the shop'}
+      <h2>{paged ? 'No orders on this page' : 'No orders yet'}</h2>
+      <CustomShopLink href={paged ? orderHistoryPath : '/shop'} prefetch={false}>
+        {paged ? 'View all orders' : 'Browse the shop'}
       </CustomShopLink>
     </div>
   );
@@ -55,7 +62,7 @@ export function HistoryUnavailable({ invalid = false }: { invalid?: boolean }) {
             ? 'This order-history link is invalid'
             : 'Your orders are temporarily unavailable'}
         </h2>
-        <CustomShopLink href={historyPath} prefetch={false}>
+        <CustomShopLink href={orderHistoryPath} prefetch={false}>
           Return to order history
         </CustomShopLink>
       </div>
@@ -71,26 +78,24 @@ export function orderDate(value: string, withTime = false) {
   }).format(new Date(value));
 }
 
-export function OrderLines({ order, preview = false }: { order: HistoryOrder; preview?: boolean }) {
-  const lines = preview ? order.lines.slice(0, 2) : order.lines;
+function OrderImage({ line }: { line: HistoryOrder['lines'][number] }) {
+  return (
+    <div className={styles.image}>
+      {line.image ? (
+        <Image src={line.image} alt='' width={80} height={80} sizes='80px' quality={75} />
+      ) : (
+        <Package size={21} aria-hidden='true' />
+      )}
+    </div>
+  );
+}
+
+export function OrderLines({ order }: { order: HistoryOrder }) {
   return order.detailsAvailable ? (
-    <ul className={`${styles.lines} ${preview ? styles.preview : ''}`}>
-      {lines.map((line) => (
+    <ul className={styles.lines}>
+      {order.lines.map((line) => (
         <li key={line.id} className={styles.line}>
-          <div className={styles.image}>
-            {line.image ? (
-              <Image
-                src={line.image}
-                alt={line.title}
-                width={80}
-                height={80}
-                sizes='80px'
-                quality={75}
-              />
-            ) : (
-              <Package size={28} aria-hidden='true' />
-            )}
-          </div>
+          <OrderImage line={line} />
           <div className={styles.lineText}>
             <h3 title={line.title}>{line.title}</h3>
             {(line.lineAmount || line.unitAmount) && (
@@ -101,19 +106,39 @@ export function OrderLines({ order, preview = false }: { order: HistoryOrder; pr
             {line.options && <p>{line.options}</p>}
             <p>
               Quantity: {line.quantity}
-              {!preview && line.quantity > 1 && line.lineAmount && line.unitAmount
+              {line.quantity > 1 && line.lineAmount && line.unitAmount
                 ? ` · ${line.unitAmount} each`
                 : ''}
             </p>
           </div>
         </li>
       ))}
-      {preview && order.lines.length > lines.length && (
-        <li className={styles.muted}>+{order.lines.length - lines.length} more items</li>
-      )}
     </ul>
   ) : (
     <p className={styles.muted}>The saved item details for this purchase are unavailable.</p>
+  );
+}
+
+function OrderPreview({ order }: { order: HistoryOrder }) {
+  const first = order.lines[0];
+  if (!first || !order.detailsAvailable)
+    return <p className={styles.muted}>Item details unavailable</p>;
+
+  const otherProducts = order.lines.length - 1;
+  return (
+    <div className={styles.preview}>
+      <OrderImage line={first} />
+      <div>
+        <p className={styles.previewTitle} title={first.title}>
+          {first.title}
+        </p>
+        <p className={styles.muted}>
+          {otherProducts > 0
+            ? `+${otherProducts} more ${otherProducts === 1 ? 'product' : 'products'}`
+            : `Quantity: ${first.quantity}`}
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -121,10 +146,7 @@ export function OrderIdentity({ order }: { order: HistoryOrder }) {
   return (
     <div className={styles.identity}>
       <div>
-        <div className={styles.reference}>
-          <h2 title={order.reference}>Order {order.reference}</h2>
-          <CopyReference value={order.reference} />
-        </div>
+        <h2 title={order.reference}>Order {order.reference}</h2>
         <span className={styles.muted}>
           {order.dateLabel} <time dateTime={order.displayDate}>{orderDate(order.displayDate)}</time>
         </span>
@@ -147,23 +169,50 @@ export function ReceiptLink({ order }: { order: HistoryOrder }) {
   ) : null;
 }
 
-export default function Orders({ orders }: { orders: HistoryOrder[] }) {
+export function OrderStatusLink({
+  orderToken,
+  location,
+}: {
+  orderToken: string;
+  location?: OrderStatusLocation;
+}) {
+  return (
+    <CustomShopLink
+      href={savedOrderStatusPath(orderToken, location)}
+      prefetch={false}
+      className={styles.statusAction}
+    >
+      <ListChecks size={17} aria-hidden='true' /> View status
+    </CustomShopLink>
+  );
+}
+
+export default function Orders({
+  orders,
+  location,
+}: {
+  orders: HistoryOrder[];
+  location: OrderHistoryLocation;
+}) {
   return (
     <div className={styles.orders}>
       {orders.map((order) => (
         <article key={order.orderToken} className={styles.card}>
           <OrderIdentity order={order} />
-          <OrderLines order={order} preview />
+          <OrderPreview order={order} />
           <div className={styles.actions}>
             <span>{order.paidAmount ? `Paid ${order.paidAmount}` : 'Payment requires review'}</span>
-            <ReceiptLink order={order} />
-            <CustomShopLink
-              href={`${historyPath}/${encodeURIComponent(order.orderToken)}`}
-              prefetch={false}
-              className={styles.action}
-            >
-              View order <ArrowRight size={18} />
-            </CustomShopLink>
+            <div className={styles.orderLinks}>
+              <ReceiptLink order={order} />
+              <CustomShopLink
+                href={orderHistoryDetailPath(order.orderToken, location)}
+                prefetch={false}
+                className={styles.action}
+              >
+                Order details <ArrowRight size={16} aria-hidden='true' />
+              </CustomShopLink>
+              <OrderStatusLink orderToken={order.orderToken} location={location} />
+            </div>
           </div>
         </article>
       ))}

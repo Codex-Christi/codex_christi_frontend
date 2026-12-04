@@ -12,6 +12,22 @@ import {
   type ProductUnavailabilityReason,
 } from './destinationAvailability';
 
+type LoadShippingExtras = () => Promise<ReadonlyMap<string, Record<string, unknown> | undefined>>;
+
+// The browse route shares only the bundled lookup, never live availability or a caller's signal.
+export function createBrowseShippingExtrasLoader(load: LoadShippingExtras = loadExtrasBySku) {
+  let lookup: ReturnType<LoadShippingExtras> | undefined;
+  return () => {
+    lookup ??= Promise.resolve()
+      .then(load)
+      .catch((error: unknown) => {
+        lookup = undefined;
+        throw error;
+      });
+    return lookup;
+  };
+}
+
 export async function verifyProductForDestination(
   productId: string,
   countryIso3: string,
@@ -19,6 +35,7 @@ export async function verifyProductForDestination(
     forceRefresh?: boolean;
     signal?: AbortSignal;
     context?: ReturnType<typeof createStorefrontVerificationContext>;
+    loadShippingExtras?: LoadShippingExtras;
   } = {},
 ) {
   options.signal?.throwIfAborted();
@@ -41,6 +58,11 @@ export async function verifyProductForDestination(
     const catalog = await context.resolveCatalogVariants(
       candidates.map((result) => result.supplierSku!),
     );
+    context.signal?.throwIfAborted();
+    const extrasBySku = candidates.length
+      ? await (options.loadShippingExtras ?? loadExtrasBySku)()
+      : undefined;
+    context.signal?.throwIfAborted();
     const shipping = evaluateDestinationOptions({
       options: candidates.map((result) => ({
         variantId: result.storefrontVariantId,
@@ -49,7 +71,7 @@ export async function verifyProductForDestination(
       catalogRows: catalog.variants.map((variant) => variant.catalogRow),
       unverifiedSkus: catalog.unverifiedSkus,
       countryIso3,
-      extrasBySku: candidates.length ? await loadExtrasBySku() : undefined,
+      extrasBySku,
     });
     const available = new Set(shipping.availableVariantIds);
     const unverifiedCount =

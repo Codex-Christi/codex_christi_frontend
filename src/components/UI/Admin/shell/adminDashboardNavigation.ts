@@ -3,6 +3,7 @@ import {
   DatabaseZap,
   Home,
   KeyRound,
+  PackageSearch,
   RotateCcw,
   ScrollText,
   Settings,
@@ -11,6 +12,7 @@ import {
   Truck,
   Webhook,
 } from 'lucide-react';
+import { ADMIN_DELIVERY_RECONCILIATION_PATH, ADMIN_ORDER_DETAILS_PREFIX } from '@/lib/admin/admin-paths';
 import type {
   AdminDashboardAccess,
   AdminDashboardNavigationGroup,
@@ -59,12 +61,20 @@ export const adminDashboardNavigationGroups: AdminDashboardNavigationGroup[] = [
         section: 'shop-paid-order-recovery',
       },
       {
-        title: 'Reconciliation',
+        title: 'PayPal reconciliation',
         description: 'PayPal truth checks',
         href: '/admin/shop/paypal-reconciliation',
         icon: RotateCcw,
         requiredAccess: 'canAccessShopTools',
         section: 'shop-payment-reconciliation',
+      },
+      {
+        title: 'Delivery & reconciliation',
+        description: 'Progress and tracking for released orders',
+        href: ADMIN_DELIVERY_RECONCILIATION_PATH,
+        icon: PackageSearch,
+        requiredAccess: 'canAccessShopTools',
+        section: 'shop-delivery-reconciliation',
       },
       {
         title: 'PayPal Webhooks',
@@ -142,11 +152,11 @@ const pageConfigs: Array<[prefix: string, config: AdminDashboardPageConfig]> = [
     },
   ],
   [
-    '/admin/shop/paid-order-recovery/',
+    ADMIN_ORDER_DETAILS_PREFIX,
     {
       section: 'shop-paid-order-recovery',
-      title: 'Paid Order Recovery Detail',
-      subtitle: 'Inspect timeline, provider state, failure context, and recovery actions',
+      title: 'Order details',
+      subtitle: 'Payment, fulfillment, delivery, and activity',
       searchPlaceholder: 'Search order tokens, support refs, customers...',
     },
   ],
@@ -166,6 +176,15 @@ const pageConfigs: Array<[prefix: string, config: AdminDashboardPageConfig]> = [
       title: 'PayPal Reconciliation',
       subtitle: 'Payment truth checks before fulfillment recovery',
       searchPlaceholder: 'Search PayPal order tokens, capture IDs, customers...',
+    },
+  ],
+  [
+    ADMIN_DELIVERY_RECONCILIATION_PATH,
+    {
+      section: 'shop-delivery-reconciliation',
+      title: 'Delivery & reconciliation',
+      subtitle: 'Saved fulfillment and delivery evidence for released orders',
+      searchPlaceholder: 'Find an order by reference',
     },
   ],
   [

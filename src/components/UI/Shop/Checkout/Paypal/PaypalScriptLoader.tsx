@@ -19,7 +19,7 @@ type PayPalLoaderOptions = {
   components: string; // e.g., 'buttons,card-fields'
   'enable-funding'?: string; // e.g., 'venmo'
   intent?: 'authorize' | 'capture';
-  'buyer-country': string; // ISO2
+  'buyer-country'?: string; // ISO2
   currency?: string; // e.g., 'USD'
   'data-sdk-integration-source'?: string; // informational/analytics
 };
@@ -117,7 +117,7 @@ const PayPalScriptLoader: FC<{
       components,
       enableFunding,
       intent,
-      buyerCountry,
+      ...(buyerCountry ? { buyerCountry } : {}),
       currency,
       dataNamespace: PAYPAL_NAMESPACE,
       dataSdkIntegrationSource,

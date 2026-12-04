@@ -6,12 +6,13 @@ const SizeAndColorElem: FC<{
   className?: string;
 }> = ({ options, className }) => {
   const { color, size } = useMemo(() => getColorAndSizeLabels(toCartOptions(options)), [options]);
+  if (!color && !size) return null;
 
   return (
-    <section className={`flex flex-col gap-1 ${className ?? ''}`}>
-      {color && <h4 className='capitalize'>Color: {color}</h4>}
-      {size && <h4>Size: {`${size}`.toUpperCase()}</h4>}
-    </section>
+    <div className={`flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 ${className ?? ''}`}>
+      {color && <p className='capitalize'>Color: {color}</p>}
+      {size && <p>Size: {size.toUpperCase()}</p>}
+    </div>
   );
 };
 

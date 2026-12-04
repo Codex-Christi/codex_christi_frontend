@@ -15,9 +15,11 @@ import {
   getCategoryIdFromSnapshot,
   getCategoryMetadataSnapshotState,
   getCategoryProductsSnapshotState,
+  normalizeStorefrontCategorySlug,
   upsertStorefrontCategoryPageSnapshot,
   upsertStorefrontCategorySnapshot,
 } from '@/lib/merchizeStorefront/snapshot';
+import { STOREFRONT_SNAPSHOT_CATEGORY_SLUGS } from '@/lib/merchizeStorefront/categories';
 import type { BasicProductInterface } from '@/lib/merchizeStorefront/productTypes';
 import {
   firstStringValue,
@@ -34,12 +36,22 @@ import {
 
 export type CategoryProductDetail = BasicProductInterface['data'];
 
+const SAVED_PUBLIC_CATEGORY_REFRESH_TIMEOUT_MS = 1_500;
+
 type PaginationParams = {
   page: number;
   page_size: number;
   category: string;
   forceSnapshotRefresh?: boolean;
 };
+
+function categoryRefreshTimeoutMs(categoryName: string, savedCategoryId?: string | null) {
+  if (!savedCategoryId) return STOREFRONT_LISTING_TIMEOUT_MS;
+  const slug = normalizeStorefrontCategorySlug(categoryName);
+  return STOREFRONT_SNAPSHOT_CATEGORY_SLUGS.some((publicSlug) => publicSlug === slug)
+    ? SAVED_PUBLIC_CATEGORY_REFRESH_TIMEOUT_MS
+    : STOREFRONT_LISTING_TIMEOUT_MS;
+}
 
 function normalizeCategoryProductImage(product: CategoryProductDetail): CategoryProductDetail {
   const galleryImage = firstStringValue((product as { gallery_uris?: unknown }).gallery_uris);
@@ -86,8 +98,9 @@ export const getCategoryMetadataFromMerchize = cache(
     });
     if (!forceRefresh && snapshotState?.isFresh) return snapshotState.category;
 
+    const savedCategoryId = snapshotState?.category.categoryID;
     try {
-      const categoryID = await getCategoryIDFromMerchize(categoryName);
+      const categoryID = savedCategoryId || (await getCategoryIDFromMerchize(categoryName));
 
       const metaDataObj = parseStorefrontCategoryMetadata(
         await fetchFromMerchizeWithNextCache(
@@ -95,6 +108,11 @@ export const getCategoryMetadataFromMerchize = cache(
           'GET',
           null,
           forceRefresh ? 0 : 1,
+          false,
+          categoryRefreshTimeoutMs(
+            categoryName,
+            !forceRefresh && snapshotState?.lastFetchedAt ? savedCategoryId : null,
+          ),
         ),
       );
 
@@ -148,6 +166,7 @@ const fetchFromMerchizeWithNextCache = cache(
     body: BodyInit | null | undefined = null,
     daysToCache?: number,
     isFormBody?: boolean,
+    timeoutMs = STOREFRONT_LISTING_TIMEOUT_MS,
   ) => {
     return fetchMerchizeJson(
       url,
@@ -163,7 +182,7 @@ const fetchFromMerchizeWithNextCache = cache(
 
         body,
       },
-      { timeoutMs: STOREFRONT_LISTING_TIMEOUT_MS },
+      { timeoutMs },
     );
   },
 );
@@ -188,8 +207,9 @@ export const fetchCategoryProducts = cache(async (params: PaginationParams) => {
     : null;
   if (snapshotState?.isFresh) return snapshotState.products;
 
+  const savedCategoryId = snapshotState?.merchizeCategoryId;
   try {
-    const catID = await getCategoryIDFromMerchize(category);
+    const catID = savedCategoryId || (await getCategoryIDFromMerchize(category));
 
     const {
       products,
@@ -202,6 +222,8 @@ export const fetchCategoryProducts = cache(async (params: PaginationParams) => {
         'GET',
         null,
         forceSnapshotRefresh ? 0 : 0.3,
+        false,
+        categoryRefreshTimeoutMs(category, savedCategoryId),
       ),
       page,
       page_size,

@@ -192,11 +192,17 @@ async function generateShopSeoManifestUnlocked(
 
   await writeJsonAtomic(getShopSeoManifestIndexPath(), index);
 
-  const affectedRoutes = [
+  const productRoutes = [
     ...productRows
       .filter((row) => isStorefrontProductUnpublished(row.rawProductJson))
       .map((row) => `/shop/product/${encodeURIComponent(row.merchizeProductId)}`),
     ...productList.map((entry) => entry.route),
+  ];
+  const affectedRoutes = [
+    ...productRoutes.flatMap((route) => [route, `${route}/opengraph-image`]),
+    ...productRows.flatMap(({ slug, merchizeProductId }) =>
+      slug && slug !== merchizeProductId ? [`/shop/product/${encodeURIComponent(slug)}`] : [],
+    ),
     ...categoryList.flatMap((entry) => getCategoryRevalidationPaths(entry)),
   ];
 
@@ -416,6 +422,7 @@ async function getProductSnapshotRows() {
   return merchizeCatalogPrisma.storefrontProductSnapshot.findMany({
     select: {
       merchizeProductId: true,
+      slug: true,
       title: true,
       description: true,
       image: true,

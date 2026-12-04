@@ -14,6 +14,7 @@ const SHOP_RETURN_PATHS = [
   '/product',
   '/category',
   '/categories',
+  '/track-order',
 ];
 
 export function publicShopPath(path: string, hostname: string, origins?: SiteOrigins | null) {

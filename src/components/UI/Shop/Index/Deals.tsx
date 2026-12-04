@@ -9,7 +9,6 @@ const Deals = async () => {
   const unpublishedIds = await getUnpublishedHomeProductIds();
   const products = launchMerchProducts.filter((product) => !unpublishedIds.has(product.productId));
   if (!products.length) return null;
-  const eagerImageCount = 1;
   const imageQuality = 50;
   const imageSizes = '(max-width: 767px) 135px, 160px';
 
@@ -50,28 +49,42 @@ const Deals = async () => {
         className='overflow-x-auto overflow-y-hidden min-w-full flex gap-2 lg:gap-10 xl:gap-7
         scroll-smooth snap-x snap-mandatory md:grid-cols-5 md:w-full md:col-span-8 custom-scrollbar'
       >
-        {products.map((merch, i) => (
-          <CustomShopLink
-            className='w-[12rem] h-[12rem] md:h-[150px] relative shrink-0 overflow-hidden'
-            href={`/shop/product/${merch.productId}`}
-            key={merch.productId}
-          >
-            <Image
-              className='!w-[20rem] !h-[22.5rem] block object-contain -mt-[90px] md:mt-0   
-             md:!w-[10rem] md:!h-[150px] scale-[0.7] md:scale-[1.0]'
-              src={`/${merch.image_name}`}
-              fill
-              fetchPriority={i < eagerImageCount ? 'high' : 'auto'}
-              alt={merch.img_alt}
-              draggable={false}
-              decoding={i === 0 ? 'sync' : 'async'}
-              loading={i < eagerImageCount ? 'eager' : 'lazy'}
-              priority={i < eagerImageCount}
-              quality={imageQuality}
-              sizes={imageSizes}
-            />
-          </CustomShopLink>
-        ))}
+        {products.map(({ avif, image_name, img_alt, productId }, i) => {
+          const imageStem = image_name.replace(/\.png$/, '');
+          const avifSrcSet = avif
+            ? avif.widths
+                .map(
+                  (width) =>
+                    `/media/img/shop/launch-merch/${imageStem}.${avif.version}-${width}.avif ${width}w`,
+                )
+                .join(', ')
+            : undefined;
+
+          return (
+            <CustomShopLink
+              className='w-[12rem] h-[12rem] md:h-[150px] relative shrink-0 overflow-hidden'
+              href={`/shop/product/${productId}`}
+              key={productId}
+            >
+              <picture>
+                {avifSrcSet && <source type='image/avif' sizes={imageSizes} srcSet={avifSrcSet} />}
+                <Image
+                  className='!w-[20rem] !h-[22.5rem] block object-contain -mt-[90px] md:mt-0
+                 md:!w-[10rem] md:!h-[150px] scale-[0.7] md:scale-[1.0]'
+                  src={`/${image_name}`}
+                  fill
+                  fetchPriority={i === 0 ? 'high' : 'auto'}
+                  alt={img_alt}
+                  draggable={false}
+                  decoding={i === 0 ? 'sync' : 'async'}
+                  loading={i === 0 ? 'eager' : 'lazy'}
+                  quality={imageQuality}
+                  sizes={imageSizes}
+                />
+              </picture>
+            </CustomShopLink>
+          );
+        })}
       </div>
 
       <DealsScrollControls targetId='launch-merch-products' />

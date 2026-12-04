@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 import { isSameOriginMutation } from '@/lib/auth/request-origin';
+import {
+  getPayPalCheckoutRecoveryMessage,
+  PAYPAL_CHECKOUT_NOT_RESUMABLE,
+  type BlockedPayPalCheckoutState,
+} from './originalCheckout';
 
 export class CheckoutRequestError extends Error {
   constructor(
@@ -8,6 +13,16 @@ export class CheckoutRequestError extends Error {
     public code = 'INVALID_CHECKOUT_REQUEST',
   ) {
     super(message);
+  }
+}
+
+export class PayPalCheckoutRecoveryError extends CheckoutRequestError {
+  constructor(public readonly paypalRecoveryState: BlockedPayPalCheckoutState) {
+    super(
+      getPayPalCheckoutRecoveryMessage(paypalRecoveryState),
+      paypalRecoveryState === 'uncertain' ? 503 : 409,
+      PAYPAL_CHECKOUT_NOT_RESUMABLE,
+    );
   }
 }
 
@@ -20,6 +35,9 @@ export function checkoutRequestFailure(error: unknown) {
       ok: false,
       message: known ? error.message : 'Checkout is temporarily unavailable. Please try again.',
       code: known ? error.code : 'CHECKOUT_UNAVAILABLE',
+      ...(error instanceof PayPalCheckoutRecoveryError && {
+        paypalRecoveryState: error.paypalRecoveryState,
+      }),
     },
     { status: known ? error.status : 503, headers: checkoutPrivateHeaders },
   );
@@ -50,8 +68,19 @@ export function checkoutEmail(value: unknown) {
 }
 
 /** Bound the bytes while reading, including chunked requests without Content-Length. */
-export async function readCheckoutBody(request: Request, limit = 64 * 1024) {
-  if (!isSameOriginMutation(request))
+export async function readCheckoutBody(
+  request: Request,
+  limit = 64 * 1024,
+  trustedOrigin?: string,
+) {
+  // New callers may pin a configured origin instead of trusting request forwarding headers.
+  const sameOrigin =
+    trustedOrigin === undefined
+      ? isSameOriginMutation(request)
+      : request.headers.get('origin') === trustedOrigin &&
+        new URL(request.url).origin === trustedOrigin &&
+        request.headers.get('sec-fetch-site') !== 'cross-site';
+  if (!sameOrigin)
     throw new CheckoutRequestError(
       'Reload checkout before trying again.',
       403,

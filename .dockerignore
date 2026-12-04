@@ -9,6 +9,7 @@ node_modules
 
 # Testing
 coverage
+reports/ui-review/
 __tests__/
 test/
 *.test.js

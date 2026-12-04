@@ -18,7 +18,7 @@ test('PayPal SDK options are unavailable until runtime configuration and the che
   assert.equal(getPublicPayPalOptions(runtimeConfig, undefined, 'US'), null);
 });
 
-test('each payment configuration supplies its own public client ID while retaining review currency and country', () => {
+test('each mode supplies its own public client ID and only sandbox supplies buyer country', () => {
   const sandbox = getPublicPayPalOptions(runtimeConfig, 'USD', 'US');
   const live = getPublicPayPalOptions(
     { ...runtimeConfig, paymentMode: 'live', paymentClientId: 'live-fixture-id' },
@@ -27,8 +27,9 @@ test('each payment configuration supplies its own public client ID while retaini
   );
   assert.equal(sandbox?.clientId, 'sandbox-fixture-id');
   assert.equal(sandbox?.intent, 'authorize');
+  assert.equal(sandbox?.['buyer-country'], 'US');
   assert.equal(live?.clientId, 'live-fixture-id');
   assert.equal(live?.currency, 'GBP');
-  assert.equal(live?.['buyer-country'], 'GB');
+  assert.ok(live && !Object.hasOwn(live, 'buyer-country'));
   assert.equal(getPublicPayPalOptions(runtimeConfig, 'USD', undefined)?.['buyer-country'], 'US');
 });

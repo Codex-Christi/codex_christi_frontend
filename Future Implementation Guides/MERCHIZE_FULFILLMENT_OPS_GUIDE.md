@@ -389,7 +389,7 @@ polling. Merchize webhooks are deferred.
 POST /order/external/orders/push HTTP success
   = push command acknowledged
 
-Provider detail/send-to-fulfillment state reports "pushed"
+Independent read-back confirms a consistent pushed state
   = production release verified
 ```
 
@@ -401,9 +401,18 @@ Only the second state may:
 - set the PayPal ledger to `completed`;
 - send customer/admin fulfillment-success notifications.
 
-Push verification that is still pending leaves the PayPal row scanner-resumable at
-`payment_saved`. It does not replay capture, receipt generation, Django payment save, or an
-accepted Django catalog import.
+Readiness can record that a release needs verification, but it cannot set a verified timestamp.
+A failed reply, contradictory current release fields, or a lost push response cannot authorize
+another push. Pending verification reads only the existing order. It does not replay capture,
+receipt generation, Django payment save, or an accepted Django catalog import.
+
+Before a new release, the unfulfilled item list must match the saved checkout's production SKUs
+and quantities. A successful empty attention list is clear; a failed or unreadable list is not.
+Missing or unusable order dates stop release even when an admin may override the seven-day
+limit. Temporary readiness or verification failures remain scanner-resumable at `payment_saved`;
+after four consecutive unsuccessful checks in the same phase, the worker requests admin review.
+The existing buyer-address correction and receipt policies are unchanged. These safeguards were
+tested with fake orders and do not establish deployed or live-provider behavior.
 
 ## Required synchronous endpoint chain
 
@@ -514,11 +523,132 @@ The public API documents two separate contracts:
 
 - `POST /order/external/orders/catalog` requires `items[].merchize_sku` and
   `items[].image`. The image is a preview. `design_front`, `design_back`, `design_sleeve`, and
-  `design_hood` are optional because a stored Merchize product/template can already carry the
-  production configuration.
+  `design_hood` are optional in the request schema. Do not infer that the external import
+  will copy artwork from the original store variant. The test order with a matching SKU
+  was imported but could not enter production without artwork.
 - `POST /order/import/artworks` targets an existing order item by `items[].id` and imports one or
-  more explicit artwork sets. This is a separate creation/repair mode, not a universal follow-up
+  more explicit artwork sets. This is a separate repair action, not a universal follow-up
   requirement for catalog-backed orders.
+
+For new orders with a sealed checkout snapshot, the paid-order worker resolves artwork
+before the first Django fulfillment handoff. It reads
+`GET /artwork/artworks?product={storeProductId}` with the server API key once per distinct
+product per attempt. This is an observed Merchize endpoint, not a documented public
+external-order endpoint. It needs no browser session. The worker waits for the reads
+before sending the order; it makes no artwork calls from storefront pages.
+
+Checkout also checks the selected sizes' artwork before creating a PayPal order, reopening
+an unpaid checkout, authorizing, or making a new capture. Missing or unreadable print
+evidence stops payment. Checkout does not save the signed file links: the paid worker
+reads fresh links at handoff. Returning an already recorded capture does not require artwork.
+
+The **Mixed-size checkout** section of the [Django handoff suite](../src/lib/paypal/txLedger/djangoHandoff.test.ts) takes S and 2XL
+through checkout with fake services. When the fake Django handoff imports the items but its
+reply times out, the next scan does not resend the import. Payment stays captured and the
+order needs reconciliation; a missing reply is not proof of supplier acceptance or failure.
+
+**Checking a lost handoff reply.** In Paid Order Recovery, open the order and select
+**Check Merchize for this order**. The lookup does not run on page load. For an eligible paid order,
+the check makes one read: `GET /order/external/orders/order-detail` with the saved Django
+order-intent order number (`ORD-…`) and the shop identifier. It does not use the payment-save
+custom ID, the support reference, or the ID inside the Django reply as the external number.
+
+**Found in Merchize; release not verified** means the reply returned one order ID, the
+same external number and shop identifier, and the full set of supplier SKUs and quantities
+from the sealed checkout snapshot. A shared local reference, existing Ops registration,
+changed ledger record, missing evidence, or failed lookup leaves the case in review.
+The result is shown for this check only. It does not update either ledger, acknowledge
+the Django handoff, enable a retry, or verify a release. Do not import another order
+based on a missing match.
+
+**Linking without release.** After an exact match, a master admin can select
+**Link existing Merchize order** only when the payment ledger also holds Django's successful
+fulfillment reply for that payment and external order. Check the processing ID, payment-save
+custom ID, and order reference in the reply itself. The accepted 201/completed reply with
+“Order created but details not available” counts when those identifiers match. An older
+reply without a local attempt marker can qualify; a started, uncertain, or malformed marker
+cannot. A PayPal capture, payment-save receipt, checkout request, or Merchize match alone
+does not prove Django completed the handoff.
+
+Clicking Link checks the saved reply and repeats the read-only Merchize lookup against the
+same ledger version. Missing or conflicting evidence, including a timeout with no saved
+confirmation, leaves the order in review. There is no Django database login, extra environment
+variable, migration, or call to Django. Linking production data from localhost is not offered.
+
+The single Merchize Ops admin action is both the saved link and its audit record. It records
+the operator, time, target, Django processing ID, and provider order ID. It creates no runnable
+fulfillment row, sends no notification, and leaves the saved Django reply unchanged.
+Both worker and manual pushes check the link before sending. This is an application release
+block, not a hold sent to Merchize; it cannot stop the supplier's own automation.
+
+Customer order emails use `/checkout/confirmation/…` or `/track-order` on the dedicated
+shop domain, and retain `/shop` on the main site and localhost. These are viewing links, not
+proof of ownership or instructions to retry a payment.
+
+#### Buyer keyboard and zoom rehearsal (offline, 2026-11-29)
+
+From the repository root, run `node scripts/rehearse-buyer-keyboard.mjs` with the project
+dependencies, local Playwright and its matching full Chromium installed. If needed, set
+`UI_REVIEW_PLAYWRIGHT` to the installed Playwright entry file. The command downloads nothing
+and needs no server or credentials. It builds the shop components with fake orders, blocks
+outside requests and opens a temporary browser profile. It prints the location of its JSON
+results and saves screenshots there for failed checks. A failed check gives a nonzero exit.
+
+| Buyer screen | Keyboard checks |
+| --- | --- |
+| Checkout contact | Tab and Shift+Tab between fields. Open the state selector, close it with Escape and check that focus returns. Submit an incomplete form; each invalid field points to an error and focus returns to First name. |
+| Payment review and email verification | Space accepts the review and selects a fake payment method. Type a fake code, submit, see its rejection and tab in both directions within the dialog. |
+| Paid confirmation | Reach and activate status, receipt and copy controls. Follow Details and tracking by keyboard. Receipt and status actions use test callbacks. |
+| Guest tracking | Navigate the access form and reference help. With access, open a fake order, reach the carrier link and return to the order list. |
+| Account tracking | Reach the receipt, tracking refresh, copy-number and carrier controls. Expand and close the full reference. |
+
+**Local result:** All seven screen states passed at actual Chromium zoom of 100%, 200% and 400%
+(21 combinations; 39 keyboard check groups). No tested screen needed horizontal page scrolling,
+including the 320 CSS pixel view at 400%. This is not a screen-reader check, a receipt download,
+or a test of PayPal's hosted controls.
+
+**Release distinction:** The passing local screens include uncommitted UI work. Running the same
+checks against the committed app showed two missing controls at all three zoom levels:
+**Details and tracking** on confirmation and **Copy tracking number** in account tracking.
+Keep those assertions. Rerun against the release candidate once the UI changes land; do not
+treat the working-tree result as a deployed pass.
+
+#### Repeatable two-size checkout through delivery (offline, 2026-11-28)
+
+From the repository root, run `node scripts/rehearse-two-size-delivery.mjs` with the project
+dependencies, generated Prisma clients, local Playwright and its matching Chromium installed.
+If Playwright is installed separately, point `UI_REVIEW_PLAYWRIGHT` at its entry file.
+The command installs nothing. It uses an in-memory ledger, supplier, file store and mailbox;
+it needs no dev server, database, provider credentials or running cron job.
+
+- A fake $40 checkout checks print files for S and 2XL. The test closes the checkout browser
+  after capture and invokes the scheduled job handler without a buyer session. It checks for
+  one capture, one Django payment save, one accepted handoff, one supplier import and one PDF.
+  The supplier reports release; the test does not push the order.
+- Repeat scans leave five order messages: received, sent for preparation, in production,
+  shipment started and delivered. Tracking arriving with shipment does not add a second email.
+  Delivery of only one of the two packages does not send a whole-order delivery email.
+- A fresh browser follows links from the fake mailbox. Confirmation and tracking each require
+  their own email code. An incorrect code is rejected. The downloaded PDF matches the stored
+  receipt and two reads show the same two tracking numbers without duplicating packages.
+  The browser uses fixture pages and real request handlers, not the deployed storefront.
+
+**Recorded result:** Those checks passed locally. The working tree also passed the separate
+check that the downloaded filename includes the order reference. Against the committed app
+without the pending receipt-naming change, only that filename check failed: the PDF was
+correct but named `Codex-Christi-receipt.pdf`. Keep the assertion and rerun after the naming
+fix is committed. This does not establish real inbox delivery or that a deployed schedule runs.
+
+- Use the exact selected store variant's artwork for each side if Merchize explicitly
+  identifies it. Otherwise, use matching product-level artwork for that side.
+- Map `front`, `back`, `sleeve`, and `hood` to their respective `design_*` fields.
+  A verified front-only print sends just `design_front`. Do not split an all-over
+  print, infer sides from the mockup, or send empty fields.
+- Require a complete artwork list and a current full-size source for every mapped side.
+  If a side or assignment is ambiguous, stop before sending to Django. No matching artwork
+  is allowed only when the same product explicitly reports `no_need_artworks: true`.
+- Send signed sources only with the server-to-server request. Do not keep them in the
+  Next.js ledger copies of the request or reply.
 
 Current Codex Christi checkout uses the catalog-backed contract. Readiness therefore applies these
 rules:
@@ -568,6 +698,187 @@ provider-verified, non-delivered order, the fulfillment lifecycle pass refreshes
 Polling stops after a terminal delivery/cancellation state. A non-retryable health issue creates a
 deduplicated admin warning. The same snapshot action failing three times creates a separate
 reconciliation warning. Neither path rolls back payment or replays production release.
+
+### Detecting a missed or partial scheduled run
+
+Open **Paid Order Recovery → Scheduled recovery** to compare the latest run with the last
+successful run. The December 2, 2026 offline check found:
+
+| Simulated result | What the job and admin show |
+| --- | --- |
+| Payment recovery fails; fulfillment and email checks continue | HTTP `207`, `ok: false`, `healthRecorded: true`. Admin shows **Needs attention**; the last success does not move. |
+| Scheduler does not call the job | No new result is stored. After 60 fake minutes, Admin still says **Completed** for the old run. Only the unchanged timestamps show that no new run was recorded. |
+| Run completes but cannot save its audit entry | HTTP `207`, `ok: false`, `healthRecorded: false`. The admin view can only show the previous saved result. |
+| Next run succeeds | HTTP `200`, `ok: true`, `healthRecorded: true`. The last successful run advances. |
+
+A monitor that checks only for a `2xx` response misses partial failures. Check the response
+fields and use an independent overdue check based on the deployed schedule plus a grace period.
+Verify the selected data target when reading the timestamps. The fixture did not verify a
+deployed timer or an automatic missed-run alert, and this pass adds neither.
+
+From the repository root, rerun the fake-clock check with network sockets blocked:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='scheduled recovery health distinguishes partial runs' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+### Local scanner fixes and restart checks
+
+**December 3, 2026 (local only):** The recovery scan skips missing payment evidence and
+looks beyond older rejected rows without weakening its payment checks. It stops after four
+pages of up to three times the requested batch size. A scan that reaches that limit before
+filling the batch reports **Needs attention**, not an empty queue. A larger backlog of
+malformed rows can still need operator review. An admin alert write no longer prevents the
+scanner from attempting the paid order; failures are reported separately in the run result.
+
+A failed Merchize hold lookup goes on cooldown for at least 90 minutes, so later orders
+can get checked. It does not overwrite the last successful check or clear a hold. Scheduled
+recovery shows waiting, failed, sending for over an hour, and unconfirmed email counts
+separately for buyers and admins. Unconfirmed mail is not automatically resent.
+
+| Interruption | Recovery path and its limit |
+| --- | --- |
+| Buyer closes the tab after payment is saved | The capture route can start processing via Next.js `after()`. It does not need the buyer's tab. The scheduled job resumes eligible saved work if that callback never runs or stops. |
+| App stops after saving the receipt | A new worker waits while the old five-minute processing lock is valid. When it expires, the next eligible scan can use the saved receipt and continue with Django. The fake-clock test checks that a manual retry also respects the lock. |
+| PayPal takes payment before its result is saved here | The recovery scanner needs saved payment evidence. The separate PayPal reconciliation job can read PayPal by the known reference and save verified evidence without charging again. A verified PayPal webhook is another path for recording that evidence. Neither path should depend on the recovery job returning HTTP `200`. |
+| Django or Merchize may have acted but the reply was lost | The recorded attempt stops a blind retry. Use verified evidence or an exact provider read-back where supported; keep the order in review if the outcome remains unknown. A timeout is not proof that no order was created or released. |
+| Receipt upload finishes before its link is saved | The worker and admin receipt actions reserve the private file name under the order lock before upload. A retry can upload again, but it writes to the same key. The buyer gets no download link from the reservation alone. |
+| Mail service may have accepted the email but no confirmation was saved | Show the uncertain or stalled send to an operator. Do not send it again until the first submission is reconciled. |
+
+The local tests simulate a stopped worker and an expired lock; they do not restart a deployed
+server. From the repository root, use fake services with network sockets blocked:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test src/lib/paypal/txLedger/recoveryInterruption.test.ts src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts src/lib/paypal/txLedger/djangoHandoff.test.ts
+env -i PATH="$PATH" HOME="$HOME" node scripts/rehearse-two-size-delivery.mjs
+```
+
+Results: 192 fixture tests and three browser rehearsal cases passed. There were no real
+charges, provider writes, or emails. Before live PayPal, prove both scheduled calls run
+independently on Leaseweb, alert on overdue or partial runs, and rehearse a restart with
+isolated services. Keep per-order locks even if the scheduler also prevents overlapping runs.
+
+### Check the Leaseweb PayPal cron log
+
+The transfer chat reported the production environment reload and root crontab install on
+December 3, 2026. Keep the environment rollback copy until the first run is verified. The
+one half-hour entry uses the running frontend and calls reconciliation before recovery. Do
+not also install the earlier private worker. A fresh pair of `0 200` results proves both
+requests returned successfully, not that any order was eligible or completed.
+The first observed launch stopped at the container settings check. The transfer chat
+prepared a corrected command that timestamps the two results; verify the next run after
+installing it before marking either call healthy.
+
+From a checked-out release on Leaseweb, an operator with read access to the log can run:
+
+```sh
+node scripts/deployment/check-paypal-scan-log.mjs /var/log/codexchristi/paypal-ledger-scanners.log
+```
+
+This only reads the end of the log. It never calls the job, a payment provider, or Neon.
+Exit `0` means both operations returned HTTP `200` in the latest complete record less than
+35 minutes ago: 30 minutes for the schedule plus five for the job to finish. Exit `1` means
+to investigate. It distinguishes partial HTTP `207`, failure, incomplete output, missing
+or unreadable log, and an overdue result. It reports summary states and the result time,
+not lines from the log. The updated cron entry records a timestamp; the older format falls
+back to the file's last write time. Do not touch or append unrelated text to refresh the log.
+A monitor on the same host cannot alert during a full host outage; use an independent
+observer for that. Nothing here installs a timer or chooses an alert destination.
+
+From the repository root, test with a temporary fake log and no outbound network:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Leaseweb cron log check' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+**December 3 offline check:** Fresh success, HTTP `207`, transport failure, scanner disabled,
+truncated output, stale success, missing log, and a future file timestamp all returned the
+expected result. The command returned a nonzero exit for a missing log. No host alert was installed.
+The timestamped fixture also proved that touching an old log cannot make a stamped run look fresh.
+
+### Live PayPal build and rollback checklist
+
+Prepare this without changing the current sandbox storefront:
+
+1. **Prove recovery on the deployed release.** Match the running revision to the tested
+   recovery changes and check both scheduled calls on the intended data target. Verify the
+   current pending queue and observe a controlled deployed sandbox checkout recover with
+   the browser closed. Check capture, receipt, Django handoff, supplier release evidence,
+   and the test inbox for duplicates. Use isolated downstream targets, or obtain explicit
+   approval and agree on supplier cost before any real downstream write.
+2. **Resolve old sandbox work before switching modes.** A production database target is
+   not proof of a live PayPal payment. Apply the mode migration and deploy the guards in
+   sandbox first. Review unfinished sandbox orders, pending approvals and queued notices.
+   The live recovery and reconciliation scans select only rows explicitly tagged `live`
+   when checkout started. Keep existing records; do not tag older rows based on today's
+   runtime setting or their database branch.
+3. **Build the browser and server settings as a pair.** The browser needs
+   `NEXT_PUBLIC_PAYPAL_PAYMENT_MODE=live` and `NEXT_PUBLIC_PAYPAL_LIVE_CLIENT_ID` at build time.
+   At deployment, the server needs matching `PAYPAL_PAYMENT_MODE=live`,
+   `PAYPAL_LIVE_CLIENT_ID`, the live secret, and the live production webhook ID for that app.
+   The public client ID must match its server counterpart. Keep signature verification
+   required. Use the normal image and runtime preflight; reloading the existing sandbox
+   image with live server settings is not a cutover. Keep secrets out of build outputs,
+   logs and chat. The [webhook guide](PAYPAL_WEBHOOK_REGISTRATION_AND_RECOVERY_GUIDE.md)
+   describes registration and processing ownership.
+4. **Keep rollback ready before opening checkout.** Preserve the previous image, matching
+   runtime configuration and receipt. Record who can pause new checkout, and who will
+   reconcile already approved, captured or uncertain live orders with live PayPal if the
+   rollout is stopped. Do not switch the server to sandbox while live orders still need
+   recovery unless that separate live recovery path is ready. Verify a known-good image
+   and its matching settings together. Do not roll back by restoring an old payment database.
+5. **Open live checkout only after approval.** Keep the capture-route fast path and supplier
+   push settings as separately approved choices. Use one supervised checkout, with its
+   amount and downstream cost approved, and confirm one capture and one handoff before
+   opening up traffic. A timeout means reconcile the existing order before trying again.
+
+The existing public build-settings validator accepted a matching fake live client and rejected
+missing or mismatched mode/client settings on December 3. The server secret stayed out of the
+public export. This does not verify real live credentials, webhook delivery, or a deployed image.
+
+#### PayPal browser SDK options
+
+The PayPal script loader sends `buyer-country` only in sandbox, as required by the
+[PayPal SDK configuration](https://developer.paypal.com/sdk/js/v5/configuration#buyer-country).
+Live lets PayPal determine funding eligibility. The shop's shipping destination and checkout
+currency are unchanged.
+
+From the repository root, rerun both modes with fake client IDs and no PayPal requests:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='PayPal SDK configuration' src/components/UI/Shop/Checkout/checkoutUI.test.ts
+```
+
+Both cases passed on December 3, 2026. The real SDK loader generated the expected script URLs
+without fetching the scripts. Only sandbox set `buyer-country` or reloaded the SDK after a
+shipping-country change.
+
+#### PayPal payment-mode isolation
+
+New checkout attempts record the server's PayPal mode before sending the create-order request.
+Retries do not relabel a saved order. The payment scanners filter by mode before choosing a
+batch. The runner checks again when taking its order lock, and reconciliation checks the saved
+row before asking PayPal for evidence. An incompatible order cannot use a saved checkout to
+authorize or capture, queue buyer recovery, accept a webhook state change, or use a direct
+fulfillment retry to bypass the payment gate. Order history and receipts remain readable
+under their existing access rules.
+
+The [ledger migration](../prisma/shop/paypal/migrations/20261203000000_add_paypal_payment_mode/migration.sql)
+adds a nullable field and index. It does not backfill old orders. Sandbox can continue older
+untagged rows; live requires an explicit `live` value. Sandbox also refuses an explicitly live
+row. This gate covers PayPal recovery and release processing. It does not turn off status
+updates for orders already released to the supplier or change existing mail delivery rules.
+
+Run from the repository root with fake providers and outbound network blocked:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='PayPal mode isolation' src/lib/paypal/txLedger/paymentReconciliationLedgerTransitions.test.ts
+```
+
+The fixtures cover live capture and recovery, rejection of sandbox and untagged rows through
+scheduled and selected scans, refusal of a direct retry, reconciliation mode recheck, and a
+verified webhook that cannot update a row in the wrong mode. The schema was validated offline.
+No migration, production environment change, or live provider call was made.
 
 ## Admin evidence read model and request budget
 
@@ -1449,11 +1760,13 @@ it does not charge the buyer, top up the store, or push the order. Rejected or m
 invoices leave the last good invoice snapshot and check time intact. The saved internal order
 code takes precedence over an external-number alias when reading progress and packages.
 
-The app queues **Order received** when the verified capture and Django payment record are
-followed by an accepted Django fulfillment handoff. The accepted 201 with missing details
-qualifies; release, supplier payment, and tracking are not prerequisites. The app saves the
-handoff and queues the email together, then attempts delivery as soon as the transaction
-commits. It does not resend for an existing accepted handoff or backfill older orders.
+**Pass 2, implemented locally:** The capture route, the PayPal capture webhook and payment
+reconciliation queue **Order received** in the same transaction that records a verified
+capture. Authorization, pending capture, and mismatched payment evidence do not qualify.
+The email confirms payment, not supplier acceptance or production. Sending does not delay
+the checkout response. If the request ends before dispatch, the scheduled sender picks up
+the saved notice. The accepted Django handoff remains a fallback for earlier purchases and
+uses the same per-order key; it cannot create a second notice. There is no historical bulk send.
 The same immediate send applies when the app saves an actionable address issue and queues
 **Check your delivery address**. Pending validation alone does not trigger that email.
 
@@ -1463,12 +1776,21 @@ verified release. The milestone must have a completed actual time on or after ou
 verification and within the last 24 hours; this path does not backfill older emails. Full
 delivery requires matching package evidence. Pending milestones, estimates, and a label alone
 do not qualify. The email links to verified order access instead of embedding a tracking number
-or supplier details.
+or supplier details. Before sending, recheck the saved release, order identity, hold, cancellation,
+and relevant milestone or package. A hold defers the notice; cancellation or a later milestone
+suppresses an obsolete update. A shipment notice covers tracking when both arrive together.
+Tracking, shipment and delivery emails open Order desk with the local reference prefilled;
+that reference does not prove ownership or bypass the separate verification.
 
 With `PAYPAL_TX_LEDGER_RECOVERY_SCANNER_ENABLED=true`, the existing authenticated recovery
 job sends other customer updates in batches and picks up urgent notices still waiting
 or eligible for retry. Both paths claim the same queue row so only one can send it.
 There is no new schedule. An open checkout or Order History page is not needed.
+The same job also claims pending admin emails. **Paid Order Recovery → Scheduled recovery**
+shows the last recorded run and last successful run for the selected data target, counts of
+checks and fallback emails, and current pending email counts. An empty successful run differs
+from no recorded run. These counts exclude immediate sends. If the job cannot save the run
+summary, it returns a partial result; a deployed schedule and real inbox still need verification.
 The worker can retry a confirmed connection failure after 15 minutes, up to three automatic
 attempts. Admins can retry a failed notice. If submission is uncertain, check ZeptoMail;
 the app blocks resending that notice to avoid a duplicate.
@@ -1483,6 +1805,171 @@ the latest checkout. Those are still required before live PayPal.
 The urgent email tests use mock mail, database clients, and provider responses. They cover an
 accepted handoff, a confirmed address issue, a race with the scheduled sender, a deferred retry,
 and an unknown response that must not be resent.
+
+##### Saved package progress in Paid Order Recovery
+
+**Package progress comparison, November 25, 2026:** The screenshot package matched one
+development ledger row and one package name in both saved external responses. In Pacific time,
+import, supplier cost payment, and production began on November 24. The pending shipment
+and delivery estimates matched November 30 and December 17. The package steps contained
+`expected_days: 4` and `expected_days: 13`, respectively. The tracking response included carrier
+and label information but did not confirm transit.
+
+Paid Order Recovery now shows these saved package milestones and forecasts separately from
+actual dates. Package tracking is attached only for a unique name match within the scoped
+order. Hold and cancellation hide estimates, and a passed date is marked as a past estimate.
+No buyer view gets the supplier cost or business-day estimates from this panel. The saved
+supplier country was blank and the screenshot's elapsed business-day counter and detailed
+carrier scans were not established in that comparison. The later package history check below
+establishes a separate source for the scans, not the supplier country or elapsed business-day counter.
+
+**December 2, 2026: carrier history after release.** On the delivered manual order the seller
+order log ended November 23. Its separate package timeline and carrier scans continued to
+December 1. Browser request metadata showed three distinct seller reads: order histories, package
+progress, and package shipment status. The API-key check returned 14 carrier events on the manual
+reference and five on the linked development checkout. No cookies, refresh token, or webhook were
+needed for the read. The manual order remains a provider reference, not a locally owned order.
+
+- The external `order-progress` read returned completed shipment and delivery on the manual
+  order, with repeated `in_transit` entries for individual scans. Keep the first dated,
+  completed transit milestone in the admin summary. Don't count repeated scan events as new
+  order milestones. The separate external `tracking` read confirmed delivery and a carrier link
+  but did not include the full scan history.
+- The linked development checkout had one verified release and one package. The saved external
+  progress and tracking matched the live reads: shipment started, carrier tracking still at
+  label created, and transit and delivery not confirmed. Those are separate provider signals,
+  not proof of a missed scheduled refresh. The most recent saved progress and tracking check was
+  December 2 at 4:15 PM Pacific. No order or database row was changed in the comparison.
+- **Paid Order Recovery:** Under **Fulfillment evidence → Package progress**, use **View
+  tracking history** for a package whose saved tracking matches its order. The read requires
+  shop admin access, aligned data targets, a unique linked order with verified release, and a
+  unique matched provider package. Show newest scan first, with timestamp, carrier message, and
+  location. Omit invalid times, deduplicate repeat rows, and cap the display at 200 events. Do not
+  save the raw response, print scan contents in logs, or include them in a buyer response.
+- **Buyers:** Keep the shared milestones starting at production and show the tracking number
+  and carrier link when available. Don't show supplier cost, scan locations, or the internal
+  order log. A label does not prove transit; delivered still requires matching delivery evidence.
+- **Delivery queue:** The next section covers working across released orders. Open the shared
+  order detail for full evidence. Don't fan out carrier-history requests from the queue or
+  scheduled job.
+
+Local, offline regression: from the repository root run
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Admin provider timeline' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+This checks the named admin timeline cases with fake replies and no network. The browser fixture
+also checked successful, empty, and failed history reads at 320 and 1280 pixels, keyboard access,
+and no tracking-history requests on initial render. The on-demand view has not been deployed.
+
+##### Shared admin order details (Pass 1)
+
+- **Order details** lives at `/admin/shop/orders/{orderToken}` and reuses the existing admin
+  evidence and actions. It requires the same `shop.view` permission and looks up the exact
+  order token. Paid Order Recovery remains a queue, not another detail screen.
+- In-app links open the shared record from the recovery queue and PayPal reconciliation.
+  Shop Overview links to the queues. The order detail's back link only accepts local admin
+  routes for shop operations. Recovery links
+  preserve search, status, page and page size. Recovery actions refresh the shared detail.
+- The old order-detail URL redirects to the shared record. No email templates, receipt
+  endpoints, buyer access rules, or release logic changed. The delivery queue and support
+  integration are separate passes.
+
+From the repository root, build the existing admin review and run its three order-detail cases:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" node --import tsx scripts/ui-review/sitewide/admin-build.mjs
+env -i PATH="$PATH" HOME="$HOME" UI_REVIEW_LOCALHOST_3001=1 UI_REVIEW_CASES=order-detail-blocked,order-detail-delivered,order-detail-legacy UI_REVIEW_PHASE=order-details node --import tsx scripts/ui-review/sitewide/admin-check.mjs
+```
+
+The browser presents `http://localhost:3001` URLs but routes every allowed request to the
+isolated fixture server. It does not replace or contact the app already on port 3001. Fake
+admin access and order data are used; PayPal, Django, Merchize, mail and databases are not called.
+
+**December 2, 2026:** All nine checks passed at 320, 375 and 1280 pixels. The blocked order
+offered post-payment recovery, then returned to the selected filters and page. The delivered
+order showed its package without offering recovery or release. The old URL reached the same
+shared detail. TypeScript, scoped lint and 39 selected fulfillment tests passed locally.
+
+##### Delivery & reconciliation queue (Pass 2)
+
+Open **Shop Ops → Delivery & reconciliation**. The queue reads the selected, aligned fulfillment
+database and requires the same `shop.view` permission as Order details. **All released** includes
+every local fulfillment record with verified release evidence, including finished and cancelled
+ones. A pending or acknowledged push alone does not qualify. **Delivered** uses the saved
+verified-delivery status and still checks matching progress and packages before showing a
+whole-order delivery label.
+
+**Needs attention** opens by default. It finds saved holds, duplicated or deleted provider
+records, progress not checked in 48 hours, shipment started without saved tracking, and explicit
+carrier exceptions saved in tracking snapshots. The 48-hour check is an admin review rule, not a
+delivery estimate or a trigger to email a buyer. A label does not mean transit, and one delivered
+package does not mean the whole order was delivered. Each row separates its last confirmed
+milestone from when progress was checked and tracking was saved.
+
+Search by order token or provider reference. Orders are paged at 25 rows, with one bounded
+database read per page and no external requests, writes, new tables, jobs, or automatic refresh.
+An unavailable database is shown separately from an empty queue. An order opens the existing
+**Order details → Fulfillment evidence** section; Back restores the delivery tab, search, and
+page. Use that detail for full carrier history and any existing authorized recovery action.
+The queue itself cannot retry payment, change the order, or release it.
+
+From the repository root, run the three fake-data queue tests:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Admin delivery queue' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts
+```
+
+Run the same admin review build above, then set
+`UI_REVIEW_CASES=delivery-queue,delivery-queue-unavailable,order-detail-blocked,order-detail-delivered,order-detail-legacy`
+and `UI_REVIEW_PHASE=delivery-queue` in the admin browser command. The fake browser pass used
+`UI_REVIEW_LOCALHOST_3001=1` so the URL matched local development while the live app on that port
+received no requests. **December 2, 2026:** 15 browser cases at 320, 375 and 1280 pixels, three
+queue tests, and 40 selected checkout/recovery tests passed. The real database filter and the
+live schedule were not exercised. Support-ticket creation is later work.
+
+##### Shop Overview queue totals (Pass 3)
+
+**Shop Ops → Shop Overview** counts saved rows from the selected, aligned Shop Ops databases:
+
+- **Open orders** counts all visible failed, attention, recovery, pending and provider-sync
+  cases, not just the first 25 rows. It opens **Paid Order Recovery** with the same Open orders
+  filter. Completed rows are still available in All statuses.
+- **Needs attention** and **All released** use the exact filters of the respective Delivery &
+  reconciliation views. The same released order may be in both counts. An unverified release
+  does not count in either.
+- **In current review** is the PayPal reconciliation tool's existing bounded batch, not a payment
+  ledger total. It opens the PayPal reconciliation tool. This pass does not change the scanner
+  or expand its candidate reads.
+
+Zero means the query succeeded and found no matching rows. Unavailable means the count could
+not be read; other counts remain visible. When the data targets are not aligned, the overview
+does not read the queues. Webhooks and Storefront health are links only; the overview does not
+refresh provider data, update webhook bindings, or load either destination in advance.
+
+Run the saved regression cases from the repository root:
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test node --import ./scripts/checkout-rehearsal/offline-network.mjs --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Admin shop overview|Admin delivery queue|Admin provider timeline|Paid order recovery priority' src/lib/merchizeFulfillmentOps/fulfillmentFundingLifecycle.test.ts src/lib/paypal/txLedger/djangoHandoff.test.ts
+```
+
+To rerun the browser checks from the repository root, use the existing local Playwright and
+Chromium install:
+
+```sh
+UI_REVIEW_CASES=shop-overview node --import tsx scripts/ui-review/build.mjs
+UI_REVIEW_CASES=shop-overview node scripts/ui-review/check.mjs
+```
+
+The first command bundles the real overview and fake queue data. The second uses a temporary
+loopback port and prints the directory for screenshots and results. No running app, credentials,
+database, or provider is needed.
+
+**December 2, 2026:** 15 selected offline tests and 12 browser cases passed. The browser
+checked populated, empty, partly unavailable and unaligned data at 320, 375 and 1280 pixels.
+It verified the count links, checked accessibility and overflow, and used Enter to reach
+Open orders, Needs attention and All released at each width.
 
 ##### Read-only follow-up: release not confirmed
 

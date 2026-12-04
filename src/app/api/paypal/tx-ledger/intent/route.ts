@@ -24,6 +24,13 @@ import { writeCheckoutEmailProof } from '@/lib/shop/checkout/serverEmailProofCoo
 import { grantCheckoutAccess, requireCheckoutAccess } from '@/lib/shop/checkout/serverAccess';
 import { requireNewCheckoutOpen } from '@/lib/shop/checkout/checkoutIntakePolicy';
 import {
+  requirePayPalCheckoutMode,
+  requireResumablePayPalCheckout,
+} from '@/lib/shop/checkout/paypalCheckoutRecoveryServer';
+import { getConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
+import { requireSavedCheckoutAvailability } from '@/lib/shop/checkout/savedCheckoutAvailability';
+import { requireCheckoutArtwork } from '@/lib/shop/checkout/checkoutArtwork';
+import {
   checkoutEmail,
   checkoutString,
   CheckoutRequestError,
@@ -216,6 +223,7 @@ export async function POST(req: Request) {
       address: delivery_address,
       quote,
     });
+    const paymentMode = getConfiguredPayPalPaymentMode();
     orderToken = checkoutAttemptToken(attemptId, proof);
     let existing = await paypalTxLedger.paypalIntent.findUnique({ where: { orderToken } });
     let existingSnapshot: CanonicalOrderSnapshot | null = null;
@@ -243,6 +251,7 @@ export async function POST(req: Request) {
           409,
           'CHECKOUT_ATTEMPT_CHANGED',
         );
+      requirePayPalCheckoutMode(existing.paypalPaymentMode, paymentMode);
       if (savedInput?.paymentSource !== paymentSource)
         throw new CheckoutRequestError(
           'This checkout was started with a different payment method. Check the earlier payment before trying again.',
@@ -276,7 +285,10 @@ export async function POST(req: Request) {
       }
       if (authenticatedUserId && (await cookies()).has(checkoutGrantCookieName(orderToken)))
         await requireCheckoutAccess(existing, true, req);
-      if (existing.paypalOrderId) return respond(existing.paypalOrderId);
+      if (existing.paypalOrderId) {
+        await requireResumablePayPalCheckout(existing, existingSnapshot, req.signal);
+        return respond(existing.paypalOrderId);
+      }
       requireNewCheckoutOpen();
       if (
         existing.status === PAYPAL_LEDGER_STATUS.INTENT_CREATING &&
@@ -297,6 +309,7 @@ export async function POST(req: Request) {
           409,
           'CHECKOUT_ATTEMPT_PENDING',
         );
+      await requireSavedCheckoutAvailability(existingSnapshot, req.signal);
       const claimVersion = new Date();
       const claim = await paypalTxLedger.paypalIntent.updateMany({
         where: {
@@ -379,11 +392,13 @@ export async function POST(req: Request) {
       throw new CheckoutRequestError('This checkout requires review before payment.', 409);
     requireMatchingReview(canonicalOrderSnapshot, quote);
     requireMatchingReviewItems(canonicalOrderSnapshot, itemsHash, Boolean(existing));
+    if (!existing) await requireCheckoutArtwork(canonicalOrderSnapshot, req.signal);
     if (!existing)
       try {
         existing = await paypalTxLedger.paypalIntent.create({
           data: {
             orderToken,
+            paypalPaymentMode: paymentMode,
             status: PAYPAL_LEDGER_STATUS.INTENT_CREATING,
             customerName: name,
             customerEmail: email,

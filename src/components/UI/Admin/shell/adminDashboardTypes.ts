@@ -10,6 +10,7 @@ export type AdminDashboardSection =
   | 'shop'
   | 'shop-storefront-data-health'
   | 'shop-delivery-checker'
+  | 'shop-delivery-reconciliation'
   | 'shop-paid-order-recovery'
   | 'shop-paypal-webhooks'
   | 'shop-payment-reconciliation';

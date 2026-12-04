@@ -2,11 +2,21 @@
 
 import { use, useCallback, useEffect, useRef, useState } from 'react';
 import CheckoutConfirmationView from '@/components/UI/Shop/Checkout/CheckoutConfirmationView';
+import CheckOrderTracking from '@/components/UI/Shop/GlobalShopComponents/CheckOrderTracking';
 import CheckoutAccessRecovery from '@/components/UI/Shop/Checkout/CheckoutAccessRecovery';
-import CustomerAddressCorrection from '@/components/UI/Shop/Checkout/CustomerAddressCorrection';
 import CustomerRecoveryRequest from '@/components/UI/Shop/Checkout/CustomerRecoveryRequest';
-import { isCustomerRecoveryPending } from '@/lib/shop/checkout/customerRecoveryRequestState';
+import CustomerAddressCorrection from '@/components/UI/Shop/Checkout/CustomerAddressCorrection';
+import {
+  confirmationPollingPlan,
+  createConfirmationPollingAllowance,
+} from '@/lib/shop/checkout/confirmationPolling';
+import {
+  orderHistoryDetailPath,
+  orderStatusBackLink,
+  type OrderStatusLocation,
+} from '@/lib/shop/checkout/customerOrderPaths';
 import CheckoutStorageNotice from '@/components/UI/Shop/Checkout/CheckoutStorageNotice';
+import RestoreOriginalCheckout from '@/components/UI/Shop/Checkout/RestoreOriginalCheckout';
 import { useAuthStore } from '@/stores/authStore';
 import { claimCurrentCheckout } from '@/lib/hooks/shopHooks/checkout/claimCurrentCheckout';
 import { readCheckoutStatus } from '@/lib/hooks/shopHooks/checkout/readCheckoutStatus';
@@ -26,7 +36,7 @@ import {
 
 type PageProps = {
   params: Promise<{ orderToken: string }>;
-  searchParams: Promise<{ view?: string }>;
+  searchParams: Promise<OrderStatusLocation & { view?: string | string[] }>;
 };
 
 type LookupResult = {
@@ -38,7 +48,8 @@ type LookupResult = {
 
 export default function CheckoutConfirmationPage({ params, searchParams }: PageProps) {
   const { orderToken } = use(params);
-  const viewingEarlierOrder = use(searchParams).view === 'details';
+  const location = use(searchParams);
+  const viewingEarlierOrder = location.view === 'details';
   const authenticatedOwner = useAuthStore((state) =>
     state.isAuthenticated ? state.accountOwnerId : null,
   );
@@ -46,10 +57,10 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
   const [payload, setPayload] = useState<PayPalTxPaymentStatusResponse | null>(null);
   const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
   const [cartError, setCartError] = useState<string | null>(null);
-  const [retry, setRetry] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
   const consumed = useRef(new Set<string>());
+  const refreshStatus = useRef<(() => void) | null>(null);
   const consumePurchase = useCartStore((state) => state.consumePurchase);
   const data =
     payload?.orderToken === orderToken && payloadOwner === authenticatedOwner ? payload : null;
@@ -60,7 +71,19 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
   const state = data ? mapLedgerToProcessingState(data) : null;
   const paid = Boolean(data?.cartPurchase || data?.paidAmountLabel);
   const refunded = data?.status === 'refunded';
-  const refresh = () => setRetry((version) => version + 1);
+  const savedCheckoutAvailability =
+    authenticatedOwner &&
+    data?.status === 'intent_created' &&
+    data.paymentProgressed === false &&
+    !paid
+      ? data.savedCheckoutAvailability
+      : undefined;
+  const canCheckTracking =
+    data?.canViewOrderHistory &&
+    ['sent_for_preparation', 'production_started', 'shipped', 'delivered'].some(
+      (stage) => stage === state?.postPurchaseStage,
+    );
+  const refresh = () => refreshStatus.current?.();
 
   const consumeConfirmedPurchase = useCallback(
     async (purchase: NonNullable<PayPalTxPaymentStatusResponse['cartPurchase']>) => {
@@ -81,13 +104,37 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
 
   useEffect(() => {
     let cancelled = false;
+    const allowance = createConfirmationPollingAllowance();
+    let plan: ReturnType<typeof confirmationPollingPlan> = {
+      phase: 'payment',
+      delay: 5000,
+      limit: 24,
+    };
+    let reading = false;
+    let manualQueued = false;
+    let hidden = document.hidden;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let holdChecks = 0;
     const controller = new AbortController();
-    const poll = async () => {
-      setRefreshing(true);
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!plan || cancelled || document.hidden || reading || !allowance.canRead(plan)) return;
+      timer = setTimeout(() => void poll(false), plan.delay);
+    };
+    const poll = async (manual: boolean) => {
+      if (cancelled || (!manual && document.hidden)) return;
+      if (reading) {
+        if (manual) {
+          manualQueued = true;
+          setRefreshing(true);
+        }
+        return;
+      }
+      if (!manual && !allowance.takeRead(plan)) return;
+      clearTimeout(timer);
+      reading = true;
+      if (manual) setRefreshing(true);
       try {
-        if (authenticatedOwner && !viewingEarlierOrder && holdChecks === 0)
+        if (authenticatedOwner && !viewingEarlierOrder)
           await claimCurrentCheckout();
         if (cancelled) return;
         const response = await readCheckoutStatus(orderToken, {
@@ -95,6 +142,7 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
         });
         if (cancelled) return;
         if (response.status === 403 || response.status === 404) {
+          plan = null;
           setPayload(null);
           setLookupResult({
             orderToken,
@@ -115,32 +163,18 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
           try {
             await consumeConfirmedPurchase(next.cartPurchase);
             if (!cancelled) setCartError(null);
-          } catch (error) {
-            console.warn('[checkout] Cart update pending', error);
+          } catch {
+            console.warn('[checkout] Cart update pending');
             if (!cancelled)
               setCartError(
                 'Your payment is confirmed, but this device’s cart could not be updated. Keep this page open and try again.',
               );
           }
         }
-        const mapped = mapLedgerToProcessingState(next);
-        if (
-          (next.fulfillmentOnHold || next.addressCorrection === 'checking' ||
-            isCustomerRecoveryPending(next.recoveryRequest)) &&
-          next.status !== 'refunded'
-        ) {
-          if (holdChecks++ < 20) timer = setTimeout(() => void poll(), 30_000);
-          return;
-        }
-        if (
-          mapped.flowStatus === 'completed' ||
-          mapped.flowStatus === 'error' ||
-          next.status === 'refunded'
-        )
-          return;
-      } catch (error) {
+        plan = confirmationPollingPlan(next, mapLedgerToProcessingState(next).flowStatus);
+      } catch {
         if (cancelled || controller.signal.aborted) return;
-        console.warn('[checkout] Status unavailable', error);
+        console.warn('[checkout] Status unavailable');
         setLookupResult({
           orderToken,
           owner: authenticatedOwner,
@@ -148,17 +182,39 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
           error: 'We couldn’t load the order status. Please try again.',
         });
       } finally {
-        if (!cancelled) setRefreshing(false);
+        reading = false;
+        if (!cancelled) {
+          if (manualQueued) {
+            manualQueued = false;
+            void poll(true);
+          } else {
+            if (manual) setRefreshing(false);
+            schedule();
+          }
+        }
       }
-      if (!cancelled) timer = setTimeout(() => void poll(), 5000);
     };
-    void poll();
+    const onVisibilityChange = () => {
+      if (hidden === document.hidden) return;
+      hidden = document.hidden;
+      clearTimeout(timer);
+      if (!hidden && !reading && allowance.canRead(plan)) {
+        void poll(false);
+      }
+    };
+    const requestRefresh = () => void poll(true);
+    refreshStatus.current = requestRefresh;
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    void poll(true);
     return () => {
       cancelled = true;
+      manualQueued = false;
+      if (refreshStatus.current === requestRefresh) refreshStatus.current = null;
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [orderToken, retry, consumeConfirmedPurchase, authenticatedOwner, viewingEarlierOrder]);
+  }, [orderToken, consumeConfirmedPurchase, authenticatedOwner, viewingEarlierOrder]);
 
   const downloadReceipt = () => {
     if (!state?.receiptLink || !state.receiptFileName) return;
@@ -182,8 +238,41 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
       lookupError={lookup?.error}
       cartError={viewingEarlierOrder || !data ? null : cartError}
       refreshing={refreshing}
+      fulfillmentCheckedAt={data?.fulfillmentCheckedAt}
+      orderDetails={data?.orderDetails}
+      trackingAction={
+        canCheckTracking ? (
+          <CheckOrderTracking
+            key={orderToken}
+            orderToken={orderToken}
+            onChecked={refresh}
+            className='mt-1'
+            buttonClassName='inline-flex min-h-11 items-center gap-2 text-sm font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white disabled:opacity-55'
+            messageClassName='text-xs leading-5 text-white/75 empty:hidden'
+          />
+        ) : undefined
+      }
+      backLink={data?.canViewOrderHistory ? orderStatusBackLink(orderToken, location) : null}
+      orderHistoryLink={
+        data?.canViewOrderHistory
+          ? `${orderHistoryDetailPath(orderToken, location)}#delivery-updates`
+          : null
+      }
       copied={copied}
       storageNotice={<CheckoutStorageNotice />}
+      resumeCheckout={
+        savedCheckoutAvailability === 'available' ? (
+          <RestoreOriginalCheckout
+            key={`${orderToken}:${authenticatedOwner}`}
+            orderToken={orderToken}
+          />
+        ) : savedCheckoutAvailability === 'incomplete' ? (
+          <p className='text-sm leading-6 text-white/75'>
+            This saved checkout is missing details needed to continue. Keep your order reference if
+            you contact support.
+          </p>
+        ) : null
+      }
       recovery={
         <CheckoutAccessRecovery
           key={`${orderToken}:${authenticatedOwner ?? 'guest'}`}
@@ -192,20 +281,22 @@ export default function CheckoutConfirmationPage({ params, searchParams }: PageP
         />
       }
       addressCorrectionState={data?.addressCorrection}
-      recoveryRequest={data?.recoveryRequest && (
-        <CustomerRecoveryRequest
-          key={`${orderToken}:${authenticatedOwner ?? 'guest'}`}
-          orderToken={orderToken}
-          state={data.recoveryRequest}
-          onRefresh={refresh}
-        />
-      )}
       addressCorrection={
         data?.addressCorrection && (
           <CustomerAddressCorrection
             key={`${orderToken}:${authenticatedOwner ?? 'guest'}`}
             orderToken={orderToken}
             state={data.addressCorrection}
+            onRefresh={refresh}
+          />
+        )
+      }
+      recoveryRequest={
+        data?.recoveryRequest && (
+          <CustomerRecoveryRequest
+            key={`${orderToken}:${authenticatedOwner ?? 'guest'}`}
+            orderToken={orderToken}
+            state={data.recoveryRequest}
             onRefresh={refresh}
           />
         )

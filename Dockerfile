@@ -59,7 +59,7 @@ COPY prisma ./prisma
 
 # New database-backed features must be explicitly reconciled with the release build.
 # This guard leaves the working checkout alone and prevents partial client releases.
-RUN test "$(find prisma -name '*.prisma' -type f | wc -l | tr -d ' ')" = 4 \
+RUN test "$(find prisma -name '*.prisma' -type f | wc -l | tr -d ' ')" = 5 \
   || { echo 'Unexpected Prisma schema: review client generation and read-only checks before release' >&2; exit 1; }
 
 # Generate every Prisma client needed by the standalone app. Prisma 7 config
@@ -74,7 +74,8 @@ RUN yarn prisma generate --schema prisma/shop/merchize/priceCatalog.prisma \
     yarn prisma generate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma \
   && MERCHIZE_FULFILLMENT_OPS_NEON_BRANCH=prod \
     MERCHIZE_FULFILLMENT_OPS_NEON_DB_STRING=postgresql://user:password@localhost:5432/merchize_fulfillment_ops \
-    yarn prisma generate --schema prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOps.schema.prisma
+    yarn prisma generate --schema prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOps.schema.prisma \
+  && yarn prisma:userSecurity:generate
 
 ########################
 # 4) Next.js compilation, after all clients exist
@@ -155,5 +156,6 @@ COPY --from=generated /app/src/lib/prisma/shop/merchize/generated ./src/lib/pris
 COPY --from=generated /app/src/lib/prisma/adminOpsLedger/generated ./src/lib/prisma/adminOpsLedger/generated
 COPY --from=generated /app/src/lib/prisma/shop/paypal/txLedger/generated ./src/lib/prisma/shop/paypal/txLedger/generated
 COPY --from=generated /app/src/lib/prisma/shop/merchizeFulfillmentOps/generated ./src/lib/prisma/shop/merchizeFulfillmentOps/generated
+COPY --from=generated /app/src/lib/prisma/userSecurity/generated ./src/lib/prisma/userSecurity/generated
 USER node
 CMD ["node", "--import", "tsx", "scripts/check-production-datastores.mjs"]

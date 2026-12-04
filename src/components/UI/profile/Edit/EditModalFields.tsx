@@ -7,7 +7,7 @@ import EditCountry from './EditCountry';
 import EditProfilePicture from './EditProfilePicture';
 import EditProfileSubmitButton from './EditProfileSubmitButton';
 import en from 'react-phone-number-input/locale/en';
-import { FC, useEffect, useCallback, useMemo } from 'react';
+import { FC, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getCurrencyAbbreviation } from 'currency-map-country';
 import { useUserMainProfileStore } from '@/stores/userMainProfileStore';
 import { useEditUserMainProfileStore } from '@/stores/editUserProfileStore';
@@ -19,6 +19,7 @@ interface EditModalFieldsProps {
 }
 
 const EditModalFields: FC<EditModalFieldsProps> = ({ isOpen, onRequestClose }) => {
+  const emailInputRef = useRef<HTMLInputElement>(null);
   const editProfileData = useEditUserMainProfileStore((state) => state.userEditData);
   const updateEditField = useEditUserMainProfileStore((state) => state.updateUserEditField);
   const initializeFromMainProfile = useEditUserMainProfileStore(
@@ -102,7 +103,8 @@ const EditModalFields: FC<EditModalFieldsProps> = ({ isOpen, onRequestClose }) =
       </div>
 
       <div className='px-6 pb-6 pt-4 text-center text-sm text-yellow-400'>
-        Please note that excluding the profile picture, each field can be changed once in six months.
+        Please note that excluding the profile picture, each field can be changed once in six
+        months.
       </div>
 
       <div className='flex-1 overflow-y-auto px-6 pb-10'>
@@ -170,7 +172,11 @@ const EditModalFields: FC<EditModalFieldsProps> = ({ isOpen, onRequestClose }) =
               />
             </div>
 
-            <EditEmail value={resolvedValues.email ?? ''} onChange={(val) => setFormValues('email', val)} />
+            <EditEmail
+              inputRef={emailInputRef}
+              value={resolvedValues.email ?? ''}
+              onChange={(val) => setFormValues('email', val)}
+            />
 
             <EditPhoneNumber
               value={resolvedValues.mobile_phone ?? ''}
@@ -187,7 +193,7 @@ const EditModalFields: FC<EditModalFieldsProps> = ({ isOpen, onRequestClose }) =
               onChange={(val) => setFormValues('website', val)}
             />
 
-            <EditProfileSubmitButton onClose={handleClose} />
+            <EditProfileSubmitButton emailInputRef={emailInputRef} onClose={handleClose} />
           </div>
         </div>
       </div>

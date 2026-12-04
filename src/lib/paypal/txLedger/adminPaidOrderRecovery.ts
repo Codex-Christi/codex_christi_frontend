@@ -9,9 +9,20 @@ import {
 import { formatDistanceToNowStrict } from 'date-fns';
 
 import { formatAdminSystemTimestamp } from '@/lib/admin/formatAdminSystemTimestamp';
-import { getRecoveryScannerMinAgeMinutes } from '@/lib/paypal/txLedger/processingPolicy';
+import {
+  getRecoveryScannerMinAgeMinutes,
+  isRecoveryScannerEnabled,
+} from '@/lib/paypal/txLedger/processingPolicy';
 import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureCompletion';
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
+import {
+  asNumber,
+  asRecord,
+  asString,
+  formatRecoveryAmount,
+  getPath,
+  getRecoveryCaptureAmountLabel,
+} from '@/lib/paypal/txLedger/paymentReconciliationEvidence';
 import { PAYPAL_LEDGER_STATUS } from '@/lib/paypal/txLedger/status';
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
 import { listCustomerNotificationsForOrder } from '@/lib/paypal/txLedger/customerNotificationOutbox';
@@ -32,10 +43,14 @@ import {
 } from '@/lib/merchizeFulfillmentOps/status';
 import { isMerchizeLookupPendingProviderProcessingError } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { safeLogErrorMessage } from '@/lib/merchizeFulfillmentOps/redaction';
+import { shipmentSummary } from '@/lib/merchizeFulfillmentOps/customerTracking';
+import { projectAdminProviderTimeline } from '@/lib/merchizeFulfillmentOps/adminProviderTimeline';
+import { isLocalFirstPushLedgerCandidate, readLocalFirstPushReview } from '@/lib/merchizeFulfillmentOps/localFirstPushReview';
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import { getMerchizeFulfillmentRetryEligibility } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import { resolvePaidOrderRecoveryIssue } from '@/lib/paypal/txLedger/recoveryIssuePrecedence';
-import { getDjangoHandoffReview } from './djangoHandoff';
+import { getDjangoHandoffReview, savedDjangoImportConfirmation } from './djangoHandoff';
+import { readMerchizeImportLink } from '@/lib/merchizeFulfillmentOps/existingImportLink';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/lib/merchizeFulfillmentOps/merchizeMapper';
 import {
   parseCanonicalOrderSnapshotFromLedger,
@@ -58,7 +73,6 @@ import type {
   TimelineItem,
 } from '@/components/UI/Admin/dashboard/adminShopDashboardTypes';
 
-type JsonRecord = Record<string, unknown>;
 const SCANNER_RECOVERABLE_STATUSES = new Set<string>([
   PAYPAL_LEDGER_STATUS.CAPTURED,
   PAYPAL_LEDGER_STATUS.RECEIPT_UPLOADED,
@@ -68,6 +82,7 @@ const DEFAULT_ADMIN_RECOVERY_PAGE_SIZE = 25;
 const ADMIN_RECOVERY_PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
 const ADMIN_RECOVERY_STATUS_FILTERS = new Set<PaidOrderRecoveryStatusFilter>([
   'all',
+  'open',
   'failed',
   'recovery',
   'pending',
@@ -81,28 +96,6 @@ export type ListAdminPaidOrderRecoveryRowsArgs = {
   page?: number;
   pageSize?: number;
 };
-
-function asRecord(value: unknown): JsonRecord | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : null;
-}
-
-function asNumber(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value)))
-    return Number(value);
-  return null;
-}
-
-function asString(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function getPath(root: unknown, path: Array<string | number>) {
-  return path.reduce<unknown>((current, key) => {
-    if (typeof key === 'number') return Array.isArray(current) ? current[key] : undefined;
-    return asRecord(current)?.[key];
-  }, root);
-}
 
 function needsProviderDetailSync(payload: unknown, merchizeOpsSyncStatus?: string | null) {
   const detailOrPushSyncedStatuses = new Set<string>([
@@ -129,40 +122,6 @@ function getMerchizeOrderCodeFromFulfillmentResponse(payload: unknown) {
     asString(getPath(payload, ['data', 'response_data', 'data', 'data', 'order_id'])) ??
     asString(getPath(payload, ['response_data', 'data', 'data', 'order_id']))
   );
-}
-
-function getCaptureAmount(capturePayload: unknown, fallbackCurrency?: string | null) {
-  const amountPaths = [
-    ['amount'],
-    ['sellerReceivableBreakdown', 'grossAmount'],
-    ['seller_receivable_breakdown', 'gross_amount'],
-    ['purchaseUnits', 0, 'payments', 'captures', 0, 'amount'],
-    ['purchase_units', 0, 'payments', 'captures', 0, 'amount'],
-  ];
-
-  for (const path of amountPaths) {
-    const amount = asRecord(getPath(capturePayload, path));
-    const value = asNumber(amount?.value);
-    const currency =
-      asString(amount?.currencyCode) ?? asString(amount?.currency_code) ?? fallbackCurrency;
-
-    if (value !== null && currency) {
-      try {
-        return new Intl.NumberFormat('en', {
-          style: 'currency',
-          currency,
-        }).format(value);
-      } catch {
-        return `${currency} ${value.toFixed(2)}`;
-      }
-    }
-  }
-
-  return '—';
-}
-
-function getRecoveryAmount(row: { capturePayload: unknown; initialCurrency: string | null }) {
-  return getCaptureAmount(row.capturePayload, row.initialCurrency);
 }
 
 function mapLedgerStatusToAdminStatus(status: string): PaidOrderRecoveryRow['status'] {
@@ -229,7 +188,11 @@ function buildPaidOrderRecoveryWhere(filters: PaidOrderRecoveryFilters) {
     isQueueVisible: true,
   };
 
-  if (filters.status !== 'all') where.adminRecoveryStatus = filters.status;
+  if (filters.status === 'open') {
+    where.adminRecoveryStatus = { in: ['failed', 'attention', 'recovery', 'pending', 'sync'] };
+  } else if (filters.status !== 'all') {
+    where.adminRecoveryStatus = filters.status;
+  }
 
   if (filters.search) {
     const search = filters.search;
@@ -369,7 +332,7 @@ function mapLedgerRowToPaidOrderRecoveryRow(
     orderToken: row.orderToken,
     status: providerDetailSyncNeeded ? 'sync' : mapLedgerStatusToAdminStatus(row.status),
     customer: row.customerEmail || row.customerName,
-    amount: getRecoveryAmount(row),
+    amount: getRecoveryCaptureAmountLabel(row.capturePayload, row.initialCurrency) ?? '—',
     step: providerDetailSyncNeeded ? 'Provider Detail Sync' : getStepLabel(row.status),
     error: providerDetailSyncNeeded
       ? getProviderDetailSyncMessage({
@@ -403,7 +366,7 @@ function mapProjectionRowToPaidOrderRecoveryRow(row: {
 
   return {
     orderToken: row.orderToken,
-    status: status === 'all' ? 'pending' : status,
+    status: status === 'all' || status === 'open' ? 'pending' : status,
     customer: row.customerEmail || row.customerName,
     amount: row.paidAmountLabel ?? '—',
     step: row.recoveryStage ?? 'In Progress',
@@ -603,6 +566,8 @@ function mapMerchizeFulfillmentOpsSummary(row: {
   syncStatus: string;
   productionGateStatus: string | null;
   merchizeExternalOrderNumber: string;
+  merchizeIdentifier: string | null;
+  merchizeOrderCode: string | null;
   merchizeOrderId: string | null;
   merchizeStatus: string | null;
   addressReviewStatus: string | null;
@@ -631,8 +596,16 @@ function mapMerchizeFulfillmentOpsSummary(row: {
   lastSyncErrorCode: string | null;
   lastSyncErrorMessage: string | null;
   merchizeProductionReadinessPayload: unknown;
-}): MerchizeFulfillmentOpsAdminSummary {
+  merchizeSendToFulfillmentPayload: unknown;
+  merchizeFulfillmentCostPayload: unknown;
+  merchizeProgressPayload: unknown;
+  merchizeTrackingPayload: unknown;
+  merchizeHistoryPayload: unknown;
+  heldAt: Date | null;
+  duplicateDetectedAt: Date | null;
+}, hasMultipleMatches: boolean): MerchizeFulfillmentOpsAdminSummary {
   const readiness = getStoredReadinessSummary(row.merchizeProductionReadinessPayload);
+  const packages = shipmentSummary(row.merchizeTrackingPayload, row.merchizeExternalOrderNumber).packages;
 
   return {
     syncStatus: row.syncStatus,
@@ -673,10 +646,16 @@ function mapMerchizeFulfillmentOpsSummary(row: {
     lastDetailSyncAt: row.lastDetailSyncAt ? formatLongDate(row.lastDetailSyncAt) : null,
     lastProgressSyncAt: row.lastProgressSyncAt ? formatLongDate(row.lastProgressSyncAt) : null,
     lastTrackingSyncAt: row.lastTrackingSyncAt ? formatLongDate(row.lastTrackingSyncAt) : null,
+    trackingPackageCount: packages.length,
+    trackedPackageCount: packages.filter((pack) => pack.trackingNumber || pack.trackingUrl).length,
     lastHistorySyncAt: row.lastHistorySyncAt ? formatLongDate(row.lastHistorySyncAt) : null,
     lastTicketSyncAt: row.lastTicketSyncAt ? formatLongDate(row.lastTicketSyncAt) : null,
     lastSyncErrorCode: row.lastSyncErrorCode,
     lastSyncErrorMessage: row.lastSyncErrorMessage,
+    providerTimeline: projectAdminProviderTimeline({
+      ...row,
+      suppressPackages: hasMultipleMatches || Boolean(row.duplicateDetectedAt),
+    }),
   };
 }
 
@@ -696,6 +675,8 @@ async function getMerchizeFulfillmentOpsSummaries(orderTokens: string[]) {
         syncStatus: true,
         productionGateStatus: true,
         merchizeExternalOrderNumber: true,
+        merchizeIdentifier: true,
+        merchizeOrderCode: true,
         merchizeOrderId: true,
         merchizeStatus: true,
         addressReviewStatus: true,
@@ -724,12 +705,23 @@ async function getMerchizeFulfillmentOpsSummaries(orderTokens: string[]) {
         lastSyncErrorCode: true,
         lastSyncErrorMessage: true,
         merchizeProductionReadinessPayload: true,
+        merchizeSendToFulfillmentPayload: true,
+        merchizeFulfillmentCostPayload: true,
+        merchizeProgressPayload: true,
+        merchizeTrackingPayload: true,
+        merchizeHistoryPayload: true,
+        heldAt: true,
+        duplicateDetectedAt: true,
       },
     });
 
+    const counts = new Map<string, number>();
+    for (const { orderToken } of rows) {
+      counts.set(orderToken, (counts.get(orderToken) ?? 0) + 1);
+    }
     for (const row of rows) {
       if (!summaries.has(row.orderToken)) {
-        summaries.set(row.orderToken, mapMerchizeFulfillmentOpsSummary(row));
+        summaries.set(row.orderToken, mapMerchizeFulfillmentOpsSummary(row, counts.get(row.orderToken) !== 1));
       }
     }
   } catch (error) {
@@ -783,7 +775,7 @@ function getLegacyCartItems(
       variant:
         variant || asString(itemDetail?.sku) || asString(itemDetail?.sku_seller) || 'Standard',
       quantity: asNumber(record?.quantity) ?? 1,
-      unitPrice: formatCurrency(unitPrice, currency),
+      unitPrice: formatRecoveryAmount(unitPrice, currency),
       image:
         asString(itemDetail?.image) ??
         (Array.isArray(itemDetail?.image_uris) ? asString(itemDetail.image_uris[0]) : null),
@@ -802,7 +794,7 @@ function getCanonicalOrderItems(snapshot: CanonicalOrderSnapshot): PaidOrderReco
       title: line.title,
       variant: variant || line.sellerSku || line.sku,
       quantity: line.quantity,
-      unitPrice: formatCurrency(Number(line.unitAmount.value), snapshot.currency),
+      unitPrice: formatRecoveryAmount(Number(line.unitAmount.value), snapshot.currency),
       image: line.imageUrl || null,
     };
   });
@@ -826,19 +818,6 @@ function getRecoveryOrderItems(
   return parsedSnapshot.snapshot
     ? getCanonicalOrderItems(parsedSnapshot.snapshot)
     : getLegacyCartItems(row.cartSnapshot, row.initialCurrency);
-}
-
-function formatCurrency(value: number, currency: string | null) {
-  if (!currency) return value.toFixed(2);
-
-  try {
-    return new Intl.NumberFormat('en', {
-      style: 'currency',
-      currency,
-    }).format(value);
-  } catch {
-    return `${currency} ${value.toFixed(2)}`;
-  }
 }
 
 function buildActivity(row: {
@@ -1028,8 +1007,8 @@ function getScannerState(
     return { eligible: false, reason: `Status ${row.status} is not automatic-scanner eligible.` };
   }
 
-  if (!row.capturePayload) {
-    return { eligible: false, reason: 'Capture payload is missing.' };
+  if (!row.capturePayload || !row.authorizePayload) {
+    return { eligible: false, reason: 'Saved PayPal authorization or capture evidence is missing.' };
   }
 
   const captureCompletion = getPayPalCaptureCompletion(row.capturePayload);
@@ -1050,7 +1029,12 @@ function getScannerState(
     return { eligible: false, reason: 'A post-processing lock is active.' };
   }
 
-  const minAgeMinutes = getRecoveryScannerMinAgeMinutes();
+  let minAgeMinutes: number;
+  try {
+    minAgeMinutes = getRecoveryScannerMinAgeMinutes();
+  } catch {
+    return { eligible: false, reason: 'The scanner minimum age is not configured correctly.' };
+  }
   const ageMs = Date.now() - row.updatedAt.getTime();
   if (ageMs < minAgeMinutes * 60_000) {
     return { eligible: false, reason: `Row is newer than ${minAgeMinutes} minutes.` };
@@ -1129,7 +1113,15 @@ function buildDetail(
     row.capturePayload,
   );
   const djangoReview = getDjangoHandoffReview(row);
+  const importReviewVersion =
+    djangoReview?.operation === 'fulfillment_handoff' &&
+    !row.processingCompletedAt &&
+    !row.merchizeFulfillmentOps &&
+    ['payment_saved', 'fulfillment_attention_required'].includes(row.status)
+      ? row.updatedAt.toISOString()
+      : null;
   const requiresManualRelease =
+    !djangoReview &&
     canonicalPaymentChain.ok &&
     row.status === PAYPAL_LEDGER_STATUS.FULFILLMENT_ATTENTION_REQUIRED &&
     (row.lastErrorCode === 'MERCHIZE_PUSH_DISABLED_BY_CONFIG' ||
@@ -1145,6 +1137,32 @@ function buildDetail(
     hasMerchizeExternalOrderNumber: Boolean(acceptedMerchizeExternalOrderNumber),
     hasPersistedReceipt: Boolean(row.receiptLink && row.receiptFile),
   });
+  const scannerState = getScannerState(row);
+  let scannerEnabled: boolean | null = null;
+  try {
+    scannerEnabled = isRecoveryScannerEnabled();
+  } catch {
+    // Invalid configuration cannot be shown as an enabled scanner.
+  }
+  const nextStep = row.processingCompletedAt || row.status === PAYPAL_LEDGER_STATUS.COMPLETED
+    ? 'None. Processing is complete.'
+    : djangoReview
+      ? importReviewVersion
+        ? 'Check whether Merchize received the same items. Do not resend the order.'
+        : 'Verify the existing Django record before any retry.'
+      : !row.authorizePayload || !captureCompletion.ok || !canonicalPaymentChain.ok
+        ? 'Review payment evidence. Do not recapture from recovery.'
+        : requiresManualRelease
+          ? 'Review the fulfillment release hold.'
+          : fulfillmentRetryEligibility.eligible
+            ? 'Check the existing Merchize order and its release status.'
+            : {
+                capture: 'Review payment evidence.',
+                receipt: 'Generate and upload the receipt.',
+                django_payment_save: 'Save the completed payment to Django.',
+                django_fulfillment_handoff: 'Send the fulfillment handoff to Django.',
+                merchize_external_order: 'Reconcile the missing Merchize order reference.',
+              }[fulfillmentRetryEligibility.missingCheckpoint];
   const captureAmount = asNumber(captureCompletion.amount?.value);
   const inferredProcessingSource = getPayPalLedgerInferredProcessingSourceDisplay(
     {
@@ -1249,7 +1267,7 @@ function buildDetail(
         label: 'Latest webhook delivery status',
         value: row.webhookEvents[0]?.processingStatus ?? null,
       },
-      { label: 'Scanner eligibility', value: getScannerState(row).reason },
+      { label: 'Scanner eligibility', value: scannerState.reason },
     ],
     activity: buildActivity(row),
     paymentEvidence: {
@@ -1260,7 +1278,7 @@ function buildDetail(
       amount:
         captureAmount === null
           ? null
-          : formatCurrency(
+          : formatRecoveryAmount(
               captureAmount,
               captureCompletion.amount?.currency ?? row.initialCurrency,
             ),
@@ -1268,7 +1286,10 @@ function buildDetail(
       proof: captureCompletion.reason,
     },
     webhookEvents: row.webhookEvents,
-    scannerState: getScannerState(row),
+    scannerState,
+    recoveryPreview: { scannerEnabled, checkpoint: row.status, nextStep },
+    importReviewVersion,
+    hasSavedHandoffConfirmation: Boolean(importReviewVersion && savedDjangoImportConfirmation(row)),
     retryMode:
       row.processingCompletedAt || !canonicalPaymentChain.ok || djangoReview
         ? 'none'
@@ -1300,7 +1321,7 @@ function buildDetail(
       fulfillmentRetryEligibility,
       captureCompletion,
       canonicalPaymentChain,
-      scannerState: getScannerState(row),
+      scannerState,
       webhookEvents: row.webhookEvents,
       processingTriggerSource: row.processingTriggerSource,
       processingTriggerDetail: row.processingTriggerDetail,
@@ -1310,6 +1331,12 @@ function buildDetail(
       checkoutSurfaceLabel: row.checkoutSurfaceLabel,
     },
   };
+}
+
+export async function countOpenAdminPaidOrderRecoveryRows() {
+  return paypalTxLedger.paidOrderRecoveryProjection.count({
+    where: buildPaidOrderRecoveryWhere({ search: '', status: 'open' }),
+  });
 }
 
 export async function listAdminPaidOrderRecoveryRows({
@@ -1361,12 +1388,12 @@ export async function listAdminPaidOrderRecoveryRows({
   };
 }
 
-export async function getAdminPaidOrderRecoveryDetail(orderToken: string) {
-  const decodedOrderToken = decodeURIComponent(orderToken);
-  const row = await paypalTxLedger.paypalIntent.findFirst({
-    where: {
-      OR: [{ orderToken: decodedOrderToken }, { orderToken: { startsWith: decodedOrderToken } }],
-    },
+export async function getAdminPaidOrderRecoveryDetail(
+  orderToken: string,
+  { includeLocalFirstPushReview = false } = {},
+) {
+  const row = await paypalTxLedger.paypalIntent.findUnique({
+    where: { orderToken },
   });
 
   if (!row) return null;
@@ -1389,6 +1416,42 @@ export async function getAdminPaidOrderRecoveryDetail(orderToken: string) {
   const mappedWebhookEvents = webhookEvents.map(mapWebhookEvent);
   const merchizeOpsSummary =
     (await getMerchizeFulfillmentOpsSummaries([row.orderToken])).get(row.orderToken) ?? null;
+  const detail = buildDetail({
+    ...row,
+    webhookEvents: mappedWebhookEvents,
+    merchizeFulfillmentOps: merchizeOpsSummary,
+  });
+  if (isMerchizeFulfillmentOpsDatabaseConfigured()) {
+    try {
+      const link = await readMerchizeImportLink(row.orderToken);
+      if (link) {
+        detail.importLinkedAt = formatLongDate(link.createdAt);
+        detail.retryMode = 'none';
+        detail.requiresManualRelease = false;
+        const proof = asRecord(link.metadata);
+        detail.references.push(
+          { label: 'Linked Merchize order ID (release blocked)', value: asString(proof?.merchizeOrderId) },
+          { label: 'Confirmed Django processing record', value: asString(proof?.djangoProcessingId) },
+        );
+        detail.activity.unshift({
+          label: 'Existing Merchize order linked', description: 'Django confirmed the handoff. Release remains blocked.',
+          kind: 'operator', tone: 'amber', time: detail.importLinkedAt,
+        });
+      }
+    } catch {
+      detail.importLinkHistoryUnavailable = true;
+    }
+  }
+  if (
+    includeLocalFirstPushReview && !detail.importLinkedAt && !detail.importLinkHistoryUnavailable &&
+    isLocalFirstPushLedgerCandidate(row) &&
+    detail.retryMode === 'retry_merchize_fulfillment' &&
+    (!row.postProcessingLockExpiresAt || row.postProcessingLockExpiresAt <= new Date())
+  ) {
+    detail.localFirstPushEstimateUsd = await readLocalFirstPushReview(
+      row.orderToken, row.djangoPaymentSaveCustomId,
+    );
+  }
 
   return {
     row: mapLedgerRowToPaidOrderRecoveryRow({
@@ -1397,11 +1460,7 @@ export async function getAdminPaidOrderRecoveryDetail(orderToken: string) {
       merchizeFulfillmentOpsLastSyncErrorCode: merchizeOpsSummary?.lastSyncErrorCode,
       merchizeFulfillmentOpsPrimaryBlocker: merchizeOpsSummary?.readinessBlockers[0] ?? null,
     }),
-    detail: buildDetail({
-      ...row,
-      webhookEvents: mappedWebhookEvents,
-      merchizeFulfillmentOps: merchizeOpsSummary,
-    }),
+    detail,
     raw: row,
     timeline: buildTimeline({
       ...row,

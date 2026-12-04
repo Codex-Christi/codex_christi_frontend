@@ -46,12 +46,12 @@ jobs:
           npm install --global yarn@1.22.22 --force
           yarn install --frozen-lockfile
           printf 'elapsed_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      - name: Generate all four clients without database access
+      - name: Generate all five clients without database access
         id: clients
         run: |
           set -euo pipefail
           SECONDS=0
-          test "$(find prisma -name '*.prisma' -type f | wc -l | tr -d ' ')" = 4
+          test "$(find prisma -name '*.prisma' -type f | wc -l | tr -d ' ')" = 5
           yarn merchize-offline-catalog:generate
           NEON_ADMIN_OPS_LEDGER_URL=postgresql://user:password@127.0.0.1:5432/admin_ops_ledger \
             yarn prisma generate --schema prisma/adminOpsLedger/adminOpsLedger.schema.prisma
@@ -61,6 +61,7 @@ jobs:
           MERCHIZE_FULFILLMENT_OPS_NEON_BRANCH=prod \
             MERCHIZE_FULFILLMENT_OPS_NEON_DB_STRING=postgresql://user:password@127.0.0.1:5432/merchize_fulfillment_ops \
             yarn prisma generate --schema prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOps.schema.prisma
+          yarn prisma:userSecurity:generate
           printf 'elapsed_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
       - name: Verify read-only production datastore checks
         run: node --import tsx --test scripts/tests/check-production-datastores.test.mjs
