@@ -246,6 +246,12 @@ class ComposeRevisionTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
+    def test_build_context_keeps_nested_tests_and_deployment_tools_out(self):
+        ignored = (DOCKERFILE.parent / '.dockerignore').read_text().splitlines()
+        self.assertIn('**/*.test.*', ignored)
+        self.assertIn('**/*.spec.*', ignored)
+        self.assertIn('scripts/deployment/', ignored)
+
     def test_review_branch_pushes_run_checks_and_pull_requests_target_main(self):
         workflow = WORKFLOW.read_text()
         events = workflow.split('\npermissions:', 1)[0]

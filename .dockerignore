@@ -12,10 +12,8 @@ coverage
 reports/ui-review/
 __tests__/
 test/
-*.test.js
-*.test.ts
-*.spec.js
-*.spec.ts
+**/*.test.*
+**/*.spec.*
 
 # Next.js
 .next/

@@ -47,7 +47,7 @@ RUN --mount=type=cache,target=/root/.cache/yarn,sharing=locked \
   yarn install --cache-folder /root/.cache/yarn --frozen-lockfile --non-interactive --production=true
 
 ########################
-# 3) Generate the four production clients, without connecting to any database
+# 3) Generate all five production clients without connecting to any database
 ########################
 FROM deps AS generated
 WORKDIR /app
