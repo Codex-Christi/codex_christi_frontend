@@ -2409,6 +2409,8 @@ describe('Fulfillment operations', () => {
         MERCHIZE_BO_API_BASE_URL: 'https://merchize.example.test/bo-api',
         MERCHIZE_API_KEY: 'fixture-key',
         CODEX_PRIMARY_MAIL_AGENT_TOKEN: 'fixture-only',
+        SHOP_DEV_ORDER_EMAIL_INBOX: 'buyer@example.test',
+        SHOP_DEV_ORDER_CONFIRMATION_ORIGIN: 'http://localhost:3001',
         ORDER_RECOVERY_ADMIN_EMAILS: 'ops@example.test',
       })) {
         const saved = process.env[key];
@@ -2878,7 +2880,7 @@ describe('Fulfillment operations', () => {
       assert.match(emails.find((mail) => mail.subject.startsWith('Tracking is ready'))?.htmlbody ?? '',
         /may not have received the package yet/u);
       assert.match(emails.find((mail) => mail.subject.startsWith('Tracking is ready'))?.htmlbody ?? '',
-        /track-order\?reference=fixture-funding-order/u);
+        /http:\/\/localhost:3001\/shop\/track-order\?reference=fixture-funding-order/u);
       assert.deepEqual(savedProgress()?.completed, ['in_production']);
       shipment = new Date().toISOString();
       packageStatuses = ['in_transit'];

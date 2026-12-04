@@ -271,7 +271,7 @@ async function sendCustomerNotificationRow(
     const email = isAddressNotice
       ? buildShopAddressCorrectionEmail(row.orderToken, confirmationUrl)
       : milestone
-        ? buildShopFulfillmentMilestoneEmail(milestone, row.orderToken, confirmationUrl)
+        ? buildShopFulfillmentMilestoneEmail(milestone, row.orderToken, delivery.test ? delivery : undefined)
         : buildShopFulfillmentEmail({
             customerName: delivery.test ? '' : payload.customerName,
             orderToken: payload.orderToken,

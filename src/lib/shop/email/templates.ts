@@ -152,7 +152,7 @@ export type ShopFulfillmentNotice = keyof typeof lifecycleCopy;
 export function buildShopFulfillmentMilestoneEmail(
   notice: ShopFulfillmentNotice,
   orderToken: string,
-  confirmationUrl?: string,
+  urls?: { confirmationUrl: string; trackingUrl: string },
 ) {
   if (!orderToken?.trim()) throw new Error('An order reference is required.');
   const showTracking = notice === 'tracking' || notice === 'shipment' || notice === 'delivery';
@@ -167,7 +167,7 @@ export function buildShopFulfillmentMilestoneEmail(
       paragraphs: [message],
       action: {
         label: showTracking ? 'View delivery updates' : 'View your order',
-        href: confirmationUrl ?? orderEmailUrl(
+        href: (showTracking ? urls?.trackingUrl : urls?.confirmationUrl) ?? orderEmailUrl(
           showTracking
             ? `/track-order?reference=${encodeURIComponent(orderToken)}`
             : `/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
