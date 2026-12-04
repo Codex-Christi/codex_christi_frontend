@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -24,6 +25,11 @@ CHECK = 'sha256:' + '3' * 64
 OLD_CHECK = 'sha256:' + '4' * 64
 OLD_REV = 'a' * 40
 
+HOST_NGINX_ID = 'b' * 64
+PUBLIC_HOSTS = (
+    'codexchristi.org', 'www.codexchristi.org', 'codexchristi.shop', 'www.codexchristi.shop',
+)
+
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
 p=pathlib.Path(os.environ['RELEASE_FIXTURE'])
@@ -33,6 +39,14 @@ with p.with_suffix('.calls').open('a') as f:
     f.write(json.dumps({'args':a,'image':os.environ.get('DEPLOY_IMAGE'),'runtime_env':os.environ.get('RUNTIME_ENV_FILE')})+'\n')
 def save(): p.write_text(json.dumps(s))
 if a == ['info']: print('fixture daemon'); raise SystemExit(0)
+if a and a[0] == 'logs':
+    assert a[-1]==s['host_nginx_id'],a
+    rows=p.with_suffix('.nginx')
+    if rows.exists(): print(rows.read_text(),end='')
+    raise SystemExit(0)
+if a and a[0] == 'exec':
+    assert a[1:]==[s['host_nginx_id'],'nginx','-t','-q','-c','/etc/nginx/codex/production.conf'],a
+    raise SystemExit(0)
 if a[:2] == ['container','inspect']:
     collision=s['mode']=='settings_collision' and a[-1].startswith('codex-christi-release-settings-check-')
     raise SystemExit(0 if collision or a[-1] in s.get('checks',{}) else 1)
@@ -59,7 +73,10 @@ if a[:2] == ['image','inspect']:
 if a[:2] == ['inspect','--format']:
     field=a[2]
     oneoff=s.get('checks',{}).get(a[-1])
-    if 'com.docker.compose.project' in field: print('foreign' if s['mode']=='foreign' or (oneoff and s['mode']=='settings_foreign_retained') else 'codex-christi-frontend')
+    if a[-1]=='codex-christi-host-nginx':
+        ports=json.dumps({'443/tcp':[{'HostIp':'127.0.0.1','HostPort':'19443'}]},separators=(',',':'))
+        print(s['host_nginx_id'],'true codex-christi-host-proxy host-nginx',ports)
+    elif 'com.docker.compose.project' in field: print('foreign' if s['mode']=='foreign' or (oneoff and s['mode']=='settings_foreign_retained') else 'codex-christi-frontend')
     elif 'com.docker.compose.service' in field: print(oneoff or 'app')
     elif '.State.Status' in field: print('running')
     elif '.State.Health.Status' in field: print('healthy')
@@ -92,6 +109,92 @@ import json, os, pathlib, sys
 p=pathlib.Path(os.environ['RELEASE_FIXTURE']); s=json.loads(p.read_text())
 with p.with_suffix('.proxy').open('a') as f: f.write(sys.argv[-1]+'\n')
 raise SystemExit(1 if s['mode']=='proxy_failure' and sys.argv[-1]==s['new_revision'] else 0)
+'''
+
+
+FIXTURE_PYTHON = r'''
+import hashlib, http.client, json, os, pathlib, sys, time
+from urllib.parse import urlsplit
+
+args = sys.argv[1:]
+while args and args[0] in ('-I', '-B'):
+    args = args[1:]
+if not args or args[0] != '-':
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+
+source = sys.stdin.buffer.read()
+sys.argv = args
+if b'HTTPSConnection' in source:
+    fixture = pathlib.Path(os.environ['RELEASE_FIXTURE'])
+    state = json.loads(fixture.read_text())
+
+    class Response:
+        def __init__(self, status, body, headers):
+            self.status = status
+            self.headers = headers
+            self.body = body
+
+        def getheader(self, name, default=None):
+            return self.headers.get(name.lower(), default)
+
+        def getheaders(self):
+            return list(self.headers.items())
+
+        def read(self, limit=None):
+            return self.body if limit is None else self.body[:limit]
+
+    class Connection:
+        def __init__(self, host, port=None, **options):
+            self.host = host
+
+        def request(self, method, path, **options):
+            assert method == 'GET', method
+            self.path = path
+
+        def close(self):
+            pass
+
+        def getresponse(self):
+            hostname = self.host
+            parts = urlsplit(self.path)
+            revision = state['new_revision'] if state['current'] == state['new'] else state['old_revision']
+            requests = fixture.with_suffix('.http')
+            with requests.open('a') as stream:
+                index = stream.tell()
+                stream.write(json.dumps({'host': hostname, 'path': self.path, 'revision': revision}) + '\n')
+            request_id = hashlib.sha256(str(index).encode()).hexdigest()[:32]
+            headers = {'x-request-id': request_id, 'cf-ray': '123456789abcdef0-IAD', 'cf-cache-status': 'DYNAMIC'}
+            if parts.path == '/next-api/health/ready':
+                row = {'host': hostname, 'request_id': request_id, 'status': '200', 'cache_status': '-',
+                       'request': 'GET /next-api/health/ready HTTP/2.0'}
+                if state['mode'] == 'wrong_proxy_path' and hostname == 'www.codexchristi.org':
+                    row['request'] = 'GET /unrelated HTTP/2.0'
+                with fixture.with_suffix('.nginx').open('a') as stream:
+                    stream.write(json.dumps(row) + '\n')
+                wrong_revision = state['mode'] == 'wrong_revision' or (
+                    state['mode'] == 'candidate_wrong_revision' and revision == state['new_revision']
+                )
+                if wrong_revision and hostname == 'www.codexchristi.shop':
+                    revision = 'f' * 40
+                headers.update({'content-type': 'application/json', 'cache-control': 'no-store'})
+                return Response(200, json.dumps({'status': 'ready', 'revision': revision}).encode(), headers)
+            if parts.path in ('/', '/shop'):
+                html = b'<script src="/_next/static/runtime.js"></script><link href="/_next/static/main.css">'
+                return Response(200, html, {**headers, 'content-type': 'text/html'})
+            if parts.path.startswith('/_next/static/'):
+                content_type = 'text/css' if parts.path.endswith('.css') else 'application/javascript'
+                return Response(200, b'fixture asset', {**headers, 'content-type': content_type})
+            if parts.path == '/api/v1/product/all-products':
+                return Response(200, b'[]', {**headers, 'content-type': 'application/json'})
+            if parts.path == '/shop/categories' and hostname.endswith('.shop'):
+                location = f'https://{hostname}/categories?{parts.query}'
+                return Response(308, b'', {**headers, 'location': location})
+            raise AssertionError((hostname, self.path))
+
+    http.client.HTTPSConnection = Connection
+    time.sleep = lambda seconds: None
+
+exec(compile(source, '<stdin>', 'exec'), {'__name__': '__main__', '__file__': '<stdin>'})
 '''
 
 
@@ -479,6 +582,13 @@ class ReleaseTests(unittest.TestCase):
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.executable('docker', FAKE_DOCKER)
+        self.executable('python3', '#!' + sys.executable + '\n' + FIXTURE_PYTHON)
+        self.executable('systemctl', '''#!/bin/sh
+[ "$1" = is-active ] && [ "$2" = --quiet ] && case "$3" in
+  codex-christi-host-caddy.service|codex-christi-host-caddy-firewall.service) exit 0;;
+  *) exit 1;;
+esac
+''')
         # CI uses real GNU flock and timeout. macOS fixtures only need commands to
         # exist: release behavior is tested separately from those system tools.
         self.executable('flock', r'''#!/usr/bin/env python3
@@ -494,7 +604,7 @@ except BlockingIOError:
         self.proxy.chmod(0o700)
         self.state = self.root / 'fixture.json'
         self.state.write_text(json.dumps({'mode':'success','old':OLD,'new':NEW,'check':CHECK,
-            'old_revision':OLD_REV,'new_revision':self.revision,'current':OLD}))
+            'old_revision':OLD_REV,'new_revision':self.revision,'current':OLD,'host_nginx_id':HOST_NGINX_ID}))
         self.env = {**os.environ, 'PATH':str(self.bin)+os.pathsep+os.environ['PATH'],
             'APP_DIR':str(self.repo),'PROXY_RELOAD_SCRIPT':str(self.proxy),
             'DEPLOY_REVISION':self.revision,'DEPLOY_IMAGE':NEW,'DATASTORE_CHECK_IMAGE':CHECK,
@@ -512,14 +622,24 @@ except BlockingIOError:
         path.write_text(content)
         path.chmod(0o700)
 
-    def run_release(self, mode='success', *args):
+    def run_release(self, mode='success', *args, native=False):
         state=json.loads(self.state.read_text()); state['mode']=mode; self.state.write_text(json.dumps(state))
-        result=subprocess.run(['bash', str(self.repo/'devScripts'/'production.sh'), *args], env=self.env,
+        env = dict(self.env)
+        if native:
+            env.pop('PROXY_RELOAD_SCRIPT')
+        result=subprocess.run(['bash', str(self.repo/'devScripts'/'production.sh'), *args], env=env,
                               cwd=self.repo, text=True, capture_output=True)
         self.calls=[json.loads(s) for s in self.state.with_suffix('.calls').read_text().splitlines()] if self.state.with_suffix('.calls').exists() else []
         self.assertNotIn('PRIVATE_FIXTURE', result.stdout+result.stderr)
         self.assertFalse(any(set(c['args']) & {'prune','migrate','db','down','--remove-orphans'} for c in self.calls))
         return result
+
+    def public_requests(self):
+        return [json.loads(line) for line in self.state.with_suffix('.http').read_text().splitlines()]
+
+    def native_readiness(self, revision):
+        return {row['host'] for row in self.public_requests()
+                if row['revision'] == revision and row['path'].startswith('/next-api/health/ready?')}
 
     def test_success_records_exact_release_and_config(self):
         result=self.run_release()
@@ -589,6 +709,49 @@ except BlockingIOError:
         self.assertEqual(json.loads(self.state.read_text())['current'],OLD)
         self.assertIn('Previous frontend release recovered.',result.stderr)
 
+    def test_native_release_checks_both_revisions_on_all_public_hosts(self):
+        result = self.run_release(native=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.native_readiness(OLD_REV), set(PUBLIC_HOSTS))
+        self.assertEqual(self.native_readiness(self.revision), set(PUBLIC_HOSTS))
+        live = [row for row in self.public_requests() if row['revision'] == self.revision]
+        self.assertTrue(any(row['host'] == 'codexchristi.org' and row['path'] == '/shop' for row in live))
+        self.assertTrue(any(row['path'].startswith('/api/v1/product/all-products') for row in live))
+        self.assertTrue(any(row['path'].startswith('/_next/static/') for row in live))
+        self.assertFalse(self.state.with_suffix('.proxy').exists())
+        self.assertTrue(any(call['args'] == ['logs', '--since', '2m', '--tail', '1024', HOST_NGINX_ID]
+                            for call in self.calls))
+
+    def test_native_preflight_rejects_wrong_revision_before_replacement(self):
+        result = self.run_release('wrong_revision', native=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any('up' in call['args'] for call in self.calls))
+        self.assertEqual(json.loads(self.state.read_text())['current'], OLD)
+        self.assertEqual((self.repo / '.deploy/current.env').read_text(), self.old_manifest)
+
+    def test_native_preflight_rejects_nginx_record_for_another_path(self):
+        result = self.run_release('wrong_proxy_path', native=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any('up' in call['args'] for call in self.calls))
+        self.assertTrue(any(call['args'][0] == 'logs' for call in self.calls))
+        self.assertEqual((self.repo / '.deploy/current.env').read_text(), self.old_manifest)
+
+    def test_native_post_deploy_failure_restores_and_verifies_previous_release(self):
+        result = self.run_release('candidate_wrong_revision', native=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Previous frontend release recovered.', result.stderr)
+        self.assertNotIn('is healthy.', result.stdout)
+        ups = [call for call in self.calls if 'up' in call['args']]
+        self.assertEqual([call['image'] for call in ups], [NEW, OLD])
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state['current'], OLD)
+        self.assertEqual((self.repo / '.deploy/current.env').read_text(), self.old_manifest)
+        requests = self.public_requests()
+        last_candidate = max(index for index, row in enumerate(requests) if row['revision'] == self.revision)
+        restored_hosts = {row['host'] for row in requests[last_candidate + 1:]
+                          if row['revision'] == OLD_REV and row['path'].startswith('/next-api/health/ready?')}
+        self.assertEqual(restored_hosts, set(PUBLIC_HOSTS))
+
     def test_foreign_container_never_replaced(self):
         result=self.run_release('foreign')
         self.assertNotEqual(result.returncode,0)
@@ -643,14 +806,18 @@ except BlockingIOError:
         self.assertEqual(self.calls,[])
 
     def test_manual_rollback_uses_prior_checkpoint(self):
-        result=self.run_release()
+        result=self.run_release(native=True)
         self.assertEqual(result.returncode,0,result.stderr)
         checkpoint=next((self.repo/'.deploy/checkpoints').iterdir())
-        result=self.run_release('success','--rollback',str(checkpoint))
+        earlier = len(self.public_requests())
+        result=self.run_release('success','--rollback',str(checkpoint),native=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(json.loads(self.state.read_text())['current'],OLD)
         self.assertEqual((self.repo/'.deploy/current.env').read_text(),self.old_manifest)
         self.assertEqual((self.repo/'.deploy/current-runtime.env').read_text(),'PRIVATE_FIXTURE=previous\n')
+        restored = {row['host'] for row in self.public_requests()[earlier:]
+                    if row['revision'] == OLD_REV and row['path'].startswith('/next-api/health/ready?')}
+        self.assertEqual(restored, set(PUBLIC_HOSTS))
 
     def test_modern_manual_rollback_checks_settings_and_stops_on_mismatch(self):
         result=self.run_release()

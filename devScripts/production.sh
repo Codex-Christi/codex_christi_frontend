@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 umask 077
 APP_DIR="${APP_DIR:-/home/codex-christi/codexchristi}"
-PROXY_RELOAD_SCRIPT="${PROXY_RELOAD_SCRIPT:-/home/codex-christi/codex-nginx/devScripts/reload.sh}"
+PROXY_RELOAD_SCRIPT="${PROXY_RELOAD_SCRIPT:-}"
 PROJECT=codex-christi-frontend
 PROJECT_RELEASE_LOCK="${PROJECT_RELEASE_LOCK:-/home/codex-christi/.codex-christi-release.lock}"
 # A caller's Compose defaults must never remove retained recovery containers.
@@ -23,14 +23,13 @@ done
 cd "$APP_DIR"
 APP_DIR="$(pwd -P)"
 [[ "$(git rev-parse --show-toplevel)" == "$APP_DIR" ]] || fail 'Deployment directory is not the frontend repository root.'
-# Frontend and proxy releases share this lock. The proxy reload helper does
-# not reacquire it, so checks/reloads remain inside this release transaction.
+# Keep frontend replacement and edge verification in the shared release lock.
 [[ "$PROJECT_RELEASE_LOCK" == /* && ! -L "$PROJECT_RELEASE_LOCK" ]] || fail 'The shared project release lock must be an absolute regular-file path.'
 exec 8>"$PROJECT_RELEASE_LOCK"
 flock -n 8 || fail 'Another Codex Christi frontend or proxy release holds the shared project lock.'
 [[ -z "$(git status --porcelain=v1 --untracked-files=normal)" ]] || fail 'Frontend repository has uncommitted files; refusing deployment.'
 [[ -f .env.production && ! -L .env.production ]] || fail 'The private runtime environment is missing or is a symlink.'
-[[ -f "$PROXY_RELOAD_SCRIPT" && -x "$PROXY_RELOAD_SCRIPT" ]] || fail 'The repository-owned proxy reload/check script is unavailable.'
+[[ -z "$PROXY_RELOAD_SCRIPT" || ( -f "$PROXY_RELOAD_SCRIPT" && -x "$PROXY_RELOAD_SCRIPT" ) ]] || fail 'The configured proxy check script is unavailable.'
 install -d -m 700 .deploy .deploy/checkpoints
 if [[ "${DEPLOYMENT_LOCK_FD:-}" == 9 ]]; then
   [[ /proc/$$/fd/9 -ef "$APP_DIR/.deploy/deployment.lock" ]] || fail 'Inherited deployment lock does not belong to this repository.'
@@ -145,6 +144,127 @@ cleanup_check() {
   cleanup_oneoff "$settings_name" release-settings-check "$settings_started"
   cleanup_oneoff "$check_name" datastore-check "$datastore_started"
 }
+verify_edge() {
+  local revision="$1" proxy running project service ports details
+  # The private rehearsal can supply an explicit check for its fixture proxy.
+  if [[ -n "$PROXY_RELOAD_SCRIPT" ]]; then
+    "$PROXY_RELOAD_SCRIPT" nginx "$revision"
+    return
+  fi
+
+  systemctl is-active --quiet codex-christi-host-caddy.service || return 1
+  systemctl is-active --quiet codex-christi-host-caddy-firewall.service || return 1
+  details="$(docker inspect --format '{{.Id}} {{.State.Running}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{json .NetworkSettings.Ports}}' codex-christi-host-nginx)" || return 1
+  read -r proxy running project service ports <<< "$details"
+  [[ "$proxy" =~ ^[0-9a-f]{64}$ && "$running $project $service" == 'true codex-christi-host-proxy host-nginx' ]] || return 1
+  docker exec "$proxy" nginx -t -q -c /etc/nginx/codex/production.conf || return 1
+  python3 - "$revision" "$proxy" "$ports" <<'EDGE_CHECK'
+import html
+import http.client
+import json
+import re
+import secrets
+import subprocess
+import sys
+import time
+
+revision, proxy, ports = sys.argv[1:]
+apexes = ('codexchristi.org', 'codexchristi.shop')
+hosts = (*apexes, 'www.codexchristi.org', 'www.codexchristi.shop')
+ready_path = '/next-api/health/ready'
+body_limit = 8 * 1024 * 1024
+
+def request(host, path, limit=body_limit):
+    connection = http.client.HTTPSConnection(host, timeout=8)
+    try:
+        connection.request('GET', path, headers={
+            'Cache-Control': 'no-cache, no-store', 'Accept-Encoding': 'identity',
+            'User-Agent': 'codex-release-probe/1',
+        })
+        response = connection.getresponse()
+        body = response.read(limit + 1)
+        if len(body) > limit:
+            raise ValueError('Response exceeded its limit.')
+        return response.status, {key.lower(): value for key, value in response.getheaders()}, body
+    finally:
+        connection.close()
+
+def readiness(host):
+    status, headers, body = request(host, ready_path + '?release=' + secrets.token_hex(16), limit=16384)
+    request_id = headers.get('x-request-id', '')
+    if (status != 200 or headers.get('content-type', '').split(';', 1)[0].lower() != 'application/json'
+            or 'no-store' not in headers.get('cache-control', '').lower()
+            or not re.fullmatch(r'[0-9a-f]{32}', request_id)
+            or not re.fullmatch(r'[A-Fa-f0-9]{12,32}-[A-Za-z0-9]{3,10}', headers.get('cf-ray', ''))
+            or headers.get('cf-cache-status', '').upper() in ('HIT', 'STALE', 'UPDATING', 'REVALIDATED')):
+        raise ValueError('Expected fresh public readiness.')
+    data = json.loads(body)
+    if not isinstance(data, dict) or data.get('status') != 'ready' or data.get('revision') != revision:
+        raise ValueError('Expected frontend revision is not ready.')
+    return request_id
+
+def verify_nginx_logs(request_ids):
+    logs = subprocess.check_output(['docker', 'logs', '--since', '2m', '--tail', '1024', proxy],
+                                   stderr=subprocess.STDOUT, timeout=10)
+    found = set()
+    for line in logs.splitlines():
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(row, dict) or row.get('host') not in request_ids:
+            continue
+        host = row['host']
+        if row.get('request_id') != request_ids[host]:
+            continue
+        if (host in found or row.get('status') != '200' or row.get('cache_status') not in ('', '-')
+                or not re.fullmatch(r'GET /next-api/health/ready HTTP/[0-9.]+', row.get('request', ''))):
+            raise ValueError('Unexpected Nginx readiness record.')
+        found.add(host)
+    if found != set(request_ids):
+        raise ValueError('Public requests did not appear in the live Nginx log.')
+
+def verify_pages():
+    for host in apexes:
+        status, _, body = request(host, '/')
+        if status != 200:
+            raise ValueError('Homepage readiness failed.')
+        assets = re.findall(rb'''(?:src|href)=["'](/_next/static/[^"'<> ]+)''', body)
+        for extension in (b'.js', b'.css'):
+            path = next((asset for asset in assets if asset.split(b'?', 1)[0].endswith(extension)), b'')
+            if not path or request(host, html.unescape(path.decode()))[0] != 200:
+                raise ValueError('Homepage build asset check failed.')
+    if request('codexchristi.org', '/shop')[0] != 200:
+        raise ValueError('The .org storefront check failed.')
+    for host in ('codexchristi.shop', 'www.codexchristi.shop'):
+        status, headers, _ = request(host, '/shop/categories?release-check=1')
+        if status != 308 or headers.get('location') != f'https://{host}/categories?release-check=1':
+            raise ValueError('The .shop redirect check failed.')
+    status, _, body = request('codexchristi.org', '/api/v1/product/all-products?page_size=1')
+    if status != 200 or not isinstance(json.loads(body), (dict, list)):
+        raise ValueError('The Django product check failed.')
+
+try:
+    published = {port: bindings for port, bindings in json.loads(ports).items() if bindings}
+    if published != {'443/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '19443'}]}:
+        raise ValueError('Unexpected live Nginx publication.')
+    for attempt in range(5):
+        try:
+            ids = {host: readiness(host) for host in hosts}
+            if len(set(ids.values())) != len(hosts):
+                raise ValueError('Public requests reused an ID.')
+            verify_nginx_logs(ids)
+            break
+        except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
+            if attempt == 4:
+                raise
+            time.sleep(1)
+    verify_pages()
+except (AttributeError, KeyError, OSError, TypeError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
+    raise SystemExit('Host Caddy and live Nginx release checks failed.') from None
+print('Host Caddy and live Nginx verified the expected revision on all four hostnames.')
+EDGE_CHECK
+}
 recover_previous() {
   recovery_attempted=1
   echo 'Readiness or proxy checks failed; recovering the previous frontend image.' >&2
@@ -152,7 +272,7 @@ recover_previous() {
     docker compose --project-name "$PROJECT" --project-directory "$APP_DIR" \
       --env-file "$checkpoint/previous.env" -f "$checkpoint/docker-compose.yml" \
       up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 120 app >>"$log" 2>&1 || return 1
-  "$PROXY_RELOAD_SCRIPT" nginx "$previous_revision" >>"$log" 2>&1 || return 1
+  verify_edge "$previous_revision" >>"$log" 2>&1 || return 1
   cp "$checkpoint/previous.env" "$APP_DIR/.deploy/current.env.tmp" || return 1
   cp "$checkpoint/docker-compose.yml" "$APP_DIR/.deploy/current-compose.yml.tmp" || return 1
   cp "$checkpoint/previous-runtime.env" "$APP_DIR/.deploy/current-runtime.env.tmp" || return 1
@@ -203,7 +323,7 @@ write_release "$previous_revision" "$previous_image" "$previous_check_image" "$c
 cp "$APP_DIR/.deploy/current-compose.yml" "$checkpoint/docker-compose.yml"
 cp "$APP_DIR/.deploy/current-runtime.env" "$checkpoint/previous-runtime.env"
 chmod 600 "$checkpoint/previous.env" "$checkpoint/docker-compose.yml" "$checkpoint/previous-runtime.env"
-"$PROXY_RELOAD_SCRIPT" nginx "$previous_revision" >>"$log" 2>&1
+verify_edge "$previous_revision" >>"$log" 2>&1 || fail 'The current public release could not be verified.'
 
 settings_feature="$(docker image inspect --format '{{index .Config.Labels "org.codex-christi.release-settings"}}' "$DEPLOY_IMAGE")"
 settings_services="$(compose --profile verify config --services 2>>"$log")"
@@ -251,8 +371,8 @@ compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-t
 [[ "$(compose exec -T app printenv APP_REVISION)" == "$DEPLOY_REVISION" ]] || fail 'The running application reports the wrong revision.'
 [[ "$(docker inspect --format '{{.Image}}' "$(compose ps -q app)")" == "$DEPLOY_IMAGE" ]] || fail 'The running application uses the wrong image.'
 
-echo 'Refreshing Nginx upstreams and checking both HTTPS routes...'
-"$PROXY_RELOAD_SCRIPT" nginx "$DEPLOY_REVISION" >>"$log" 2>&1
+echo 'Checking host Caddy and live Nginx on all four HTTPS names...'
+verify_edge "$DEPLOY_REVISION" >>"$log" 2>&1 || fail 'The replacement public release could not be verified.'
 cp "$checkpoint/candidate.env" "$APP_DIR/.deploy/current.env.tmp"
 cp "$checkpoint/candidate-compose.yml" "$APP_DIR/.deploy/current-compose.yml.tmp"
 cp "$checkpoint/runtime.env" "$APP_DIR/.deploy/current-runtime.env.tmp"
