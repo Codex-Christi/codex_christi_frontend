@@ -1,7 +1,20 @@
 import type { CartPurchase } from '@/lib/cart/types';
+import type { CustomerRecoveryRequestState } from './customerRecoveryRequestState';
 import type { CustomerPostPurchaseStage } from './customerPostPurchaseStage';
 import type { CustomerAddressCorrectionState } from './customerAddressCorrection';
-import type { CustomerRecoveryRequestState } from './customerRecoveryRequestState';
+import type { ShipmentPackage } from '@/lib/merchizeFulfillmentOps/customerTracking';
+import type { SavedCheckoutAvailability } from './originalCheckout';
+
+export type CustomerOrderPackage = Pick<
+  ShipmentPackage, 'carrier' | 'status' | 'trackingNumber' | 'trackingUrl'
+>;
+
+export type CustomerOrderDetails = {
+  purchasedAt: string;
+  shippingAmount: string | null;
+  items: Array<{ title: string; quantity: number; options: string; lineAmount: string | null }>;
+  packages?: CustomerOrderPackage[];
+};
 
 const paymentProgressFields = [
   'paypalAuthorizationId',
@@ -43,26 +56,28 @@ export type CustomerOrderStatusRow = {
 
 /** These values have already been checked by the status route, including the receipt reference. */
 export type CustomerOrderStatusFields = {
-  addressCorrection?: CustomerAddressCorrectionState | null;
-  recoveryRequest?: CustomerRecoveryRequestState | null;
   status: string;
+  savedCheckoutAvailability?: SavedCheckoutAvailability;
   receiptLink?: string | null;
   receiptFile?: string | null;
   paidAmountLabel?: string | null;
   cartPurchase?: CartPurchase | null;
   customerRecoveryStatus?: 'paid_unresolved' | null;
   recoveryReason?: string | null;
+  recoveryRequest?: CustomerRecoveryRequestState | null;
+  addressCorrection?: CustomerAddressCorrectionState | null;
   postPurchaseStage?: CustomerPostPurchaseStage | null;
-  fulfillmentOnHold?: boolean;
   fulfillmentCheckedAt?: Date | null;
+  fulfillmentOnHold?: boolean;
+  canViewOrderHistory?: boolean;
+  orderDetails?: CustomerOrderDetails;
   error?: { message?: string | null } | null;
 };
 
 export type CustomerOrderStatus = {
-  addressCorrection?: CustomerAddressCorrectionState;
-  recoveryRequest?: CustomerRecoveryRequestState;
   orderToken: string;
   status: string;
+  savedCheckoutAvailability?: SavedCheckoutAvailability;
   receiptReady: boolean;
   paymentSaved: boolean;
   paymentProgressed: boolean;
@@ -73,9 +88,13 @@ export type CustomerOrderStatus = {
   cartPurchase: CartPurchase | null;
   customerRecoveryStatus: 'paid_unresolved' | null;
   recoveryReason: string | null;
+  recoveryRequest: CustomerRecoveryRequestState | null;
+  addressCorrection?: CustomerAddressCorrectionState;
   postPurchaseStage: CustomerPostPurchaseStage | null;
-  fulfillmentOnHold: boolean;
   fulfillmentCheckedAt: string | null;
+  fulfillmentOnHold: boolean;
+  canViewOrderHistory: boolean;
+  orderDetails?: CustomerOrderDetails;
   updatedAt: string | null;
   error: { message: string } | null;
 };
@@ -109,6 +128,9 @@ export function toCustomerOrderStatus(
     orderToken: row.orderToken,
     // Older clients inferred an untouched intent from the fields now removed from this response.
     status: fields.status === 'intent_created' && paymentProgressed ? 'pending' : fields.status,
+    ...(fields.savedCheckoutAvailability && !paymentProgressed
+      ? { savedCheckoutAvailability: fields.savedCheckoutAvailability }
+      : {}),
     receiptReady: Boolean(receiptLink && receiptFile),
     paymentSaved: hasText(row.djangoPaymentSaveCustomId),
     paymentProgressed,
@@ -127,11 +149,24 @@ export function toCustomerOrderStatus(
       : null,
     customerRecoveryStatus: fields.customerRecoveryStatus ?? null,
     recoveryReason: fields.recoveryReason ?? null,
-    postPurchaseStage: fields.postPurchaseStage ?? null,
+    recoveryRequest: fields.recoveryRequest ?? null,
     ...(fields.addressCorrection ? { addressCorrection: fields.addressCorrection } : {}),
-    ...(fields.recoveryRequest ? { recoveryRequest: fields.recoveryRequest } : {}),
-    fulfillmentOnHold: fields.fulfillmentOnHold === true,
+    postPurchaseStage: fields.postPurchaseStage ?? null,
     fulfillmentCheckedAt: isoDate(fields.fulfillmentCheckedAt),
+    fulfillmentOnHold: fields.fulfillmentOnHold === true,
+    canViewOrderHistory: fields.canViewOrderHistory === true,
+    ...(fields.orderDetails ? {
+      orderDetails: {
+        purchasedAt: fields.orderDetails.purchasedAt,
+        shippingAmount: fields.orderDetails.shippingAmount,
+        items: fields.orderDetails.items.map(({ title, quantity, options, lineAmount }) =>
+          ({ title, quantity, options, lineAmount })),
+        ...(fields.canViewOrderHistory && fields.orderDetails.packages ? {
+          packages: fields.orderDetails.packages.map(({ carrier, status, trackingNumber, trackingUrl }) =>
+            ({ carrier, status, trackingNumber, trackingUrl })),
+        } : {}),
+      },
+    } : {}),
     updatedAt: isoDate(row.updatedAt),
     error: hasText(fields.error?.message) ? { message: fields.error.message } : null,
   };

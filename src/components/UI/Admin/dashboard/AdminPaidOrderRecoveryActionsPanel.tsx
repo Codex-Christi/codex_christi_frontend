@@ -43,6 +43,7 @@ type AdminRecoveryActionsPanelProps = {
   needsProviderDetailSync: boolean;
   requiresManualRelease: boolean;
   releaseVerificationPending: boolean;
+  localFirstPushEstimateUsd?: number | null;
   canConfirmProviderAddress: boolean;
   retryMode: PaidOrderRetryMode;
   shopOpsDataTarget: ShopOpsDataTargetView;
@@ -62,6 +63,7 @@ export default function AdminPaidOrderRecoveryActionsPanel({
   needsProviderDetailSync,
   requiresManualRelease,
   releaseVerificationPending,
+  localFirstPushEstimateUsd = null,
   canConfirmProviderAddress,
   retryMode,
   shopOpsDataTarget,
@@ -84,7 +86,9 @@ export default function AdminPaidOrderRecoveryActionsPanel({
   const resumesFullPostPaymentFlow = retryMode === 'resume_post_payment';
   const retriesMerchizeFulfillment = retryMode === 'retry_merchize_fulfillment';
   const requiresLocalProductionConfirmation = shopOpsDataTarget.isLocalProductionTarget;
-  const canReviewManualRelease = requiresManualRelease && !releaseVerificationPending;
+  const localFirstPushReview = localFirstPushEstimateUsd !== null;
+  const canReviewManualRelease =
+    localFirstPushReview || (requiresManualRelease && !releaseVerificationPending);
   const isAnyActionPending = pendingAction !== null;
   const shopOpsConfigurationDisabledReason = !shopOpsDataTarget.aligned
     ? (shopOpsDataTarget.configurationError ?? 'Shop Ops data target is not aligned.')
@@ -320,6 +324,7 @@ export default function AdminPaidOrderRecoveryActionsPanel({
           orderToken,
           password: overridePassword,
           reason: overrideReason,
+          ...(localFirstPushReview ? { localFirstPushEstimateUsd } : {}),
         });
         toast.dismiss(toastId);
 
@@ -471,12 +476,12 @@ export default function AdminPaidOrderRecoveryActionsPanel({
               <KeyRound size={16} className='mt-0.5 shrink-0 text-amber-100' />
               <div>
                 <p className='text-sm font-medium text-amber-50'>
-                  Manual Merchize production release required
+                  {localFirstPushReview ? 'First Merchize release available for review' : 'Manual Merchize production release required'}
                 </p>
                 <p className='mt-1 text-xs leading-5 text-amber-50/80'>
-                  A master admin can bypass only the configuration or seven-day release gate.
-                  Address, catalog, artwork, cost, and provider-attention blockers are never
-                  bypassed.
+                  {localFirstPushReview
+                    ? 'No earlier push was found. Merchize still reports validating. Confirmation rechecks the order before sending a first request.'
+                    : 'A master admin can bypass only the configuration or seven-day release gate. Address, catalog, artwork, cost, and provider-attention blockers are never bypassed.'}
                 </p>
               </div>
             </div>
@@ -743,15 +748,18 @@ export default function AdminPaidOrderRecoveryActionsPanel({
                 Release this order to Merchize production?
               </AlertDialogTitle>
               <AlertDialogDescription className='text-slate-400'>
-                This reruns readiness checks, bypasses only the configuration or order-age gate, and
-                then requests production release for order {orderToken.slice(0, 8).toUpperCase()}.
+                {localFirstPushReview
+                  ? `This can charge your Merchize balance. Supplier estimate: $${localFirstPushEstimateUsd.toFixed(2)} USD. If the estimate rises or an earlier push appears, no new request will be sent.`
+                  : `This reruns readiness checks, bypasses only the configuration or order-age gate, and then requests production release for order ${orderToken.slice(0, 8).toUpperCase()}.`}
               </AlertDialogDescription>
             </AlertDialogHeader>
 
             <div className='grid gap-3 text-xs leading-5'>
               <div className='rounded-lg border border-amber-300/15 bg-amber-300/[0.06] px-3 py-2 text-amber-50/80'>
-                <span className='font-semibold text-amber-100'>Can bypass:</span> configuration or
-                seven-day release gate.
+                <span className='font-semibold text-amber-100'>Scope:</span>{' '}
+                {localFirstPushReview
+                  ? 'First push on this order only, after fresh checks.'
+                  : 'Can bypass the configuration or seven-day release gate.'}
               </div>
               <div className='rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-slate-300'>
                 <span className='font-semibold text-white'>Cannot bypass:</span> address, catalog,

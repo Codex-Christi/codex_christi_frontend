@@ -38,6 +38,11 @@ export async function profileUpdateForm(input: FormData) {
     }
   }
   const fields = profileTextUpdateSchema.parse(values);
+  if (fields.country) {
+    const country = normalizeCountryToIso2(fields.country);
+    if (!country || !en[country as keyof typeof en]) throw new Error('Choose a valid country.');
+    fields.country = country;
+  }
   if (!hasPhoto && Object.keys(fields).length === 0)
     throw new Error('Make a change before saving.');
   for (const [key, value] of Object.entries(fields))

@@ -7,20 +7,21 @@ import PaidOrderRecoveryQueuePanel from './dashboard/PaidOrderRecoveryQueuePanel
 import type { PaidOrderRecoveryListResult } from './dashboard/adminShopDashboardTypes';
 import type { AdminRecoveryScannerActionResult } from '@/app/admin/(dashboard)/shop/paid-order-recovery/actions';
 import type { ShopOpsDataTargetView } from '@/lib/prisma/shop/shopOpsDataTarget';
-import type { ScheduledRecoveryRunStatus } from '@/lib/paypal/txLedger/scheduledRecoveryRun';
 import ShopOpsDataTargetBadge from './dashboard/ShopOpsDataTargetBadge';
+import ScheduledRecoveryStatus from './dashboard/ScheduledRecoveryStatus';
+import type { readScheduledRecoveryHealth } from '@/lib/paypal/txLedger/scheduledRecoveryHealth';
 
 type AdminShopPaidOrderRecoveryClientProps = {
   recoveryList: PaidOrderRecoveryListResult;
   latestScannerRun: AdminRecoveryScannerActionResult['scan'] | null;
-  scheduledRun: ScheduledRecoveryRunStatus;
+  jobHealth: Awaited<ReturnType<typeof readScheduledRecoveryHealth>> | null;
   shopOpsDataTarget: ShopOpsDataTargetView;
 };
 
 export default function AdminShopPaidOrderRecoveryClient({
   recoveryList,
   latestScannerRun,
-  scheduledRun,
+  jobHealth,
   shopOpsDataTarget,
 }: AdminShopPaidOrderRecoveryClientProps) {
   return (
@@ -35,8 +36,9 @@ export default function AdminShopPaidOrderRecoveryClient({
         </Link>
 
         <ShopOpsDataTargetBadge status={shopOpsDataTarget} />
+        <ScheduledRecoveryStatus health={jobHealth} />
 
-        <AdminPaidOrderRecoveryScannerPanel initialScan={latestScannerRun} scheduledRun={scheduledRun} />
+        <AdminPaidOrderRecoveryScannerPanel initialScan={latestScannerRun} />
 
         <PaidOrderRecoveryQueuePanel
           mobileMode='full-list'

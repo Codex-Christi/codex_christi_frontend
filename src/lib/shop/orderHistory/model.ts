@@ -3,8 +3,9 @@ import { getCanonicalPaymentProjectionState } from '@/lib/paypal/txLedger/canoni
 import { PAYPAL_LEDGER_STATUS as STATUS } from '@/lib/paypal/txLedger/status';
 import { formatOrderMoney } from '@/lib/shop/checkout/orderMoney';
 import type { Prisma } from '@/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client';
-import { object, type ShipmentPackage } from '@/lib/merchizeFulfillmentOps/customerTracking';
+import { object } from '@/lib/merchizeFulfillmentOps/customerTracking';
 import { receiptObjectKey } from './receiptReference';
+import type { DeliveryMilestone, DeliveryPackage } from './deliveryTimeline';
 
 export const historyOrderSelect = {
   id: true,
@@ -47,6 +48,20 @@ export const HISTORY_POST_CAPTURE_STATUSES = [
   STATUS.REFUNDED,
 ];
 
+// Include reported post-capture records even when damaged evidence requires review.
+export function purchaseWhere(): Prisma.PaypalIntentWhereInput {
+  return {
+    OR: [
+      { status: { in: HISTORY_POST_CAPTURE_STATUSES } },
+      ...[
+        ['status'],
+        ['purchaseUnits', '0', 'payments', 'captures', '0', 'status'],
+        ['purchase_units', '0', 'payments', 'captures', '0', 'status'],
+      ].map((path) => ({ capturePayload: { path, equals: 'COMPLETED' } })),
+    ],
+  };
+}
+
 export type HistoryFulfillment = {
   orderToken: string;
   reference: string;
@@ -55,7 +70,8 @@ export type HistoryFulfillment = {
   progressCheckedAt: string | null;
   trackingCheckedAt: string | null;
   holdCheckedAt?: string | null;
-  packages?: ShipmentPackage[];
+  packages?: DeliveryPackage[];
+  milestones?: DeliveryMilestone[];
   delivered?: boolean;
 };
 

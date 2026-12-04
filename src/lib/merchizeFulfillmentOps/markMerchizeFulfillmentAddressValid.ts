@@ -165,11 +165,7 @@ export async function markMerchizeFulfillmentAddressValid({
     }
 
     const evidence = getMerchizeAddressValidationEvidence(detail);
-    const alreadyConfirmed =
-      evidence.markedValid ||
-      evidence.status === 'valid' ||
-      evidence.status === 'ignore' ||
-      evidence.status === 'ignored';
+    const alreadyConfirmed = evidence.markedValid || evidence.status === 'valid';
 
     if (alreadyConfirmed) {
       const finishedAt = new Date();

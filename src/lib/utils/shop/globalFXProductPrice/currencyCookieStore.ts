@@ -15,6 +15,7 @@ type State = CookieStateV1 & {
   setISO3: (iso3: string) => void;
   setFX: (fx: Fx) => void;
   changeCountry: (iso3: string) => Promise<void>;
+  initializeDeliveryCountry: (iso3: string) => void;
 };
 
 function convert(usdCents: number, fx?: Fx) {
@@ -41,6 +42,11 @@ function createCurrencyCookieStore(initial: CookieStateV1) {
     setFX(fx) {
       set({ fx: fx ? { ...fx, ts: Date.now() } : undefined, updatedAt: Date.now() });
       writeCurrencyCookieClient(get());
+    },
+
+    initializeDeliveryCountry(iso3) {
+      const current = get();
+      if (current.updatedAt === 0 && current.iso3 !== iso3) void current.changeCountry(iso3);
     },
 
     async changeCountry(iso3) {

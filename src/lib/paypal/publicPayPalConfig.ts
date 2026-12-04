@@ -10,7 +10,7 @@ export function getPublicPayPalOptions(
   return {
     clientId: config.paymentClientId,
     'enable-funding': 'venmo',
-    'buyer-country': buyerCountry ?? 'US',
+    ...(config.paymentMode === 'sandbox' ? { 'buyer-country': buyerCountry ?? 'US' } : {}),
     intent: 'authorize',
     components: 'buttons,card-fields',
     'data-sdk-integration-source': 'developer-studio',

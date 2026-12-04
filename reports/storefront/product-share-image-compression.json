@@ -1,0 +1,13 @@
+{
+  "scope": "Generated social preview cards only; gallery images unchanged",
+  "dimensions": { "width": 1200, "height": 630 },
+  "encoding": { "format": "jpeg", "quality": 99, "mozjpeg": true, "chromaSubsampling": "4:4:4" },
+  "similarityMethod": "RGB SSIM, uniform 7x7 windows, sample covariance, data range 255; photo region excludes surrounding card",
+  "minimumPhotoSSIM": 0.995,
+  "products": [
+    { "id": "68ce4f301581a3330802f9b6", "pngBytes": 576470, "jpegBytes": 223070, "cardSSIM": 0.998346, "photoSSIM": 0.996282 },
+    { "id": "68cf4e6371d61e390dbf2a73", "pngBytes": 548851, "jpegBytes": 206882, "cardSSIM": 0.998424, "photoSSIM": 0.996476 },
+    { "id": "69426154836110f3e6e856cf", "pngBytes": 563223, "jpegBytes": 220226, "cardSSIM": 0.998289, "photoSSIM": 0.996144 }
+  ],
+  "rejectedCandidate": { "quality": 98, "reason": "Photo-region SSIM below 0.995 for all three products" }
+}

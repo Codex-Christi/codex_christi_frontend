@@ -1,18 +1,18 @@
 import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { normalizePostgresSslMode } from '../src/lib/prisma/postgresSslMode.ts';
 import { resolveShopOpsDataTarget } from '../src/lib/prisma/shop/shopOpsDataTarget.ts';
 
-const projectDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const clientPaths = {
   catalog: '../src/lib/prisma/shop/merchize/generated/merchizeCatalog/client.ts',
   admin: '../src/lib/prisma/adminOpsLedger/generated/adminOpsLedger/client.ts',
   paypal: '../src/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client.ts',
   fulfillment: '../src/lib/prisma/shop/merchizeFulfillmentOps/generated/merchizeFulfillmentOps/client.ts',
+  userSecurity: '../src/lib/prisma/userSecurity/generated/userSecurity/client.ts',
 };
 
 function required(condition) {
@@ -33,6 +33,8 @@ export function resolveDatastores(env = process.env) {
       ? env.MERCHIZE_FULFILLMENT_OPS_NEON_POOLED_DB_STRING?.trim() || env.MERCHIZE_FULFILLMENT_OPS_DATABASE_URL?.trim()
       : env.MERCHIZE_FULFILLMENT_OPS_NEON_POOLED_DB_DEV_STRING?.trim() || env.MERCHIZE_FULFILLMENT_OPS_DATABASE_DEV_URL?.trim(),
   };
+  const userSecurity = env.NEON_USER_SECURITY_POOLED_URL?.trim() || env.NEON_USER_SECURITY_URL?.trim();
+  if (userSecurity) connections.userSecurity = userSecurity;
   for (const value of Object.values(connections)) {
     required(typeof value === 'string' && value.length > 0);
     const url = new URL(value);
@@ -120,11 +122,10 @@ export async function checkProductionDatastores(env = process.env, report = cons
   try {
     // No app modules, callbacks, migrations, catalog synchronization or credentials helpers run.
     const { connections, catalogPath } = resolveDatastores(env);
-    required(!existsSync(path.join(projectDirectory, 'prisma/userSecurity/userSecurity.schema.prisma')));
     stage = 'catalog';
     await verifyCatalog(catalogPath);
     report('Datastore catalog=OK; access=read-only');
-    for (const name of ['admin', 'paypal', 'fulfillment']) {
+    for (const name of Object.keys(connections)) {
       stage = name;
       const { PrismaClient, Prisma } = await loadClient(name);
       const client = new PrismaClient({

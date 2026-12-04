@@ -41,9 +41,18 @@ export const metadata: Metadata = {
   metadataBase: new URL(getMainSiteBaseUrl()),
   title: 'Codex Christi',
   description: 'A Hub for Christian Creatives to connect, share, and glorify God.',
+  icons: {
+    icon: [
+      { url: '/media/favicons/brand-32.png', sizes: '32x32', type: 'image/png' },
+      { url: '/media/favicons/brand.svg', sizes: 'any', type: 'image/svg+xml' },
+    ],
+    apple: [{ url: '/media/favicons/brand-180.png', sizes: '180x180', type: 'image/png' }],
+  },
+  manifest: '/media/favicons/site.webmanifest',
 };
 
 export const viewport: Viewport = {
+  themeColor: '#000000',
   initialScale: 1,
   viewportFit: 'cover',
   width: 'device-width',

@@ -931,9 +931,30 @@ Rules:
 
 ### Clear Expired Checkout Recovery OTP Challenges
 
-Purpose:
+For the admin maintenance action, keep expired checkout recovery codes for 24 hours so
+support can investigate recent attempts. Show the number of rows deleted.
 
-- Remove expired recovery OTP rows and prevent OTP buildup.
+```ts
+await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
+  where: {
+    expiresAt: {
+      lt: new Date(Date.now() - 24 * 60 * 60_000),
+    },
+  },
+});
+```
+
+To remove all expired codes immediately, use the current time as the cutoff.
+
+```ts
+await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
+  where: {
+    expiresAt: {
+      lt: new Date(),
+    },
+  },
+});
+```
 
 ## Retry Decision Flow
 
@@ -961,35 +982,6 @@ flowchart TD
   R -->|"Yes"| Q["Use fulfillmentAddressOverride when present"]
   Q --> J
 ```
-
-Immediate deletion:
-
-```ts
-await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
-  where: {
-    expiresAt: {
-      lt: new Date(),
-    },
-  },
-});
-```
-
-Safer deletion with a debugging buffer:
-
-```ts
-await paypalTxLedger.checkoutRecoveryOtpChallenge.deleteMany({
-  where: {
-    expiresAt: {
-      lt: new Date(Date.now() - 24 * 60 * 60_000),
-    },
-  },
-});
-```
-
-Default recommendation:
-
-- Use the safer 24-hour buffer in admin UI.
-- Show the number of rows deleted.
 
 ## Future Customer Acknowledgement Tracking
 
@@ -1966,13 +1958,16 @@ synthetic paid orders into a configured ledger. Removing the seeder does not del
 Do not run database cleanup, migrations, order creation, payment, or fulfillment as part of these
 checks. P0.2 deployed E2E remains pending in the release guide.
 
-Run the offline recovery and payment regression tests:
+From the repository root, run the ledger tests and the checkout section that
+maps recovery summaries. Both commands block live fetch requests.
 
 ```bash
+offline_fetch='data:text/javascript,globalThis.fetch=async()=>{throw new Error("Offline verification forbids live fetch");}'
 node --require next/dist/server/node-environment --conditions=react-server --import tsx \
-  --import 'data:text/javascript,globalThis.fetch=async()=>{throw new Error("Offline verification forbids live fetch");}' \
-  --test src/lib/paypal/txLedger/*.test.ts \
-  src/lib/shop/checkout/checkoutRecovery/mapRecoveryCheckoutSummary.test.ts
+  --import "$offline_fetch" --test src/lib/paypal/txLedger/*.test.ts
+node --require next/dist/server/node-environment --conditions=react-server --import tsx \
+  --import "$offline_fetch" --test --test-name-pattern='^map recovery checkout summary$' \
+  src/lib/shop/checkout/checkout.test.ts
 ```
 
 `yarn test:storefront` runs the ordinary storefront regressions and excludes

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import {
   EMPTY_CHECKOUT_STORAGE_ISSUES,
@@ -10,6 +10,7 @@ import {
 } from '@/stores/shop_stores/checkoutStore/storage';
 
 export default function CheckoutStorageNotice() {
+  const inFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState(false);
   const issues = useSyncExternalStore(
@@ -45,8 +46,11 @@ export default function CheckoutStorageNotice() {
           )}
           <button
             type='button'
-            disabled={retrying}
+            aria-disabled={retrying}
+            aria-busy={retrying}
             onClick={async () => {
+              if (inFlight.current) return;
+              inFlight.current = true;
               setRetrying(true);
               setRetryError(false);
               try {
@@ -54,10 +58,11 @@ export default function CheckoutStorageNotice() {
               } catch {
                 setRetryError(true);
               } finally {
+                inFlight.current = false;
                 setRetrying(false);
               }
             }}
-            className='mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-current px-3 font-semibold disabled:opacity-50'
+            className='mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-current px-3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white aria-disabled:cursor-wait aria-disabled:opacity-50'
           >
             {retrying ? (
               <Loader2 size={15} className='animate-spin' aria-hidden='true' />

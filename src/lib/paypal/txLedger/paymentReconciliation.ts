@@ -14,6 +14,8 @@ import {
 import { reconcilePaymentRow } from '@/lib/paypal/txLedger/paymentReconciliationProcessor';
 import type { PayPalPaymentReconciliationRunResult } from '@/lib/paypal/txLedger/paymentReconciliationTypes';
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
+import { getConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
+import { isPayPalLedgerModeAllowed } from './processingPolicy';
 
 export {
   findPayPalPaymentReconciliationRows,
@@ -37,6 +39,7 @@ function createRunResult(seed: RunSeed): PayPalPaymentReconciliationRunResult {
 
 async function runCandidateReconciliations(result: PayPalPaymentReconciliationRunResult) {
   if (!result.enabled || result.dryRun) return result;
+  const paymentMode = getConfiguredPayPalPaymentMode();
 
   for (const candidate of result.candidates) {
     try {
@@ -45,7 +48,11 @@ async function runCandidateReconciliations(result: PayPalPaymentReconciliationRu
         select: PAYMENT_RECONCILIATION_ROW_SELECT,
       });
 
-      if (!row || !isPaymentReconciliationCandidate(row)) {
+      if (
+        !row ||
+        !isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode) ||
+        !isPaymentReconciliationCandidate(row)
+      ) {
         result.skipped.push({
           orderToken: candidate.orderToken,
           reason: 'Row is no longer eligible for payment reconciliation.',

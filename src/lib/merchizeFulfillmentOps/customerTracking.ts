@@ -215,6 +215,17 @@ export function scopeSingleOrderTracking(
   return { success: true, data: Array.isArray(envelope.data) ? scoped : scoped[0] };
 }
 
+export function namedShipmentPackages(payload: unknown, reference: string) {
+  return matchingShipmentRecords(payload, reference)
+    .flatMap(packageRows)
+    .slice(0, MAX_PACKAGES)
+    .flatMap((value, index) => {
+      const name = text(object(value)?.name);
+      const pack = parsePackage(value, `${reference}-${index}`);
+      return name && pack ? [{ name, pack }] : [];
+    });
+}
+
 export function shipmentSummary(
   payload: unknown,
   reference: string,

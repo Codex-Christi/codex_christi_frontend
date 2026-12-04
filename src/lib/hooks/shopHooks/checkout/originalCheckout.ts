@@ -3,28 +3,43 @@ import { getAuthGeneration } from '@/lib/auth/session-generation';
 import {
   captureCheckoutAttempt,
   isCurrentCheckoutAttempt,
+  restoreCheckoutAttempt,
   usePayPalIntentStore,
   type ActivePayPalCheckoutStage,
   type CheckoutAttempt,
 } from '@/stores/shop_stores/checkoutStore/paypalIntentStore';
-import type { OriginalCheckout } from '@/lib/shop/checkout/originalCheckout';
+import {
+  getPayPalCheckoutRecoveryMessage,
+  ORIGINAL_CHECKOUT_REVIEW_REQUIRED,
+  PAYPAL_CHECKOUT_NOT_RESUMABLE,
+  type OriginalCheckout,
+} from '@/lib/shop/checkout/originalCheckout';
 import { boundedCheckoutRequest } from './boundedCheckoutRequest';
 import { claimCurrentCheckout } from './claimCurrentCheckout';
+import { readCheckoutStatus } from './readCheckoutStatus';
 
 const REVIEW_LOAD_FAILED = 'We couldn’t load your purchase review. Please try again.';
 
 export const canReopenCheckoutPayment = (stage?: ActivePayPalCheckoutStage) =>
   !stage || ['paypal_order_created', 'paypal_window_opened', 'paypal_cancelled'].includes(stage);
 
-export function originalCheckoutScope() {
+export function checkoutAuthenticationScope() {
   const auth = useAuthStore.getState();
-  return `${getAuthGeneration()}:${auth.isAuthenticated ? auth.accountOwnerId : 'guest'}:${captureCheckoutAttempt()?.attemptId ?? ''}`;
+  return `${getAuthGeneration()}:${auth.isAuthenticated ? auth.accountOwnerId : 'guest'}`;
+}
+
+export function originalCheckoutScope() {
+  return `${checkoutAuthenticationScope()}:${captureCheckoutAttempt()?.attemptId ?? ''}`;
 }
 
 function isOriginalCheckout(value: unknown): value is OriginalCheckout {
   if (!value || typeof value !== 'object') return false;
   const checkout = value as OriginalCheckout;
   return Boolean(
+    typeof checkout.orderToken === 'string' &&
+    checkout.orderToken.length > 0 &&
+    typeof checkout.paypalOrderId === 'string' &&
+    checkout.paypalOrderId.length > 0 &&
     typeof checkout.reviewKey === 'string' &&
     checkout.reviewKey &&
     typeof checkout.customer?.name === 'string' &&
@@ -66,6 +81,81 @@ function isOriginalCheckout(value: unknown): value is OriginalCheckout {
         /^\d+(?:\.\d+)?$/u.test(line.lineAmount),
     ),
   );
+}
+
+/** Restore only an owned, still-unpaid purchase; never create or approve a payment. */
+export async function restoreOriginalCheckout(
+  orderToken: string,
+  options: { request?: typeof fetch; timeoutMs?: number } = {},
+): Promise<OriginalCheckout> {
+  const owner = useAuthStore.getState();
+  if (!owner.isAuthenticated || !owner.accountOwnerId)
+    throw new Error('Sign in to the account that owns this checkout to continue.');
+  const scope = checkoutAuthenticationScope();
+  const expected = captureCheckoutAttempt();
+  const assertCurrent = () => {
+    const state = usePayPalIntentStore.getState();
+    if (
+      checkoutAuthenticationScope() !== scope ||
+      (state.checkoutAttempt?.attemptId ?? null) !== (expected?.attemptId ?? null) ||
+      (state.checkoutAttempt && !state.checkoutAttempt.orderToken) ||
+      (state.checkoutAttempt?.orderToken && state.checkoutAttempt.orderToken !== orderToken) ||
+      (state.orderToken && state.orderToken !== orderToken) ||
+      (state.activeCheckout &&
+        (state.activeCheckout.orderToken !== orderToken ||
+          !canReopenCheckoutPayment(state.activeCheckout.stage)))
+    )
+      throw new Error('This checkout changed. Reopen its order status.');
+  };
+  assertCurrent();
+  const { data: status, status: statusCode } = await readCheckoutStatus(orderToken, {
+    ...options,
+    verifyPayPal: true,
+  }).catch(() => {
+    assertCurrent();
+    throw new Error(getPayPalCheckoutRecoveryMessage('uncertain'));
+  });
+  assertCurrent();
+  if (statusCode === 401 || statusCode === 403)
+    throw new Error('Sign in to the account that owns this checkout to continue.');
+  if (!status) throw new Error(getPayPalCheckoutRecoveryMessage('uncertain'));
+  if (
+    status.status !== 'intent_created' ||
+    status.paymentProgressed === true ||
+    status.cartPurchase ||
+    status.paidAmountLabel
+  )
+    throw new Error(getPayPalCheckoutRecoveryMessage('progressed'));
+  if (status.paymentProgressed !== false)
+    throw new Error(getPayPalCheckoutRecoveryMessage('uncertain'));
+  if (status.paypalRecoveryState !== 'resumable')
+    throw new Error(getPayPalCheckoutRecoveryMessage(status.paypalRecoveryState));
+  const result = await boundedCheckoutRequest(async (signal) => {
+    const response = await (options.request ?? fetch)(
+      `/next-api/shop/checkout/${encodeURIComponent(orderToken)}/resume?restore=1`,
+      { cache: 'no-store', signal },
+    );
+    if (response.status === 403)
+      throw new Error('Sign in to the account that owns this checkout to continue.');
+    if (response.status === 409) {
+      const failure = (await response.json().catch(() => null)) as { code?: string } | null;
+      if (failure?.code === ORIGINAL_CHECKOUT_REVIEW_REQUIRED)
+        throw new Error(
+          'This saved checkout can’t be reopened. Check your order status before trying another payment.',
+        );
+    }
+    if (!response.ok) throw new Error(REVIEW_LOAD_FAILED);
+    return (await response.json()) as { checkout?: unknown };
+  }, options.timeoutMs);
+  assertCurrent();
+  const checkout = result.checkout;
+  if (
+    !isOriginalCheckout(checkout) ||
+    checkout.orderToken !== orderToken ||
+    !restoreCheckoutAttempt(checkout, expected)
+  )
+    throw new Error('The original purchase could not be confirmed. Open its order status.');
+  return checkout;
 }
 
 /** Read the bound purchase independently of the live cart, quote, and delivery draft. */
@@ -157,8 +247,15 @@ export async function resumeOriginalPayPalOrder(
         signal,
       },
     );
-    if (!response.ok)
+    if (!response.ok) {
+      const failure = (await response.json().catch(() => null)) as {
+        code?: string;
+        paypalRecoveryState?: unknown;
+      } | null;
+      if (failure?.code === PAYPAL_CHECKOUT_NOT_RESUMABLE)
+        throw new Error(getPayPalCheckoutRecoveryMessage(failure.paypalRecoveryState));
       throw new Error('We couldn’t save your review. Reopen the purchase and try again.');
+    }
     return (await response.json()) as {
       ok?: boolean;
       reviewKey?: string;

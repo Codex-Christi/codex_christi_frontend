@@ -53,6 +53,7 @@ export default function CustomerNotificationHistoryPanel({
             header: 'Customer resend failed',
             message: result.error,
           });
+          router.refresh();
           return;
         }
 
@@ -85,8 +86,7 @@ export default function CustomerNotificationHistoryPanel({
       ) : (
         <div className='mt-3 space-y-3'>
           {notifications.map((notification) => {
-            const canResend =
-              notification.status !== 'sent' && notification.status !== 'suppressed';
+            const canResend = notification.status === 'failed';
             const resendPending = pendingNotificationIds.has(notification.id);
 
             return (
@@ -106,11 +106,19 @@ export default function CustomerNotificationHistoryPanel({
                       {formatNotificationTiming(notification.createdAt, notification.sentAt)}
                     </p>
                   </div>
-                  <NotificationStatusBadge status={notification.status} />
+                  <NotificationStatusBadge
+                    status={notification.status}
+                    label={notification.status === 'delivery_unknown' ? 'Send unconfirmed' : undefined}
+                  />
                 </div>
                 {notification.lastErrorMessage ? (
                   <p className='mt-2 text-sm leading-5 text-rose-200'>
                     {notification.lastErrorMessage}
+                  </p>
+                ) : null}
+                {notification.status === 'sending' ? (
+                  <p className='mt-2 text-sm leading-5 text-slate-400'>
+                    A send is in progress or could not be recorded. Check ZeptoMail before taking action.
                   </p>
                 ) : null}
 

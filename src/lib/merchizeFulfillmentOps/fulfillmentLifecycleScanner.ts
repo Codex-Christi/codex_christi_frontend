@@ -8,7 +8,11 @@ import { syncMerchizeFulfillmentOperationalSnapshots } from './syncMerchizeFulfi
 import { syncMerchizeFulfillmentOrder } from './syncMerchizeFulfillmentOrder';
 import { runMerchizeProductionReadinessChecks } from './runMerchizeProductionReadinessChecks';
 import { listMerchizeExternalOrdersDetail } from './merchizeClient';
-import { holdLookupSelect, holdLookupVersion, reconcileMerchizeOrderHolds } from './merchizeOrderHold';
+import {
+  holdLookupSelect,
+  holdLookupVersion,
+  reconcileMerchizeOrderHolds,
+} from './merchizeOrderHold';
 import {
   MERCHIZE_CANCELLATION_STATUSES,
   MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS,
@@ -30,6 +34,8 @@ import {
 
 const MAX_BATCH_SIZE = 25;
 const REPEATED_FAILURE_THRESHOLD = 3;
+const HOLD_READ_FAILURE_ACTION = 'scheduled_hold_read';
+const HOLD_READ_RETRY_DELAY_MINUTES = 90;
 // Legacy "delivered" values may describe only the first package. Recheck those rows.
 const TERMINAL_DELIVERY_STATUSES = [
   VERIFIED_MERCHIZE_DELIVERY_STATUS,
@@ -154,25 +160,43 @@ export async function runMerchizeFulfillmentLifecycleScanner(
   }
 
   const cutoff = new Date(scannedAt.getTime() - minAgeMinutes * 60_000);
+  const holdRetryCutoff = new Date(
+    scannedAt.getTime() - Math.max(HOLD_READ_RETRY_DELAY_MINUTES, minAgeMinutes * 3) * 60_000,
+  );
   const prisma = getMerchizeFulfillmentOpsPrisma();
   const pendingRelease = await prisma.merchizeFulfillmentOrder.findMany({
     where: {
       merchizeOrderId: { not: null },
       duplicateDetectedAt: null,
       pushVerifiedAt: null,
+      syncAttempts: {
+        none: {
+          action: HOLD_READ_FAILURE_ACTION,
+          status: 'failed',
+          startedAt: { gt: holdRetryCutoff },
+        },
+      },
       AND: [
         { OR: [{ merchizeIsDeleted: null }, { merchizeIsDeleted: false }] },
         { OR: [{ lastLookupAt: null }, { lastLookupAt: { lte: cutoff } }] },
-        { OR: [{ productionGateStatus: null }, { productionGateStatus: { not: 'push_verified' } }] },
-        { OR: [{ deliveryStatus: null }, { deliveryStatus: { notIn: [...TERMINAL_DELIVERY_STATUSES] } }] },
+        {
+          OR: [{ productionGateStatus: null }, { productionGateStatus: { not: 'push_verified' } }],
+        },
+        {
+          OR: [
+            { deliveryStatus: null },
+            { deliveryStatus: { notIn: [...TERMINAL_DELIVERY_STATUSES] } },
+          ],
+        },
       ],
     },
     orderBy: [{ lastLookupAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }],
     take: batchSize,
-    select: holdLookupSelect,
+    select: { ...holdLookupSelect, orderToken: true },
   });
   const holdSync = { candidates: pendingRelease.length, saved: 0, unavailable: 0 };
   if (!dryRun && pendingRelease.length) {
+    let unavailable: Set<string>;
     try {
       const observations = await reconcileMerchizeOrderHolds(pendingRelease, {
         read: listMerchizeExternalOrdersDetail,
@@ -185,9 +209,32 @@ export async function runMerchizeFulfillmentLifecycleScanner(
         },
       });
       holdSync.saved = observations.filter((observation) => observation.saved).length;
-      holdSync.unavailable = observations.filter((observation) => !observation.state).length;
+      unavailable = new Set(
+        observations.filter((observation) => !observation.state).map(({ id }) => id),
+      );
     } catch {
-      holdSync.unavailable = pendingRelease.length;
+      unavailable = new Set(pendingRelease.map(({ id }) => id));
+    }
+    holdSync.unavailable = unavailable.size;
+    if (unavailable.size) {
+      // A failed observation must not advance lastLookupAt or clear the saved hold.
+      await prisma.merchizeFulfillmentSyncAttempt
+        .createMany({
+          data: pendingRelease
+            .filter(({ id }) => unavailable.has(id))
+            .map(({ id, orderToken }) => ({
+              merchizeFulfillmentOrderId: id,
+              orderToken,
+              action: HOLD_READ_FAILURE_ACTION,
+              status: 'failed',
+              errorCode: 'MERCHIZE_HOLD_READ_UNVERIFIED',
+              startedAt: scannedAt,
+              finishedAt: new Date(),
+            })),
+        })
+        .catch(() => {
+          console.warn('[merchize.hold_sync.retry_record_failed]');
+        });
     }
   }
   const rows = await prisma.merchizeFulfillmentOrder.findMany({

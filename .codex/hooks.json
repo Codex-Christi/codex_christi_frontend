@@ -1,0 +1,27 @@
+{
+  "description": "Codex Christi English reply checks",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/scripts/agent-writing-hook.mjs\"",
+            "timeout": 6
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/scripts/agent-writing-hook.mjs\"",
+            "timeout": 6
+          }
+        ]
+      }
+    ]
+  }
+}

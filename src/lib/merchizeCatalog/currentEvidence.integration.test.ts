@@ -1,64 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import Database from 'better-sqlite3';
-import { merchizeCatalogPrisma as db } from '@/lib/prisma/shop/merchize/merchizeCatalogPrisma';
+import { createCatalogFixture } from '@/lib/merchizeCatalog/catalogIntegrationFixture';
 import { createStorefrontVerificationContext } from '@/lib/merchizeStorefront/currentProductLineCompatibility';
 import { resolveCanonicalOrderSnapshotFromMerchize } from '@/lib/paypal/orderSnapshot/merchizeResolver';
 
 test('scoped SQLite evidence renews on demand while checkout rechecks live price and publication', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'merchize-product-evidence-test-'));
-  const previous = { ...process.env };
-  const originalFetch = globalThis.fetch;
-  Object.assign(process.env, {
-    SITE_URL: 'https://codexchristi.org',
-    NEXT_PUBLIC_SITE_URL: 'https://codexchristi.org',
-    SHOP_SITE_URL: 'https://codexchristi.shop',
-    NEXT_PUBLIC_SHOP_SITE_URL: 'https://codexchristi.shop',
-    DJANGO_API_BASE_URL: 'https://codexchristi.org/api/v1',
-    NEXT_PUBLIC_DJANGO_API_BASE_URL: 'https://codexchristi.org/api/v1',
-    DJANGO_INTERNAL_BASE_URL: 'http://127.0.0.1:8000/api/v1',
-    DJANGO_PREFER_INTERNAL_BASE_URL: 'false',
-    DJANGO_AUTH_REFRESH_PATH: '/auth/token/refresh',
-    SESSION_SECRET: 'fixture-session-value-at-least-thirty-two-bytes',
-    ADMIN_SESSION_SECRET: 'fixture-admin-session-value-at-least-thirty-two-bytes',
-    PAYPAL_PAYMENT_MODE: 'sandbox',
-    NEXT_PUBLIC_PAYPAL_PAYMENT_MODE: 'sandbox',
-    PAYPAL_SANDBOX_CLIENT_ID: 'runtime-fixture-client',
-    NEXT_PUBLIC_PAYPAL_SANDBOX_CLIENT_ID: 'runtime-fixture-client',
-    CART_STORAGE_OBFUSCATION_KEY: 'runtime-fixture-cart',
-    NEXT_PUBLIC_CART_KEY: 'runtime-fixture-cart',
-    CLOUDFLARE_WEB_ANALYTICS_ORG_TOKEN: '',
-    NEXT_PUBLIC_CLOUDFLARE_WEB_ANALYTICS_ORG_TOKEN: '',
-    CLOUDFLARE_WEB_ANALYTICS_SHOP_TOKEN: '',
-    NEXT_PUBLIC_CLOUDFLARE_WEB_ANALYTICS_SHOP_TOKEN: '',
-    MERCHIZE_OFFLINE_CATALOG_DATABASE_URL: `file:${join(dir, 'catalog.db')}`,
+  const { db } = await createCatalogFixture(t, {
     MERCHIZE_BASE_URL: 'https://storefront.example',
     MERCHIZE_CATALOG_URL: 'https://catalog.example/product/catalog',
-    MERCHIZE_API_KEY: 'fixture',
   });
-  t.after(async () => {
-    globalThis.fetch = originalFetch;
-    await db.$disconnect();
-    for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
-    Object.assign(process.env, previous);
-    await rm(dir, { recursive: true, force: true });
-  });
-  new Database(join(dir, 'catalog.db')).close();
-  execFileSync(
-    process.execPath,
-    [
-      'node_modules/prisma/build/index.js',
-      'db',
-      'push',
-      '--schema',
-      'prisma/shop/merchize/priceCatalog.prisma',
-    ],
-    { env: process.env, stdio: 'pipe' },
-  );
   const { GET: readiness } = await import('@/app/api/health/ready/route');
   const ready = await readiness();
   assert.equal(ready.status, 200, 'an empty, migrated local database is ready');

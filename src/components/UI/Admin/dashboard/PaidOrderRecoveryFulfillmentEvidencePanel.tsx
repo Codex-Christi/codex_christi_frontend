@@ -32,6 +32,8 @@ import { cn } from '@/lib/utils';
 import { getMerchizeReleaseReview } from '@/lib/paypal/txLedger/fulfillmentRetryPolicy';
 import { getAdminGlassPanelClassName } from './AdminGlassPanel';
 import type { MerchizeFulfillmentOpsAdminSummary } from './adminShopDashboardTypes';
+import PaidOrderProviderTimeline from './PaidOrderProviderTimeline';
+import { readPaidOrderPackageTrackingHistory } from '@/app/admin/(dashboard)/shop/paid-order-recovery/actions';
 
 type EvidenceTone = 'good' | 'pending' | 'blocked' | 'neutral';
 
@@ -532,6 +534,11 @@ function getCostDialogCopy(
 }
 
 function buildOperationalItems(summary: MerchizeFulfillmentOpsAdminSummary): EvidenceItem[] {
+  const packageCount = summary.trackingPackageCount ?? 0;
+  const trackedCount = summary.trackedPackageCount ?? 0;
+  const trackingStatus = packageCount
+    ? 'Packages recorded'
+    : summary.lastTrackingSyncAt ? 'Checked, not available' : 'Not synced';
   return [
     {
       label: 'Progress',
@@ -548,21 +555,20 @@ function buildOperationalItems(summary: MerchizeFulfillmentOpsAdminSummary): Evi
     },
     {
       label: 'Tracking',
-      value: humanizeStatus(
-        summary.deliveryStatus,
-        summary.lastTrackingSyncAt ? 'Checked, not available' : 'Not synced',
-      ),
-      detail: summary.lastTrackingSyncAt ?? 'No tracking snapshot stored',
+      value: humanizeStatus(summary.deliveryStatus, trackingStatus),
+      detail: packageCount
+        ? `${trackedCount} of ${packageCount} with carrier tracking${summary.lastTrackingSyncAt ? ` · ${summary.lastTrackingSyncAt}` : ''}`
+        : summary.lastTrackingSyncAt ?? 'No tracking snapshot stored',
       icon: Truck,
       tone: getDeliveryTone(summary.deliveryStatus),
       meaning: summary.deliveryStatus
         ? `The latest provider delivery state is ${humanizeStatus(summary.deliveryStatus).toLowerCase()}.`
         : summary.lastTrackingSyncAt
-          ? 'Tracking was checked, but the provider has not published a shipment update.'
+          ? 'Tracking was checked, but no carrier number or link was available.'
           : 'No tracking snapshot has been requested yet.',
       nextStep: summary.deliveryStatus
         ? 'Continue monitoring the provider delivery state.'
-        : 'Refresh Merchize state after the order ships to request tracking evidence.',
+        : 'Refresh Merchize state to check for published carrier tracking.',
     },
     {
       label: 'Invoice',
@@ -626,9 +632,11 @@ function getEvidenceCellClassName(index: number, embedded: boolean) {
 
 export default function PaidOrderRecoveryFulfillmentEvidencePanel({
   summary,
+  orderToken,
   embedded = false,
 }: {
   summary: MerchizeFulfillmentOpsAdminSummary | null;
+  orderToken?: string;
   embedded?: boolean;
 }) {
   return (
@@ -670,6 +678,14 @@ export default function PaidOrderRecoveryFulfillmentEvidencePanel({
               />
             ))}
           </div>
+
+          {summary.providerTimeline && (
+            <PaidOrderProviderTimeline
+              key={orderToken}
+              timeline={summary.providerTimeline}
+              loadHistory={orderToken ? (name) => readPaidOrderPackageTrackingHistory(orderToken, name) : undefined}
+            />
+          )}
 
           <div className='border-t border-white/10'>
             <div className='px-4 py-2.5 sm:px-5'>

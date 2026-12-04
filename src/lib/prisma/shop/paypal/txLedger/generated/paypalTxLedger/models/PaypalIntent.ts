@@ -38,6 +38,7 @@ export type PaypalIntentMinAggregateOutputType = {
   id: string | null
   orderToken: string | null
   paypalOrderId: string | null
+  paypalPaymentMode: string | null
   paypalAuthorizationId: string | null
   djangoOrderIntentUuid: string | null
   djangoOrderIntentOrderId: string | null
@@ -82,6 +83,7 @@ export type PaypalIntentMaxAggregateOutputType = {
   id: string | null
   orderToken: string | null
   paypalOrderId: string | null
+  paypalPaymentMode: string | null
   paypalAuthorizationId: string | null
   djangoOrderIntentUuid: string | null
   djangoOrderIntentOrderId: string | null
@@ -126,6 +128,7 @@ export type PaypalIntentCountAggregateOutputType = {
   id: number
   orderToken: number
   paypalOrderId: number
+  paypalPaymentMode: number
   paypalAuthorizationId: number
   djangoOrderIntentUuid: number
   djangoOrderIntentOrderId: number
@@ -191,6 +194,7 @@ export type PaypalIntentMinAggregateInputType = {
   id?: true
   orderToken?: true
   paypalOrderId?: true
+  paypalPaymentMode?: true
   paypalAuthorizationId?: true
   djangoOrderIntentUuid?: true
   djangoOrderIntentOrderId?: true
@@ -235,6 +239,7 @@ export type PaypalIntentMaxAggregateInputType = {
   id?: true
   orderToken?: true
   paypalOrderId?: true
+  paypalPaymentMode?: true
   paypalAuthorizationId?: true
   djangoOrderIntentUuid?: true
   djangoOrderIntentOrderId?: true
@@ -279,6 +284,7 @@ export type PaypalIntentCountAggregateInputType = {
   id?: true
   orderToken?: true
   paypalOrderId?: true
+  paypalPaymentMode?: true
   paypalAuthorizationId?: true
   djangoOrderIntentUuid?: true
   djangoOrderIntentOrderId?: true
@@ -421,6 +427,7 @@ export type PaypalIntentGroupByOutputType = {
   id: string
   orderToken: string
   paypalOrderId: string | null
+  paypalPaymentMode: string | null
   paypalAuthorizationId: string | null
   djangoOrderIntentUuid: string | null
   djangoOrderIntentOrderId: string | null
@@ -499,6 +506,7 @@ export type PaypalIntentWhereInput = {
   id?: Prisma.StringFilter<"PaypalIntent"> | string
   orderToken?: Prisma.StringFilter<"PaypalIntent"> | string
   paypalOrderId?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
+  paypalPaymentMode?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
   paypalAuthorizationId?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
   djangoOrderIntentUuid?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
   djangoOrderIntentOrderId?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
@@ -554,6 +562,7 @@ export type PaypalIntentOrderByWithRelationInput = {
   id?: Prisma.SortOrder
   orderToken?: Prisma.SortOrder
   paypalOrderId?: Prisma.SortOrderInput | Prisma.SortOrder
+  paypalPaymentMode?: Prisma.SortOrderInput | Prisma.SortOrder
   paypalAuthorizationId?: Prisma.SortOrderInput | Prisma.SortOrder
   djangoOrderIntentUuid?: Prisma.SortOrderInput | Prisma.SortOrder
   djangoOrderIntentOrderId?: Prisma.SortOrderInput | Prisma.SortOrder
@@ -612,6 +621,7 @@ export type PaypalIntentWhereUniqueInput = Prisma.AtLeast<{
   AND?: Prisma.PaypalIntentWhereInput | Prisma.PaypalIntentWhereInput[]
   OR?: Prisma.PaypalIntentWhereInput[]
   NOT?: Prisma.PaypalIntentWhereInput | Prisma.PaypalIntentWhereInput[]
+  paypalPaymentMode?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
   paypalAuthorizationId?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
   djangoOrderIntentUuid?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
   djangoOrderIntentOrderId?: Prisma.StringNullableFilter<"PaypalIntent"> | string | null
@@ -667,6 +677,7 @@ export type PaypalIntentOrderByWithAggregationInput = {
   id?: Prisma.SortOrder
   orderToken?: Prisma.SortOrder
   paypalOrderId?: Prisma.SortOrderInput | Prisma.SortOrder
+  paypalPaymentMode?: Prisma.SortOrderInput | Prisma.SortOrder
   paypalAuthorizationId?: Prisma.SortOrderInput | Prisma.SortOrder
   djangoOrderIntentUuid?: Prisma.SortOrderInput | Prisma.SortOrder
   djangoOrderIntentOrderId?: Prisma.SortOrderInput | Prisma.SortOrder
@@ -730,6 +741,7 @@ export type PaypalIntentScalarWhereWithAggregatesInput = {
   id?: Prisma.StringWithAggregatesFilter<"PaypalIntent"> | string
   orderToken?: Prisma.StringWithAggregatesFilter<"PaypalIntent"> | string
   paypalOrderId?: Prisma.StringNullableWithAggregatesFilter<"PaypalIntent"> | string | null
+  paypalPaymentMode?: Prisma.StringNullableWithAggregatesFilter<"PaypalIntent"> | string | null
   paypalAuthorizationId?: Prisma.StringNullableWithAggregatesFilter<"PaypalIntent"> | string | null
   djangoOrderIntentUuid?: Prisma.StringNullableWithAggregatesFilter<"PaypalIntent"> | string | null
   djangoOrderIntentOrderId?: Prisma.StringNullableWithAggregatesFilter<"PaypalIntent"> | string | null
@@ -785,6 +797,7 @@ export type PaypalIntentCreateInput = {
   id?: string
   orderToken: string
   paypalOrderId?: string | null
+  paypalPaymentMode?: string | null
   paypalAuthorizationId?: string | null
   djangoOrderIntentUuid?: string | null
   djangoOrderIntentOrderId?: string | null
@@ -840,6 +853,7 @@ export type PaypalIntentUncheckedCreateInput = {
   id?: string
   orderToken: string
   paypalOrderId?: string | null
+  paypalPaymentMode?: string | null
   paypalAuthorizationId?: string | null
   djangoOrderIntentUuid?: string | null
   djangoOrderIntentOrderId?: string | null
@@ -895,6 +909,7 @@ export type PaypalIntentUpdateInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
   orderToken?: Prisma.StringFieldUpdateOperationsInput | string
   paypalOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  paypalPaymentMode?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   paypalAuthorizationId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentUuid?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
@@ -950,6 +965,7 @@ export type PaypalIntentUncheckedUpdateInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
   orderToken?: Prisma.StringFieldUpdateOperationsInput | string
   paypalOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  paypalPaymentMode?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   paypalAuthorizationId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentUuid?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
@@ -1005,6 +1021,7 @@ export type PaypalIntentCreateManyInput = {
   id?: string
   orderToken: string
   paypalOrderId?: string | null
+  paypalPaymentMode?: string | null
   paypalAuthorizationId?: string | null
   djangoOrderIntentUuid?: string | null
   djangoOrderIntentOrderId?: string | null
@@ -1060,6 +1077,7 @@ export type PaypalIntentUpdateManyMutationInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
   orderToken?: Prisma.StringFieldUpdateOperationsInput | string
   paypalOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  paypalPaymentMode?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   paypalAuthorizationId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentUuid?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
@@ -1115,6 +1133,7 @@ export type PaypalIntentUncheckedUpdateManyInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
   orderToken?: Prisma.StringFieldUpdateOperationsInput | string
   paypalOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  paypalPaymentMode?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   paypalAuthorizationId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentUuid?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   djangoOrderIntentOrderId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
@@ -1170,6 +1189,7 @@ export type PaypalIntentCountOrderByAggregateInput = {
   id?: Prisma.SortOrder
   orderToken?: Prisma.SortOrder
   paypalOrderId?: Prisma.SortOrder
+  paypalPaymentMode?: Prisma.SortOrder
   paypalAuthorizationId?: Prisma.SortOrder
   djangoOrderIntentUuid?: Prisma.SortOrder
   djangoOrderIntentOrderId?: Prisma.SortOrder
@@ -1229,6 +1249,7 @@ export type PaypalIntentMaxOrderByAggregateInput = {
   id?: Prisma.SortOrder
   orderToken?: Prisma.SortOrder
   paypalOrderId?: Prisma.SortOrder
+  paypalPaymentMode?: Prisma.SortOrder
   paypalAuthorizationId?: Prisma.SortOrder
   djangoOrderIntentUuid?: Prisma.SortOrder
   djangoOrderIntentOrderId?: Prisma.SortOrder
@@ -1273,6 +1294,7 @@ export type PaypalIntentMinOrderByAggregateInput = {
   id?: Prisma.SortOrder
   orderToken?: Prisma.SortOrder
   paypalOrderId?: Prisma.SortOrder
+  paypalPaymentMode?: Prisma.SortOrder
   paypalAuthorizationId?: Prisma.SortOrder
   djangoOrderIntentUuid?: Prisma.SortOrder
   djangoOrderIntentOrderId?: Prisma.SortOrder
@@ -1347,6 +1369,7 @@ export type PaypalIntentSelect<ExtArgs extends runtime.Types.Extensions.Internal
   id?: boolean
   orderToken?: boolean
   paypalOrderId?: boolean
+  paypalPaymentMode?: boolean
   paypalAuthorizationId?: boolean
   djangoOrderIntentUuid?: boolean
   djangoOrderIntentOrderId?: boolean
@@ -1402,6 +1425,7 @@ export type PaypalIntentSelectCreateManyAndReturn<ExtArgs extends runtime.Types.
   id?: boolean
   orderToken?: boolean
   paypalOrderId?: boolean
+  paypalPaymentMode?: boolean
   paypalAuthorizationId?: boolean
   djangoOrderIntentUuid?: boolean
   djangoOrderIntentOrderId?: boolean
@@ -1457,6 +1481,7 @@ export type PaypalIntentSelectUpdateManyAndReturn<ExtArgs extends runtime.Types.
   id?: boolean
   orderToken?: boolean
   paypalOrderId?: boolean
+  paypalPaymentMode?: boolean
   paypalAuthorizationId?: boolean
   djangoOrderIntentUuid?: boolean
   djangoOrderIntentOrderId?: boolean
@@ -1512,6 +1537,7 @@ export type PaypalIntentSelectScalar = {
   id?: boolean
   orderToken?: boolean
   paypalOrderId?: boolean
+  paypalPaymentMode?: boolean
   paypalAuthorizationId?: boolean
   djangoOrderIntentUuid?: boolean
   djangoOrderIntentOrderId?: boolean
@@ -1563,7 +1589,7 @@ export type PaypalIntentSelectScalar = {
   updatedAt?: boolean
 }
 
-export type PaypalIntentOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "orderToken" | "paypalOrderId" | "paypalAuthorizationId" | "djangoOrderIntentUuid" | "djangoOrderIntentOrderId" | "customerName" | "customerEmail" | "userId" | "countryIso2" | "countryIso3" | "initialCurrency" | "cartSnapshot" | "shippingSnapshot" | "canonicalOrderSnapshot" | "canonicalOrderSnapshotVersion" | "canonicalOrderSnapshotHash" | "authorizePayload" | "capturePayload" | "djangoOrderIntentPayload" | "djangoOrderIntentVerifyPayload" | "djangoPaymentSaveResponsePayload" | "merchizeFulfillmentRequestPayload" | "merchizeFulfillmentResponsePayload" | "merchizeFulfillmentProcessingId" | "merchizeProviderOrderId" | "merchizeProviderOrderCode" | "fulfillmentAddressOverride" | "fulfillmentAddressOverrideReason" | "fulfillmentAddressOverriddenBy" | "fulfillmentAddressOverriddenAt" | "djangoPaymentSaveCustomId" | "receiptLink" | "receiptFile" | "status" | "lastEventType" | "lastErrorCode" | "lastErrorMessage" | "retryCount" | "processingTriggerSource" | "processingTriggerDetail" | "processingTriggeredAt" | "customerRecoveryRequestedAt" | "checkoutSurfaceHost" | "checkoutSurfaceOrigin" | "checkoutSurfaceLabel" | "postProcessingLockId" | "postProcessingLockedAt" | "postProcessingLockExpiresAt" | "processingCompletedAt" | "createdAt" | "updatedAt", ExtArgs["result"]["paypalIntent"]>
+export type PaypalIntentOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "orderToken" | "paypalOrderId" | "paypalPaymentMode" | "paypalAuthorizationId" | "djangoOrderIntentUuid" | "djangoOrderIntentOrderId" | "customerName" | "customerEmail" | "userId" | "countryIso2" | "countryIso3" | "initialCurrency" | "cartSnapshot" | "shippingSnapshot" | "canonicalOrderSnapshot" | "canonicalOrderSnapshotVersion" | "canonicalOrderSnapshotHash" | "authorizePayload" | "capturePayload" | "djangoOrderIntentPayload" | "djangoOrderIntentVerifyPayload" | "djangoPaymentSaveResponsePayload" | "merchizeFulfillmentRequestPayload" | "merchizeFulfillmentResponsePayload" | "merchizeFulfillmentProcessingId" | "merchizeProviderOrderId" | "merchizeProviderOrderCode" | "fulfillmentAddressOverride" | "fulfillmentAddressOverrideReason" | "fulfillmentAddressOverriddenBy" | "fulfillmentAddressOverriddenAt" | "djangoPaymentSaveCustomId" | "receiptLink" | "receiptFile" | "status" | "lastEventType" | "lastErrorCode" | "lastErrorMessage" | "retryCount" | "processingTriggerSource" | "processingTriggerDetail" | "processingTriggeredAt" | "customerRecoveryRequestedAt" | "checkoutSurfaceHost" | "checkoutSurfaceOrigin" | "checkoutSurfaceLabel" | "postProcessingLockId" | "postProcessingLockedAt" | "postProcessingLockExpiresAt" | "processingCompletedAt" | "createdAt" | "updatedAt", ExtArgs["result"]["paypalIntent"]>
 
 export type $PaypalIntentPayload<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   name: "PaypalIntent"
@@ -1572,6 +1598,7 @@ export type $PaypalIntentPayload<ExtArgs extends runtime.Types.Extensions.Intern
     id: string
     orderToken: string
     paypalOrderId: string | null
+    paypalPaymentMode: string | null
     paypalAuthorizationId: string | null
     djangoOrderIntentUuid: string | null
     djangoOrderIntentOrderId: string | null
@@ -2047,6 +2074,7 @@ export interface PaypalIntentFieldRefs {
   readonly id: Prisma.FieldRef<"PaypalIntent", 'String'>
   readonly orderToken: Prisma.FieldRef<"PaypalIntent", 'String'>
   readonly paypalOrderId: Prisma.FieldRef<"PaypalIntent", 'String'>
+  readonly paypalPaymentMode: Prisma.FieldRef<"PaypalIntent", 'String'>
   readonly paypalAuthorizationId: Prisma.FieldRef<"PaypalIntent", 'String'>
   readonly djangoOrderIntentUuid: Prisma.FieldRef<"PaypalIntent", 'String'>
   readonly djangoOrderIntentOrderId: Prisma.FieldRef<"PaypalIntent", 'String'>

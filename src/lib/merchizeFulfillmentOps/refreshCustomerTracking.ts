@@ -6,12 +6,9 @@ import {
   getMerchizeExternalOrderTracking,
 } from './merchizeClient';
 import {
-  object,
-  matchingShipmentRecords,
-  shipmentSummary,
-  stampShipmentSnapshot,
-} from './customerTracking';
-import { toOptionalPrismaJson } from './merchizeMapper';
+  externalOrderLifecycleReference,
+  externalOrderLifecycleWriter,
+} from './saveExternalOrderLifecycle';
 
 export const TRACKING_REFRESH_SECONDS = 60;
 
@@ -43,79 +40,38 @@ export async function refreshCustomerTracking(orderToken: string) {
       message: 'Tracking was checked recently. Please wait a minute before checking again.',
     };
   let failed = false;
+  let hasCarrierTracking = false;
+  let noNewTracking = false;
   try {
     const rows = await db.merchizeFulfillmentOrder.findMany({
-      where: { orderToken },
+      where: { orderToken, duplicateDetectedAt: null },
       take: 5,
       orderBy: { id: 'asc' },
-      select: { id: true, merchizeExternalOrderNumber: true, merchizeIdentifier: true },
+      select: {
+        id: true,
+        orderToken: true,
+        merchizeExternalOrderNumber: true,
+        merchizeIdentifier: true,
+        merchizeOrderCode: true,
+      },
     });
     await Promise.all(
       rows.map(async (row) => {
-        const reference = {
-          externalNumber: row.merchizeExternalOrderNumber,
-          identifier: row.merchizeIdentifier,
-        };
+        const reference = externalOrderLifecycleReference(row);
+        const writer = externalOrderLifecycleWriter(db, row);
+        const progress = getMerchizeExternalOrderProgress(reference).then(writer.saveProgress);
         const results = await Promise.allSettled([
-          getMerchizeExternalOrderProgress(reference).then(async (payload) => {
-            if (payload.success !== true || payload.data == null)
-              throw new Error('Progress unavailable');
-            // Preserve the same snapshot/status pairing used by operational synchronization.
-            const data = matchingShipmentRecords(payload, row.merchizeExternalOrderNumber)[0];
-            if (!data || (!Array.isArray(data.order_progress) && typeof data.status !== 'string'))
-              throw new Error('Progress could not be verified');
-            const events = Array.isArray(data?.order_progress) ? data.order_progress : [];
-            const current = events
-              .map(object)
-              .find(
-                (event) => event && typeof event.status === 'string' && event.status !== 'done',
-              );
-            const progress =
-              typeof current?.event === 'string'
-                ? current.event.slice(0, 100)
-                : typeof data?.status === 'string'
-                  ? data.status.slice(0, 100)
-                  : 'preparing';
-            await db.merchizeFulfillmentOrder.update({
-              where: { id: row.id },
-              data: {
-                merchizeProgressPayload: toOptionalPrismaJson(stampShipmentSnapshot(payload)),
-                progressStatus: progress,
-                lastProgressSyncAt: new Date(),
-              },
-            });
-          }),
-          getMerchizeExternalOrderTracking(reference).then(async (payload) => {
-            if (payload.success !== true || payload.data == null)
-              throw new Error('Tracking unavailable');
-            const matching = matchingShipmentRecords(payload, row.merchizeExternalOrderNumber);
-            if (
-              !matching.length ||
-              !matching.some(
-                (data) =>
-                  Array.isArray(data.packages) ||
-                  Array.isArray(data.package_progresses) ||
-                  typeof data.has_tracking === 'boolean' ||
-                  typeof data.tracking_number === 'string',
-              )
-            )
-              throw new Error('Tracking could not be verified');
-            const summary = shipmentSummary(payload, row.merchizeExternalOrderNumber);
-            await db.merchizeFulfillmentOrder.update({
-              where: { id: row.id },
-              data: {
-                merchizeTrackingPayload: toOptionalPrismaJson(stampShipmentSnapshot(payload)),
-                deliveryStatus: summary.delivered
-                  ? 'delivered'
-                  : summary.packages.some((pack) => pack.trackingNumber)
-                    ? 'tracking_available'
-                    : null,
-                lastTrackingSyncAt: new Date(),
-              },
-            });
-          }),
+          progress,
+          getMerchizeExternalOrderTracking(reference).then((payload) =>
+            writer.saveTracking(
+              payload,
+              progress.catch(() => false),
+            ),
+          ),
         ]);
         failed ||= results.some((result) => result.status === 'rejected');
+        hasCarrierTracking ||= results[1].status === 'fulfilled' && results[1].value === 'available';
+        noNewTracking ||= results[1].status === 'fulfilled' && results[1].value === 'unchanged';
       }),
     );
     return {
@@ -125,7 +81,11 @@ export async function refreshCustomerTracking(orderToken: string) {
         ? 'Shipping details are not available yet.'
         : failed
           ? 'Some tracking updates are unavailable. Your last saved updates are still shown.'
-          : 'Tracking checked.',
+          : hasCarrierTracking
+            ? 'Tracking checked.'
+            : noNewTracking
+              ? 'No new carrier tracking. Your saved updates are still shown.'
+              : 'No carrier tracking yet.',
     };
   } catch {
     failed = true;

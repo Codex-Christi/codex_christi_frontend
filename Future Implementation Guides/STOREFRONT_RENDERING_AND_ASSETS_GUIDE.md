@@ -52,6 +52,8 @@ loaded after client navigation, so this mainly saves the first browsing download
 | Category deadlines and payload checks | [categoryDetailsSSR.ts](../src/app/shop/category/[id]/categoryDetailsSSR.ts), [listingPayload.ts](../src/lib/merchizeStorefront/listingPayload.ts) |
 | Public product visibility and saved-state filtering | [publication.ts](../src/lib/merchizeStorefront/publication.ts), [publicationSnapshot.ts](../src/lib/merchizeStorefront/publicationSnapshot.ts) |
 | Shared supplier-read cancellation and queue limits | [providerReads.ts](../src/lib/merchizeCatalog/providerReads.ts) |
+| Navigation/category labels and icon URLs | [subNavLinks.ts](../src/components/UI/Shop/ShopSubNav/subNavLinks.ts) |
+| Shared navigation icon sizing | [ShopNavigationIcon.tsx](../src/components/UI/Shop/ShopSubNav/ShopNavigationIcon.tsx) |
 
 `getProductOptionGroups()` groups variant options in one pass for both product
 details and the category quick-selection popover. It preserves the original
@@ -63,8 +65,8 @@ Product details and category quick-add share `useProductVariants()`. Requests in
 the selected delivery country and bypass the browser's HTTP cache. Changing country
 immediately hides old options and selections; reopening quick-add checks again.
 There is no polling: transient failures get one delayed retry, followed by a visible
-retry action. Product details keep their deferred loading so options do not compete
-with the first image.
+retry action. Product details start their options request after hydration without
+an idle wait. The image remains server-rendered and keeps its existing priority.
 
 `ProductPurchaseActions` owns the selection checks and submission lock for both
 buttons. Buy Now adds one selected item to the existing cart, then opens the normal
@@ -111,13 +113,18 @@ products. Search pages are `noindex,follow`; query rendering is dynamic only on
 the search page. Product, shop-home, and category ISR settings are unchanged.
 Search results and listed prices are not proof of stock, delivery, or checkout price.
 
-Every category supplier hop now has a 15-second deadline, including collection-ID
-lookup, metadata, and product listing. A cold lookup followed by a detail read can
-therefore take up to two deadlines. Existing fetch revalidation intervals remain.
+Category supplier calls normally have a 15-second deadline. A cold collection-ID
+lookup followed by a detail read can take up to two deadlines. For a configured
+public category with a saved Merchize ID, refreshing saved metadata or a complete
+saved page during browsing has a 1.5-second deadline. Missing or incomplete reads
+and forced admin refreshes keep the full deadline. Fetch revalidation intervals
+are unchanged.
+
 Responses are checked before mapping products or saving snapshots. Temporary
-network/provider failures and malformed payloads may use saved data; confirmed
-404/410 or an empty collection search remain not-found. Forced admin refreshes
-still fail explicitly rather than silently using saved data.
+network/provider failures and malformed payloads may use saved data without
+renewing its freshness. A confirmed 404/410 received before the deadline, or an
+empty collection search, still means not-found. Forced admin refreshes report
+failures instead of returning saved data.
 
 Saved category pages must have their exact expected positions and row count.
 Page freshness uses the oldest row's observation time; refreshing one page does
@@ -166,6 +173,87 @@ write is not rolled back, but cancellation stops subsequent verification stages.
 
 ## Product Images and Details
 
+Navigation artwork lives in `public/media/img/shop/navigation/`, not inline JSX.
+`subNavLinks.ts` contains only labels, paths, icon URLs and the original rotation
+classes. The subnav, mobile drawer and all-categories grid reuse the same vector
+files through `ShopNavigationIcon`. Decorative images have empty alt text, explicit
+dimensions and lazy loading. SVGs are served unchanged, not rasterized or sent
+through lossy image optimization. They can be cached independently instead of
+repeating thousands of path coordinates in HTML, RSC payloads and drawer JavaScript.
+Keep using `CustomShopLink` so the existing hostname-aware `.shop`/`.org/shop`
+link behavior remains intact.
+
+The measured local product document shrank from about 242 KB to 104 KB; estimated
+gzip fell from about 75 KB to 17 KB. These are same-build HTML comparisons, not a
+production Lighthouse score or a claim that external icons cost no bandwidth.
+See [product SEO and navigation evidence](../reports/storefront/product-seo-and-navigation.json).
+
+### Product Metadata
+
+Every published product declares the dedicated `.shop/product/<id>` URL as its
+canonical, including when opened through `.org/shop/product/<id>`. The existing
+manifest-first lookup and private-product noindex checks remain in place.
+Product metadata includes descriptive image alt text and retains Product JSON-LD;
+Open Graph uses the standard `website` type. There is no invented X account.
+
+The visible product title is the page H1. Supplier description H1s become H2s
+after sanitization so a supplier template cannot create a second page H1.
+Descriptions prefer real supplier copy; empty or legacy generated placeholders
+use a product-specific summary without unsupported "limited edition" claims.
+The root viewport declares the site's black theme colour.
+
+Product OG and Twitter cards use `/product/<id>/opengraph-image/<version>` on the shop domain.
+The unversioned endpoint remains available for previously shared links.
+This is a cached 1200 x 630 JPEG, separate from the gallery. It reads the same local
+manifest/snapshot, checks publication before rendering, and fits the full product
+photo on a white panel without cropping. Gallery quality and files are unchanged.
+The title and photo come from Merchize-derived saved data, including newly added
+products; a file in `public/` is only a fallback, not a prerequisite. Sharp encodes
+the finished card at quality 99 with 4:4:4 chroma. On three real products this saved
+about 60% versus PNG, with photo-region SSIM above 0.996. This is near-lossless,
+not pixel-identical; lower-quality candidates failed the 0.995 similarity policy.
+See `reports/storefront/product-share-image-compression.json` for measurements.
+Only known media origins or local `/media/` assets can supply its image. Temporary
+generation failures throw so ISR does not save an error response; a first failure
+returns 500, while revalidation can retain the last good image. Private/missing
+products return 404.
+The route and fetched source photo cache for seven days. Next's server-side cache
+is shared across visitors/devices on the same app instance, not saved in their
+browser or cart. A product's title, photo URL, template version, and reset revision
+form its preview URL. Changed content or a reset therefore has a fresh CDN key.
+Old version requests redirect to the current preview when regenerated.
+
+In **Admin > Shop > Storefront Health > Maintenance**, use **Reset Product Preview
+Cache** to rebuild metadata from existing snapshots, expire source-photo data and
+product route caches, and change all preview URLs. Generation happens on the next
+request, avoiding a render of the entire inventory at once. It does not call
+Merchize, delete snapshots, or change checkout/gallery data. If supplier details
+changed, use **Update Storefront Pages** first; a cache reset alone cannot discover
+them. Normal snapshot/manifest refreshes also invalidate nested preview routes.
+Missing metadata coverage is reported separately rather than hiding a successful
+cache reset.
+
+The reset marker is atomically saved in `data/shop/seo-manifest/v1/product-share-image-cache.json`,
+inside the existing production data volume. Keep that volume writable by the app.
+The marker survives deployment; rendered OG responses can regenerate after a
+deployment because they are in Next's route cache, not the persisted `/_next/image`
+volume. Seven days is a revalidation interval, not a guaranteed disk retention time.
+Multiple replicas need coordinated cache/revalidation storage; Next does not
+automatically share disk caches between containers.
+
+The Nginx template's social-image locations preserve Next's cache header, and the
+shop-domain location adds the `/shop` prefix before proxying. Deploy that template
+change separately on the VPS. Neither this button nor Next can delete social
+platform caches; WhatsApp/LinkedIn may need a new scrape of the page to see its new
+image URL. This is not a purge of every optimized gallery image.
+
+`public/media/favicons/brand.svg` preserves the symbol from the original logo.
+The 32/180/192/512 PNGs are lossless renders of that vector. Original logos and ICOs
+remain untouched. Root metadata declares these icons and the shared web manifest
+using `/media/` URLs that work on both domains. The browser-mode manifest deliberately
+omits a fixed start URL so it does not redirect the `.org/shop` alias to the wrong
+homepage. It adds brand metadata, not an offline service worker or a new PWA flow.
+
 One image resolver serves live data, snapshots, and the gallery. Saved variant
 photos and usable API galleries come first. Known local artwork is only a last
 resort, never a replacement for usable Merchize model photos. Saved images are
@@ -186,6 +274,41 @@ remains `20rem`; the taller desktop artwork is only a background layer. The
 `<picture>` is positioned relatively so Next's fill image uses that same frame.
 Keep its framing in the CSS module: an additional `object-center` utility can
 override desktop bottom alignment when stylesheet order changes.
+
+### Gallery Loading
+
+[MainStage.tsx](../src/components/UI/Shop/ProductDetails/ProductImageGallery/MainStage.tsx)
+loads the first and selected photos immediately. An ordinary page scroll can open
+the interactive gallery, but it no longer queues the other large photos. Touching,
+clicking, or focusing the carousel prepares only the neighboring slides. Thumbnails,
+image settings, and fullscreen source images stay unchanged.
+
+[GalleryPhoto.tsx](../src/components/UI/Shop/ProductDetails/ProductImageGallery/GalleryPhoto.tsx)
+uses the same photo button before and after the carousel loads. The product
+page keeps its cropped preview at a fixed size when the pointer moves over the
+photo or its expand icon. Click, tap, or activate the photo button with the
+keyboard to open the uncropped fullscreen viewer. A first touch swipe still
+opens the carousel on the next or previous photo, not in fullscreen.
+
+Fullscreen fits the gallery source first, then allows zoom and pan based on
+its resolution. The source can be a Merchize thumbnail, not a high-resolution
+original. Wait for the image to load and decode before checking zoom. Do not
+magnify the page preview: it is sized for browsing and has fewer pixels.
+
+On November 30, 2026, a local Turbopack production build matched the previous
+build's initial gallery requests, encoded image bytes, and crop on both domain
+paths at mobile and desktop widths. Chrome also verified first swipe, variant
+photos, fullscreen zoom by mouse and pinch, and focus return on Escape and Back.
+
+On November 30, 2026, a four-photo fixture in local production-mode Chrome used
+one main-image request after a scroll on each domain, down from three on mobile
+and two on desktop. All four thumbnails still loaded. Median time from swipe
+release to a decoded, settled photo was 494 ms on both mobile layouts (down from
+503 ms and 495 ms) and 532-533 ms on desktop (down from 533-549 ms). Both swipe
+directions were tested three times per domain and screen size, with fresh browser
+caches and a warm Next.js image optimizer. These are not live-site timings.
+Fullscreen opened the same gallery source in both builds. The zoom buttons were
+disabled in both builds with the fixture, so this run did not exercise zooming.
 
 ## Keep the Originals
 
@@ -224,12 +347,37 @@ When changing an image:
 
 ## Check a Change
 
+Run checks from the repository root. The [storefront suite](../src/lib/merchizeStorefront/storefront.test.ts)
+covers browsing, publication and product compatibility. The [supplier catalog suite](../src/lib/merchizeCatalog/catalog.test.ts)
+covers supplier evidence, provider reads, shipping bands and catalog refresh. The
+[storefront asset suite](../scripts/storefront-assets.test.ts) covers stylesheets and images.
+Use a section name for a focused run. This command runs the product search cases offline.
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Product search' src/lib/merchizeStorefront/storefront.test.ts
+```
+
+The default storefront and release checks include verified variant selection.
+Run the five standalone catalog generation checks from the repository root with the following command.
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx --test --test-name-pattern='Catalog generation proof' src/lib/merchizeCatalog/catalog.test.ts
+```
+
 Use Yarn. These checks do not rebuild the app or restart the running dev server:
 
 ```sh
 yarn lint
 yarn tsc --noEmit --pretty false --incremental false
 yarn test:storefront
+```
+
+Run the four SQLite integration suites on demand from an isolated checkout with installed
+dependencies and the generated catalog client. Their [shared fixture](../src/lib/merchizeCatalog/catalogIntegrationFixture.ts)
+creates one disposable database per test process and removes it afterward. All 22 cases passed
+with this setup on November 30, 2026.
+
+```sh
 SESSION_SECRET=storefront-integration-fixture-secret-32 \
 ADMIN_SESSION_SECRET=storefront-integration-admin-secret-32 \
 NEXT_PUBLIC_DJANGO_API_BASE_URL=https://django.example/api/v1 \
@@ -237,9 +385,7 @@ node --require next/dist/server/node-environment --conditions=react-server --imp
 ```
 
 For a production check, run `yarn build` (Turbopack) in a clean or isolated checkout,
-not against the `.next` directory of a running dev server. Integration tests create
-and remove their own temporary SQLite databases; keep these regression tests,
-but remove disposable manual harnesses and demo routes after checking a change.
+not against the `.next` directory of a running dev server. Remove disposable manual harnesses and demo routes after checking a change.
 
 The asset tests check current files against the recorded hashes and quality
 evidence. They do **not** launch a browser, remeasure SSIM, or prove today's CLS.

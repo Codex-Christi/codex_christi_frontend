@@ -8,7 +8,19 @@ export const metadata: Metadata = {
   description: 'Complete your checkout for your purchase',
 };
 
-export default async function Checkout() {
+const Checkout = async ({
+  searchParams,
+}: {
+  searchParams: Promise<{ resume?: string | string[] }>;
+}) => {
   await connection();
-  return <CheckoutPage checkoutPaused={isNewCheckoutPaused()} />;
-}
+  const { resume } = await searchParams;
+  return (
+    <CheckoutPage
+      checkoutPaused={isNewCheckoutPaused()}
+      resumeOrderToken={typeof resume === 'string' ? resume : undefined}
+    />
+  );
+};
+
+export default Checkout;

@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
-import AdminShopDashboardClient from '@/components/UI/Admin/AdminShopDashboardClient';
+import AdminShopOverview from '@/components/UI/Admin/AdminShopOverview';
 import { requireAdminPage } from '@/lib/admin/require-admin';
-import { getPayPalLedgerWebhookDashboard } from '@/lib/paypal/txLedger/adminPayPalLedgerWebhooks';
-import { listAdminPaidOrderRecoveryRows } from '@/lib/paypal/txLedger/adminPaidOrderRecovery';
+import { countAdminDeliveryQueue } from '@/lib/merchizeFulfillmentOps/adminDeliveryQueue';
+import { countOpenAdminPaidOrderRecoveryRows } from '@/lib/paypal/txLedger/adminPaidOrderRecovery';
 import { getPayPalPaymentReconciliationDashboardSummary } from '@/lib/paypal/txLedger/paymentReconciliation';
+import { getShopOpsDataTargetView } from '@/lib/prisma/shop/shopOpsDataTarget';
 
 export const metadata: Metadata = {
   title: 'Shop Admin | Codex Christi',
@@ -16,25 +17,25 @@ export default async function ShopAdminPage() {
     scope: 'shop',
     returnPath: '/admin/shop',
   });
-  const [recoveryRows, reconciliationSummary, webhookDashboard] = await Promise.all([
-    listAdminPaidOrderRecoveryRows().then((result) => result.rows),
-    getPayPalPaymentReconciliationDashboardSummary(),
-    getPayPalLedgerWebhookDashboard(),
-  ]);
+  const target = getShopOpsDataTargetView();
+  const [openRecovery, deliveryAttention, releasedOrders, paypalReview] = target.aligned
+    ? await Promise.all([
+        countOpenAdminPaidOrderRecoveryRows().catch(() => null),
+        countAdminDeliveryQueue('attention').catch(() => null),
+        countAdminDeliveryQueue('all').catch(() => null),
+        getPayPalPaymentReconciliationDashboardSummary()
+          .then(({ total }) => total)
+          .catch(() => null),
+      ])
+    : [null, null, null, null];
 
   return (
-    <AdminShopDashboardClient
-      recoveryRows={recoveryRows}
-      paymentReconciliationAttentionCount={reconciliationSummary.total}
-      paymentReconciliationCriticalCount={reconciliationSummary.critical}
-      paymentReconciliationWarningCount={reconciliationSummary.warning}
-      paypalWebhookAttentionCount={
-        webhookDashboard.summary.driftCount +
-        webhookDashboard.summary.envMissingCount +
-        webhookDashboard.summary.safetyWarningCount
-      }
-      paypalWebhookActiveDbCount={webhookDashboard.summary.activeDbBindings}
-      paypalWebhookSafetyWarnings={webhookDashboard.safetyWarnings}
+    <AdminShopOverview
+      target={target}
+      openRecovery={openRecovery}
+      deliveryAttention={deliveryAttention}
+      releasedOrders={releasedOrders}
+      paypalReview={paypalReview}
     />
   );
 }

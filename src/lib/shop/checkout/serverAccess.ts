@@ -93,6 +93,7 @@ export async function requireCheckoutAccess(
       }
     }
   }
+  return { accountOwnsOrder: Boolean(userId && row.userId === userId) };
 }
 
 export function grantCheckoutAccess(

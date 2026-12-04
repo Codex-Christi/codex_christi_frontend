@@ -6,6 +6,9 @@ import { finalizeCanonicalOrderSnapshot } from '@/lib/paypal/orderSnapshot/canon
 import { createPaypalShopInvoicePDF } from './createShopInvoicePDF';
 
 const customer = { name: 'Receipt Test', email: 'receipt@example.test' };
+const captured = {
+  id: 'TEST-CAPTURE', status: 'COMPLETED', amount: { value: '15.00', currency_code: 'USD' },
+};
 
 function order(countryField = 'country_code'): OrderResponseBody {
   return {
@@ -76,6 +79,7 @@ async function render(authData: OrderResponseBody, titles: string[], checkoutCus
   try {
     const pdf = await createPaypalShopInvoicePDF(
       authData,
+      captured,
       undefined,
       undefined,
       snapshot(titles),
@@ -83,7 +87,7 @@ async function render(authData: OrderResponseBody, titles: string[], checkoutCus
     );
     assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
     assert.match(pdf.subarray(-20).toString(), /%%EOF/);
-    return { draws, pageCount: pages.size };
+    return { draws, pageCount: pages.size, pdf };
   } finally {
     spy.mock.restore();
   }
@@ -97,6 +101,25 @@ test('card receipts include the checkout customer and both PayPal country format
     assert.ok(text.includes(customer.email));
     assert.ok(text.includes('US'));
     assert.ok(text.includes('15.00 USD'));
+  }
+});
+
+test('paid receipts use the issue date and confirmed capture, not authorization metadata', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-29T00:05:00Z') });
+  for (const create_time of [undefined, 'invalid', '2025-01-01T00:00:00Z']) {
+    const authorization = {
+      ...order(), create_time, status: create_time ? 'APPROVED' : undefined,
+    } as OrderResponseBody;
+    const { draws } = await render(authorization, ['Test item']);
+    assert.ok(draws.some(({ text }) => text === 'Receipt issued: November 29, 2026 (UTC)'));
+    assert.ok(draws.some(({ text }) => text === 'Payment status: Paid'));
+  }
+  for (const capture of [
+    null, { ...captured, status: 'PENDING' }, { ...captured, final_capture: false },
+  ]) {
+    await assert.rejects(
+      createPaypalShopInvoicePDF(order(), capture), /requires a completed PayPal capture/,
+    );
   }
 });
 
@@ -159,9 +182,20 @@ test('wrapped contact details stay separated and above the product table', async
   }
 });
 
-test('long carts repeat headings, preserve every item and keep content above each footer', async () => {
+test('long carts repeat headings visually but have one tagged table in reading order', async () => {
   const titles = Array.from({ length: 40 }, (_, index) => `Product ${index + 1}`);
-  const { draws, pageCount } = await render(order(), titles);
+  const { draws, pageCount, pdf } = await render(order(), titles);
+  const structure = pdf.toString('latin1');
+  assert.match(structure, /\/Marked true/);
+  assert.match(structure, /\/Lang \(en-US\)/);
+  assert.match(structure, /\/StructTreeRoot\b/);
+  const expectedTags = {
+    Document: 1, H1: 1, H2: 2, Table: 1, TR: titles.length + 1, TH: 5, TD: titles.length * 5,
+  };
+  for (const [tag, count] of Object.entries(expectedTags)) {
+    assert.equal(structure.match(new RegExp(`/S /${tag}\\b`, 'g'))?.length, count, tag);
+  }
+  assert.equal(structure.match(/\/Scope \/Column/g)?.length, 5);
   assert.ok(pageCount > 1);
   for (const title of titles) {
     assert.equal(draws.filter((draw) => draw.text === title).length, 1);

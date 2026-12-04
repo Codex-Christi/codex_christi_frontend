@@ -6,27 +6,27 @@ import {
   HistoryUnavailable,
   OrderIdentity,
   OrderLines,
+  OrderStatusLink,
   ReceiptLink,
-  orderDate,
 } from '../_components/orders';
 import HistoryOwnerBoundary from '../_components/history-owner-boundary';
 import styles from '../orderHistory.module.css';
 import { orderHistoryMetadata } from '../metadata';
-import { RefreshTracking } from '../_components/history-actions';
-import FulfillmentHoldNotice from '../_components/fulfillment-hold-notice';
+import { CopyReference } from '../_components/history-actions';
+import DeliveryUpdates from '../_components/delivery-updates';
+import type { OrderHistoryLocation } from '@/lib/shop/checkout/customerOrderPaths';
 
 export const metadata = orderHistoryMetadata;
 
-function SavedTimestamp({ value }: { value: string | null }) {
-  return value ? <time dateTime={value}>{orderDate(value, true)} UTC</time> : 'Not yet checked';
-}
-
 export default async function AccountOrderDetails({
   params,
+  searchParams,
 }: {
   params: Promise<{ orderToken: string }>;
+  searchParams: Promise<OrderHistoryLocation>;
 }) {
   const { orderToken } = await params;
+  const location = await searchParams;
   let result;
   try {
     result = await accountOrders.detail(orderToken);
@@ -37,29 +37,38 @@ export default async function AccountOrderDetails({
   }
   if (!result) notFound();
   const { order } = result;
-  const holdCheckedAt = !order.refunded && order.paidAmount && result.updates.length === 1
-    ? result.updates[0].holdCheckedAt
-    : null;
   return (
     <HistoryOwnerBoundary session={result.session}>
-      <HistoryHeader detail />
+      <HistoryHeader detail location={location} />
       <article className={styles.details}>
         <OrderIdentity order={order} />
+        <div className={styles.orderLinks}>
+          <OrderStatusLink
+            orderToken={order.orderToken}
+            location={{ ...location, from: 'details' }}
+          />
+          <ReceiptLink order={order} />
+        </div>
         {order.needsReview && (
           <p role='status' className={styles.warning}>
             This purchase needs review. Keep your order reference when contacting support.
           </p>
         )}
-        <OrderLines order={order} />
+        <DeliveryUpdates
+          orderToken={orderToken}
+          updates={result.updates}
+          unavailable={result.unavailable}
+          showHold={!order.refunded && Boolean(order.paidAmount)}
+        />
+        <section className={styles.detailSection}>
+          <h2>Items</h2>
+          <OrderLines order={order} />
+        </section>
         {order.detailsSource === 'payment_record' && (
           <p className={styles.muted}>
             Some original product details are unavailable for this older order.
           </p>
         )}
-        <details className={styles.fullReference}>
-          <summary>Full order reference</summary>
-          <p className={styles.referenceText}>{order.reference}</p>
-        </details>
         <dl className={styles.amounts}>
           <div>
             <dt>Payment received</dt>
@@ -84,72 +93,13 @@ export default async function AccountOrderDetails({
             </div>
           )}
         </dl>
-        <div className={styles.actions}>
-          <ReceiptLink order={order} />
-          <a
-            className={styles.action}
-            href={`/shop/checkout/confirmation/${encodeURIComponent(order.orderToken)}?view=details`}
-          >
-            Open order confirmation
-          </a>
-        </div>
-        <section className={styles.updates}>
-          <div className={styles.sectionHeading}>
-            <h2>Delivery updates</h2>
-            <RefreshTracking orderToken={order.orderToken} />
+        <details className={styles.fullReference}>
+          <summary>Full order reference</summary>
+          <div className={styles.reference}>
+            <span className={styles.referenceText}>{order.reference}</span>
+            <CopyReference value={order.reference} />
           </div>
-          {holdCheckedAt && <FulfillmentHoldNotice checkedAt={holdCheckedAt} />}
-          {result.unavailable ? (
-            <p>Shipment updates are temporarily unavailable.</p>
-          ) : !result.updates.length ? (
-            <p>No shipment update has been recorded.</p>
-          ) : (
-            result.updates.map((update) => (
-              <div key={update.reference} className={styles.shipment}>
-                <dl>
-                  <dt>Shipping reference</dt>
-                  <dd className={styles.referenceText}>{update.reference}</dd>
-                  <dt>Order preparation</dt>
-                  <dd>{update.progress ?? 'Not recorded'}</dd>
-                  <dt>Delivery</dt>
-                  <dd>{update.tracking ?? 'Not recorded'}</dd>
-                  <dt>Preparation checked</dt>
-                  <dd>
-                    <SavedTimestamp value={update.progressCheckedAt} />
-                  </dd>
-                  <dt>Tracking checked</dt>
-                  <dd>
-                    <SavedTimestamp value={update.trackingCheckedAt} />
-                  </dd>
-                </dl>
-                {!!update.packages?.length && (
-                  <ul className={styles.packages}>
-                    {update.packages.map((pack, index) => (
-                      <li key={`${pack.id}-${index}`}>
-                        <strong>Package {index + 1}</strong>
-                        <span>{pack.status}</span>
-                        {pack.carrier && <span>{pack.carrier}</span>}
-                        {pack.trackingNumber && (
-                          <span className={styles.referenceText}>{pack.trackingNumber}</span>
-                        )}
-                        {pack.trackingUrl && (
-                          <a
-                            href={pack.trackingUrl}
-                            target='_blank'
-                            rel='noopener noreferrer'
-                            className={styles.action}
-                          >
-                            Track package
-                          </a>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))
-          )}
-        </section>
+        </details>
       </article>
     </HistoryOwnerBoundary>
   );

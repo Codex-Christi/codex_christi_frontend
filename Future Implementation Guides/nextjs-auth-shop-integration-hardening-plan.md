@@ -1,16 +1,46 @@
 # Authentication And Shop Login Implementation Guide
 
-Updated 2026-10-27. This is the canonical guide; the [original audit index](./auth-session-shop-domain-audit-and-implementation-plan.md) preserves the investigation context. Paths are repository-relative unless absolute.
+The implementation and verification checkpoint below dates from 2026-10-27. The
+[original session and shop-domain audit](#original-session-and-shop-domain-audit) records what
+was investigated and which production checks were still open. Paths are relative to the repository
+root unless an absolute path is given.
 
 ## Scope And Decisions
 
 - Keep `codexchristi.org/shop` and `codexchristi.shop` working with one Next application.
-- Use the existing production Django APIs. No Django edits, new database tables, Redis or extra production container are included. Recipient-owned transfers need one migration to the existing Next Admin Ops table, applied by the existing deployment runner. On 2026-10-27 the user confirmed that Nginx and the earlier Next image, including the admin migration/password fixes, are deployed. The subsequent emergency-recovery, atomic-provisioning and recipient-acceptance changes need a separate release. Production auth checks remain pending; the actual running revision and behavior have not been independently verified here.
+- Use the existing production Django APIs. No Django edits, new database tables, Redis or extra production container are included. Recipient-owned transfers need one migration to the existing Next Admin Ops table, subject to the separately reviewed schema procedure in the deployment checklist. On 2026-10-27 the user confirmed that Nginx and the earlier Next image, including the admin migration/password fixes, are deployed. The subsequent emergency-recovery, atomic-provisioning and recipient-acceptance changes need a separate release. Production auth checks remain pending; the actual running revision and behavior have not been independently verified here.
 - Shop Register opens main-site signup: `https://codexchristi.org/auth/signup` in production and `/auth/signup` locally. Direct shop signup routes remain thin wrappers around the same forms, not the Register link destination.
 - Shop login/recovery use the corresponding shop routes. Verification/reset do not automatically create a login because the documented endpoints do not return login tokens.
 - Automatic sign-in between domains is evaluation only. Its eventual logout must affect this browser's linked login on both domains, not other devices.
 - Preserve the independent admin unlock, roles, scopes and session-version checks.
 - Leave unrelated storefront, images, CSS, catalog and unfinished account-feature work out of the auth commit.
+
+### Original session and shop-domain audit
+
+On October 27, 2026, the review covered Next.js auth actions, profile, address and wishlist
+requests, Proxy redirects, cookies, refresh, browser stores, admin unlock and Prisma reuse. It
+also used the supplied production Nginx and Compose configuration and the Django Swagger page
+the owner opened. The existing Django APIs, Next database, two shop domains and Docker VPS
+defined the scope.
+
+- The [route contract](#route-contract) covers signup destinations and same-origin logout. Keep
+  the existing Nginx exceptions for `/next-api` and `/shop/`. A logout POST expires the local
+  cookies even if Django is unavailable. A GET request returns 405.
+- The [implemented behavior](#implemented-behavior) records server-only token helpers,
+  single refresh where cookie writes are permitted, read-only rendering, versioned cookies,
+  late-response guards and memory-only account data. The cookies are signed. HttpOnly prevents
+  browser JavaScript from reading them. Encryption, JWE and opaque database-backed sessions were
+  outside this implementation. Missing shop profiles, permission denials and temporary outages
+  leave the login intact.
+- [Form and upload checks](#forms-address-and-uploads) cover country normalization, encoded
+  email values and the 900 KiB photo limit. The [code map](#code-map) locates production Prisma
+  client reuse.
+- At the original audit checkpoint, the owner reported that Nginx had been redeployed. A later
+  owner update on the same date, recorded above, also confirmed the earlier Next image.
+  Production rotation, revocation, cache behavior and independent-device logout still required
+  [deployment checks](#deployment-checklist). The [cross-domain login evaluation](#automatic-cross-domain-login-evaluation)
+  remains a proposal. Earlier GET-logout instructions, raw-token helper names and cookie
+  migration assumptions are historical.
 
 ## Route Contract
 
@@ -190,14 +220,14 @@ The `verify` job in `.github/workflows/push-to-main.yml` now runs `yarn test:aut
 
 Keep the existing committed regression tests. No test files are staged or committed for this change. The additional admin checks are temporary and are not part of the existing 71-test CI suite; CI success alone does not verify these new flows. Temporary fixtures/build copies and the disposable local database are removed after validation. Only synthetic local records are changed; no real credentials, account, mailbox or production migration is used.
 
-Before committing, test the staged files in a separate copy and inspect the action manifest for exposed private helpers. Do not share a build directory with another running task. The copy reuses local dependencies; it is not a test of a self-contained container package. These checks do not prove production Nginx behavior or a measured speed increase. Keep the existing route CSS imports described in the [Storefront CSS guide](../README.md#storefront-css).
+Before committing, test the staged files in a separate copy and inspect the action manifest for exposed private helpers. Do not share a build directory with another running task. The copy reuses local dependencies; it is not a test of a self-contained container package. These checks do not prove production Nginx behavior or a measured speed increase. Keep the existing route CSS imports described in the [storefront rendering guide](STOREFRONT_RENDERING_AND_ASSETS_GUIDE.md#where-to-edit).
 
 ## Deployment Checklist
 
 - [ ] Make a strong SESSION_SECRET of at least 32 bytes available in the Next container; never use a test key.
 - [ ] Configure a separate random ADMIN_SESSION_SECRET of at least 32 UTF-8 bytes before deployment. Short/missing admin keys now fail readiness and signing. Rotating only this key requires fresh admin unlocks and invalidates pending transfer codes, not normal site login. Neither key is needed for the image build.
 - [ ] Confirm `.env.production` has the intended Admin Ops database URLs. Both variables are present according to the user: `NEON_ADMIN_OPS_LEDGER_URL` is used for migrations; runtime prefers `NEON_ADMIN_OPS_LEDGER_POOLED_URL`. Verify they address the same production database. The migration preflight checks production mode and URL syntax without printing the URL; it cannot identify the correct remote branch.
-- [ ] Review a production backup and let the existing migrate service generate the Admin Ops client and apply `20261028010000_recipient_owned_admin_transfer` before the app restart. It adds acceptance/version fields to the existing table, makes the legacy sender-password column nullable and consumes old pending invitations. Its database guard also refuses active legacy invitations from an older runtime during the migration/restart window. No new table/service or Nginx edit is needed. Stop on failure; never reset or blindly baseline production. See [database setup](../devScripts/README.md#database-setup).
+- [ ] Verify whether the intended target already has `20261028010000_recipient_owned_admin_transfer`. If the migration is pending, review the backup and exact schema change separately before releasing recipient-owned transfers. It adds acceptance/version fields to the existing table, makes the legacy sender-password column nullable and consumes old pending invitations. Its database guard also refuses active legacy invitations from an older runtime during the migration/restart window. No new table/service or Nginx edit is needed. Stop on failure; never reset or blindly baseline production. Check the [deployment procedure](../devScripts/README.md#before-deployment) for the revision being released to confirm when it generates clients and how it handles an outstanding migration.
 - [x] User confirmed on 2026-10-27 that the updated Next image containing the admin migration/password fixes is deployed. Nginx was also redeployed. This records deployment, not successful production auth verification; confirm the running revision and behavior below rather than repeating deployment or replacing Nginx blindly.
 - [ ] Release the emergency recovery, atomic provisioning and recipient-owned transfer code together with the generated Admin Ops client. These changes followed the deployment confirmation. After migration, an older app cannot start legacy transfers; a rollback must leave transfers unavailable rather than remove the guards or revive old codes. Use the CLI dry run to review the real target, not a real password reset as a smoke test. Local PostgreSQL transaction checks do not replace deployed acceptance checks.
 - [ ] Confirm `/next-api/health/ready` returns 200 and the expected release revision. A 503 log identifies either authentication configuration or the local catalog; correct that runtime configuration/schema instead of bypassing the probe. Docker becoming unhealthy does not automatically roll back the release.
@@ -325,13 +355,13 @@ No implementation or migration is approved by this guide. Cookies cannot span th
 3. If signed in, issue a roughly 60-second one-use code for an exact allowlisted receiving callback. Atomically consume it after checking browser/host/expiry. Never put Django tokens or reusable session references in URLs; remove the code promptly and keep it out of logs/referrers.
 4. Both hosts use one server-side token record. Claim a short database refresh lock with a conditional update, not a transaction held open during Django I/O. Save only while the session remains active and the refresh version matches.
 5. Logout revokes only that browser's linked session before the bounded Django call. Clear local cookies; the other host rejects its old reference on its next request. Do not transfer admin unlock or promise immediate erasure of an already-open remote tab.
-6. The existing deployment runner now generates/migrates the Admin Ops schema. If the bridge is approved later, add reviewed migrations for its new tables through that same runner; this guide does not authorize them. Confirm development/production separation first. Production Prisma client reuse is already fixed.
+6. If the bridge is approved later, review its new tables through the separate schema-change procedure. The ordinary release does read-only datastore checks. Confirm development/production separation first. Production Prisma client reuse is already fixed.
 7. Measure database dependency/latency and test code replay, wrong browser/host, expiry, database outage, simultaneous refresh, logout during refresh and independent-device logout. Public anonymous pages must not start querying this database. A crash after Django rotation but before token storage can still require sign-in.
 
 ## Remaining Work And Resume Notes
 
 - Next action: verify the deployed release revision, readiness and Admin Ops migration outcome, then run the disposable-account checks above behind production HTTPS. The user confirmed that both Nginx and the updated Next image are deployed; production auth checks are still pending. Local results do not close that verification.
-- Emergency recovery, atomic provisioning and recipient acceptance are implemented locally, not confirmed deployed. Apply the reviewed transfer migration through the existing runner, then follow the deployment checklist. Provisioning/transfer audit-failure and concurrency checks now pass on disposable PostgreSQL; emergency CLI concurrency still needs separate real-database checks. Keep recovery behind VPS access and the protected token, never browser self-promotion.
+- Emergency recovery, atomic provisioning and recipient acceptance are implemented locally, not confirmed deployed. Follow the [deployment checklist](#deployment-checklist) to verify the transfer schema on the intended target before release. Provisioning/transfer audit-failure and concurrency checks now pass on disposable PostgreSQL; emergency CLI concurrency still needs separate real-database checks. Keep recovery behind VPS access and the protected token, never browser self-promotion.
 - Production follow-up: confirm genuine mail delivery and recipient acceptance behind HTTPS with disposable accounts. Identity is the selected signed-in Django UUID, not the manually entered mailbox. The source stays active until acceptance; changed source/target credentials invalidate the invitation. Do not weaken these requirements to work around the expired old inbox. Other sensitive admin password-proof flows still need review for shared limits.
 - Cross-domain sign-in remains the next separate design/implementation decision after deployed auth checks. The database-backed bridge above is evaluation only; keep public ISR pages independent of it and never transfer the admin unlock.
 - Confirm whether PATCH creates a missing Django shop profile; Next must not invent that backend behavior.

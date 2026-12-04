@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import argon2 from 'argon2';
 import { revalidatePath } from 'next/cache';
+import { adminOrderDetailsPath } from '@/lib/admin/admin-paths';
 import {
   getActiveAdminUserByCodexUserId,
   getAdminUnlockRateLimit,
@@ -32,8 +33,10 @@ import { getPayPalCaptureCompletion } from '@/lib/paypal/txLedger/captureComplet
 import { reconcileCanonicalPayPalPaymentChain } from '@/lib/paypal/txLedger/canonicalPaymentReconciliation';
 import {
   PaidFulfillmentProcessingError,
+  reservePaidOrderReceiptFile,
   runPaidFulfillmentProcessing,
 } from '@/lib/paypal/txLedger/runPaidFulfillmentProcessing';
+import { requireProcessingLease } from '@/lib/paypal/txLedger/processingLease';
 import { isAcceptedDjangoFulfillmentProcessResponse } from '@/lib/paypal/txLedger/fulfillmentProcessResponse';
 import {
   getMerchizeFulfillmentRetryEligibility,
@@ -48,12 +51,21 @@ import { getAdminOpsLedgerPrisma } from '@/lib/prisma/adminOpsLedger/adminOpsLed
 import { registerAcceptedMerchizeFulfillmentProcess } from '@/lib/merchizeFulfillmentOps/registerAcceptedMerchizeFulfillmentProcess';
 import { syncMerchizeFulfillmentOrder } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOrder';
 import { syncMerchizeFulfillmentOperationalSnapshots } from '@/lib/merchizeFulfillmentOps/syncMerchizeFulfillmentOperationalSnapshots';
+import { getMerchizePackageShipmentHistory } from '@/lib/merchizeFulfillmentOps/merchizeClient';
+import {
+  projectAdminShipmentHistory,
+  resolveAdminShipmentPackage,
+  type AdminShipmentHistoryResult,
+} from '@/lib/merchizeFulfillmentOps/adminPackageProgress';
+import { reconcileVerifiedFulfillmentRelease } from '@/lib/paypal/txLedger/reconcileVerifiedFulfillmentRelease';
 import { extractMerchizeExternalOrderNumberFromDjangoProcessResponse } from '@/lib/merchizeFulfillmentOps/merchizeMapper';
 import { isMerchizeLookupPendingProviderProcessingError } from '@/lib/merchizeFulfillmentOps/lookupPending';
 import { CODEX_CHRISTI_FULFILLMENT_IDENTIFIER } from '@/lib/merchizeFulfillmentOps/fulfillmentIdentifier';
 import { applyMerchizeFulfillmentAddressCorrection } from '@/lib/merchizeFulfillmentOps/applyMerchizeFulfillmentAddressCorrection';
+import { getAddressCorrectionFeedback } from '@/lib/merchizeFulfillmentOps/addressCorrectionFeedback';
 import { markMerchizeFulfillmentAddressValid } from '@/lib/merchizeFulfillmentOps/markMerchizeFulfillmentAddressValid';
 import { getMerchizeBuyerAddressExpectationFromLedger } from '@/lib/merchizeFulfillmentOps/addressCorrectionVerification';
+import { isLocalFirstPushLedgerCandidate, localFirstPushCostLimit } from '@/lib/merchizeFulfillmentOps/localFirstPushReview';
 import {
   customerAddressCorrectionState,
   CUSTOMER_ADDRESS_CORRECTION_REQUESTED,
@@ -61,6 +73,7 @@ import {
 } from '@/lib/shop/checkout/customerAddressCorrection';
 import { resolveMerchizeFulfillmentAddressCorrectionTarget } from '@/lib/merchizeFulfillmentOps/resolveMerchizeFulfillmentAddressCorrectionTarget';
 import { runMerchizeProductionReadinessChecks } from '@/lib/merchizeFulfillmentOps/runMerchizeProductionReadinessChecks';
+import { verifyMerchizeFulfillmentPush } from '@/lib/merchizeFulfillmentOps/verifyMerchizeFulfillmentPush';
 import { MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS } from '@/lib/merchizeFulfillmentOps/status';
 import {
   getMerchizeFulfillmentOpsPrisma,
@@ -90,7 +103,7 @@ type AdminNotificationActionResult =
 
 type MerchizeRefreshActionResult = AdminNotificationActionResult & { heading?: string };
 
-async function releaseAddressActionLock(orderToken: string, lockId: string | null) {
+async function releaseOrderActionLock(orderToken: string, lockId: string | null) {
   if (!lockId) return;
   await paypalTxLedger.paypalIntent.updateMany({
     where: { orderToken, postProcessingLockId: lockId },
@@ -98,7 +111,7 @@ async function releaseAddressActionLock(orderToken: string, lockId: string | nul
   }).catch(() => undefined);
 }
 
-function addressActionLock(now: Date) {
+function orderActionLock(now: Date) {
   return {
     postProcessingLockId: randomUUID(),
     postProcessingLockedAt: now,
@@ -408,19 +421,21 @@ async function regeneratePaidOrderReceiptFromLedger(row: {
   customerEmail: string;
   djangoOrderIntentOrderId: string | null;
   fulfillmentAddressOverride: unknown;
-  receiptFile?: string | null;
-}) {
+  receiptFile: string | null;
+}, lockId: string) {
   if (!row.authorizePayload) {
     throw new Error('The PayPal authorization snapshot is missing; receipt cannot be regenerated.');
   }
 
   const paymentGate = assertPaidOrderPaymentGate(row);
   const canonicalOrderSnapshot = paymentGate.paymentChain.snapshot;
+  const receiptFileName = await reservePaidOrderReceiptFile(row.orderToken, lockId, row.receiptFile);
 
   const payload: PaymentReceiptProps = {
     orderToken: row.orderToken,
-    receiptFileName: row.receiptFile,
+    receiptFileName,
     authData: row.authorizePayload as PaymentReceiptProps['authData'],
+    captureData: row.capturePayload,
     cart: canonicalOrderSnapshot ? undefined : (row.cartSnapshot as CartVariant[]),
     canonicalOrderSnapshot,
     customer: { name: row.customerName, email: row.customerEmail },
@@ -432,17 +447,16 @@ async function regeneratePaidOrderReceiptFromLedger(row: {
     encryptForPostProcessingServerAction(JSON.stringify(payload), 'receipt'),
   );
 
-  if (!result.success || !('pdfReceiptLink' in result) || !('receiptFileName' in result)) {
-    throw new Error('message' in result ? result.message : 'Receipt regeneration failed.');
-  }
+  if (!result.success) throw new Error(result.message);
 
-  await paypalTxLedger.paypalIntent.update({
-    where: { orderToken: row.orderToken },
-    data: {
-      receiptLink: result.pdfReceiptLink,
-      receiptFile: result.receiptFileName,
+  requireProcessingLease(await paypalTxLedger.paypalIntent.updateMany({
+    where: {
+      orderToken: row.orderToken,
+      postProcessingLockId: lockId,
+      postProcessingLockExpiresAt: { gt: new Date() },
     },
-  });
+    data: { receiptLink: result.pdfReceiptLink },
+  }));
 
   return result;
 }
@@ -451,7 +465,8 @@ async function reconcileCompletedLedgerWithProviderReadiness(args: {
   orderToken: string;
   readiness: Awaited<ReturnType<typeof runMerchizeProductionReadinessChecks>>;
 }) {
-  if (!args.readiness.ok || args.readiness.readiness.providerPushState === 'pushed') return false;
+  if (!args.readiness.ok ||
+    !['not_pushed', 'failed'].includes(args.readiness.readiness.providerPushState)) return false;
   const readiness = args.readiness.readiness;
 
   const row = await paypalTxLedger.paypalIntent.findUnique({
@@ -528,6 +543,50 @@ export type AdminRecoveryScannerActionResult =
       scan?: PayPalRecoveryScannerRunResult;
     };
 
+export async function readPaidOrderPackageTrackingHistory(
+  orderToken: string,
+  packageName: string,
+): Promise<AdminShipmentHistoryResult> {
+  await requireAdminAction('shop.view');
+  const unavailable = { ok: false, message: 'Could not load tracking history. Try again.' } as const;
+  try {
+    assertAlignedShopOpsDataTarget();
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(orderToken) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/u.test(packageName)) {
+      return unavailable;
+    }
+    const ledger = await paypalTxLedger.paypalIntent.findUnique({
+      where: { orderToken },
+      select: { djangoPaymentSaveCustomId: true },
+    });
+    if (!ledger?.djangoPaymentSaveCustomId) return unavailable;
+    const orders = await getMerchizeFulfillmentOpsPrisma().merchizeFulfillmentOrder.findMany({
+      where: { orderToken },
+      take: 2,
+      select: {
+        djangoPaymentSaveCustomId: true,
+        merchizeOrderId: true,
+        merchizeOrderCode: true,
+        merchizeExternalOrderNumber: true,
+        merchizeIdentifier: true,
+        pushVerifiedAt: true,
+        duplicateDetectedAt: true,
+        merchizeIsDeleted: true,
+        merchizeTrackingPayload: true,
+      },
+    });
+    if (orders.length !== 1 || orders[0].djangoPaymentSaveCustomId !== ledger.djangoPaymentSaveCustomId) {
+      return unavailable;
+    }
+    const reference = resolveAdminShipmentPackage(orders[0], packageName);
+    if (!reference) return { ok: false, message: 'No verified package to check. Refresh Merchize state first.' };
+    const payload = await getMerchizePackageShipmentHistory(reference.orderId, reference.packageId);
+    const history = projectAdminShipmentHistory(payload);
+    return history ? { ok: true, history } : unavailable;
+  } catch {
+    return unavailable;
+  }
+}
+
 export async function getLatestAdminPaidOrderRecoveryScannerRun(): Promise<PayPalRecoveryScannerRunResult | null> {
   await requireAdminAction('shop.view');
 
@@ -583,7 +642,9 @@ export async function scanAdminPaidOrderRecoveryCandidatesAction(): Promise<Admi
 
     return {
       ok: true,
-      message: candidateCount
+      message: !scan.enabled
+        ? `Scheduled recovery is off. Preview found ${candidateCount} eligible ${candidateCount === 1 ? 'order' : 'orders'}.`
+        : candidateCount
         ? `Found ${candidateCount} recoverable row${candidateCount === 1 ? '' : 's'}.`
         : 'No recoverable rows found.',
       scan,
@@ -626,7 +687,7 @@ export async function runSelectedAdminPaidOrderRecoveryAction({
 
     revalidatePath('/admin/shop/paid-order-recovery');
     for (const orderToken of orderTokens) {
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
     }
 
     const completedCount = scan.results.filter((result) => result.ok).length;
@@ -635,7 +696,7 @@ export async function runSelectedAdminPaidOrderRecoveryAction({
       actor: admin,
       action: 'shop.paid_order_recovery.run_selected',
       targetType: 'orderTokenBatch',
-      outcome: scan.ok ? 'success' : 'failure',
+      outcome: scan.ok && scan.enabled ? 'success' : 'failure',
       metadata: {
         ...targetMetadata,
         requestedCount: orderTokens.length,
@@ -643,6 +704,10 @@ export async function runSelectedAdminPaidOrderRecoveryAction({
         ...toScannerAuditMetadata(scan),
       },
     });
+
+    if (!scan.enabled) {
+      return { ok: false, error: 'Recovery is disabled. No orders were processed.', scan };
+    }
 
     if (!scan.ok) {
       return {
@@ -690,7 +755,7 @@ export async function resendAdminRecoveryNotificationAction({
 
     const result = await resendAdminRecoveryNotification(notificationId);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     if (!result.ok) {
       return {
@@ -731,7 +796,7 @@ export async function suppressAdminRecoveryNotificationAction({
 
     await suppressAdminRecoveryNotification(notificationId);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     return {
       ok: true,
@@ -765,7 +830,7 @@ export async function resendCustomerNotificationAction({
 
     const result = await resendCustomerNotification(notificationId);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     if (!result.ok) {
       await writeAdminAuditLog({
@@ -900,7 +965,7 @@ export async function retryAdminPaidOrderRecoveryAction({
       triggerSource: 'manual_admin',
     });
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     const updated = await paypalTxLedger.paypalIntent.findUnique({
@@ -1093,7 +1158,7 @@ export async function retryAdminMerchizeFulfillmentAction({
       triggerSource: 'manual_admin',
     });
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     const updated = await paypalTxLedger.paypalIntent.findUnique({
@@ -1173,10 +1238,12 @@ export async function releaseMerchizeFulfillmentToProductionAction({
   orderToken,
   password,
   reason,
+  localFirstPushEstimateUsd,
 }: {
   orderToken: string;
   password: string;
   reason: string;
+  localFirstPushEstimateUsd?: number;
 }): Promise<AdminNotificationActionResult> {
   const action = 'shop.paid_order_recovery.release_fulfillment_to_production';
 
@@ -1204,7 +1271,17 @@ export async function releaseMerchizeFulfillmentToProductionAction({
     assertShopOpsMutationAllowed({
       localProductionMasterConfirmed: targetStatus.isLocalProductionTarget,
     });
-    const targetMetadata = getShopOpsAuditMetadata(targetStatus);
+    const reviewingLocalFirstPush = localFirstPushEstimateUsd !== undefined;
+    if (reviewingLocalFirstPush) {
+      const limit = localFirstPushCostLimit(orderToken);
+      if (!limit || !Number.isFinite(localFirstPushEstimateUsd) ||
+        localFirstPushEstimateUsd <= 0 || localFirstPushEstimateUsd > limit)
+        return { ok: false, error: 'This one-order release review is no longer available.' };
+    }
+    const targetMetadata = {
+      ...getShopOpsAuditMetadata(targetStatus),
+      ...(reviewingLocalFirstPush ? { localFirstPushEstimateUsd } : {}),
+    };
 
     await writeAdminAuditLog({
       actor: admin,
@@ -1286,13 +1363,14 @@ export async function releaseMerchizeFulfillmentToProductionAction({
       merchizeOpsGate?.productionGateStatus ===
         MERCHIZE_FULFILLMENT_PRODUCTION_GATE_STATUS.MANUAL_RELEASE_REQUIRED;
 
-    if (
-      existing.status !== PAYPAL_LEDGER_STATUS.FULFILLMENT_ATTENTION_REQUIRED ||
-      (!isManualReleaseGate &&
-        !['MERCHIZE_PUSH_DISABLED_BY_CONFIG', 'MERCHIZE_MANUAL_RELEASE_REQUIRED'].includes(
+    const ordinaryManualRelease =
+      existing.status === PAYPAL_LEDGER_STATUS.FULFILLMENT_ATTENTION_REQUIRED &&
+      (isManualReleaseGate ||
+        ['MERCHIZE_PUSH_DISABLED_BY_CONFIG', 'MERCHIZE_MANUAL_RELEASE_REQUIRED'].includes(
           existing.lastErrorCode ?? '',
-        ))
-    ) {
+        ));
+    const eligibleLocalFirstPush = isLocalFirstPushLedgerCandidate(existing);
+    if (reviewingLocalFirstPush ? !eligibleLocalFirstPush : !ordinaryManualRelease) {
       return rejectAfterStepUp('This order is not waiting on a master-admin production release.');
     }
 
@@ -1307,14 +1385,15 @@ export async function releaseMerchizeFulfillmentToProductionAction({
 
     const processing = await runPaidFulfillmentProcessing(orderToken, {
       overrideMerchizeFulfillmentPushDisabled: true,
-      allowStaleMerchizeOrderManualRelease: true,
+      allowStaleMerchizeOrderManualRelease: !reviewingLocalFirstPush,
+      localFirstPushEstimateUsd,
       executionScope: 'merchize_fulfillment_only',
       localProductionMasterConfirmed: targetStatus.isLocalProductionTarget,
-      triggerDetail: 'admin_manual_production_release',
+      triggerDetail: reviewingLocalFirstPush ? 'admin_local_first_push_review' : 'admin_manual_production_release',
       triggerSource: 'manual_admin',
     });
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     const updated = await paypalTxLedger.paypalIntent.findUnique({
@@ -1491,7 +1570,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
     }
 
     const now = new Date();
-    const lock = addressActionLock(now);
+    const lock = orderActionLock(now);
     const claimed = await paypalTxLedger.paypalIntent.updateMany({
       where: {
         orderToken, updatedAt: ledgerOrder.updatedAt, processingCompletedAt: null,
@@ -1547,7 +1626,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
       ]);
 
       await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
 
       return { ok: false, error: result.errorMessage };
     }
@@ -1590,7 +1669,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
         }),
       ]);
 
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       revalidatePath('/admin/shop/paid-order-recovery');
 
       return {
@@ -1637,7 +1716,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
       }),
     ]);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     return {
@@ -1653,7 +1732,7 @@ export async function markPaidOrderFulfillmentAddressValidAction({
       error: getAdminActionErrorMessage(error, 'Address confirmation failed.'),
     };
   } finally {
-    await releaseAddressActionLock(orderToken, addressLockId);
+    await releaseOrderActionLock(orderToken, addressLockId);
   }
 }
 
@@ -1782,7 +1861,7 @@ export async function syncAdminMerchizeProviderDetailsAction({
         outcome: 'success',
         metadata: { fulfillmentCanceled: true },
       });
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       revalidatePath('/admin/shop/paid-order-recovery');
       return {
         ok: true,
@@ -1805,6 +1884,12 @@ export async function syncAdminMerchizeProviderDetailsAction({
       orderToken: existing.orderToken,
       readiness,
     });
+    const reportedRelease = readiness.ok && readiness.readiness.providerPushState === 'pushed';
+    const verifiedRelease = reportedRelease && (Boolean(readiness.pushVerifiedAt) ||
+      (await verifyMerchizeFulfillmentPush(existing.orderToken, { retryDelaysMs: [0] })).status === 'verified');
+    const adoptedVerifiedRelease = verifiedRelease
+      ? await reconcileVerifiedFulfillmentRelease(existing.orderToken)
+      : false;
 
     await writeAdminAuditLog({
       actor: admin,
@@ -1816,9 +1901,10 @@ export async function syncAdminMerchizeProviderDetailsAction({
         readinessStatus: readiness.ok ? readiness.readiness.status : null,
         providerPushState: readiness.ok ? readiness.readiness.providerPushState : null,
         reopenedCompletedLedger,
+        adoptedVerifiedRelease,
       },
     });
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     revalidatePath('/admin/shop/paid-order-recovery');
 
     if (!readiness.ok) {
@@ -1837,10 +1923,18 @@ export async function syncAdminMerchizeProviderDetailsAction({
       };
     }
 
+    if (reportedRelease && !verifiedRelease) {
+      return {
+        ok: true,
+        tone: 'warning',
+        message: 'Merchize reports a release, but a separate check could not confirm it. Do not send another push.',
+      };
+    }
+
     return {
       ok: true,
       ...getMerchizeReadyRefreshFeedback(
-        readiness.readiness.providerPushState === 'pushed',
+        verifiedRelease,
         snapshots.ok,
       ),
     };
@@ -1932,6 +2026,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
         djangoOrderIntentUuid: true,
         djangoOrderIntentOrderId: true,
         djangoPaymentSaveCustomId: true,
+        receiptFile: true,
         fulfillmentAddressOverride: true,
         merchizeFulfillmentResponsePayload: true,
         merchizeProviderOrderCode: true,
@@ -1954,7 +2049,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
       shipping_country: address.country.trim(),
     };
     const now = new Date();
-    const lock = addressActionLock(now);
+    const lock = orderActionLock(now);
     const claimed = await paypalTxLedger.paypalIntent.updateMany({
       where: {
         orderToken, updatedAt: existing.updatedAt, processingCompletedAt: null,
@@ -2061,7 +2156,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
         },
       });
       await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       return {
         ok: false,
         error: `Correction was saved locally but Merchize was not updated: ${providerCorrection.error}`,
@@ -2072,7 +2167,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
       await regeneratePaidOrderReceiptFromLedger({
         ...existing,
         fulfillmentAddressOverride: normalizedAddress,
-      });
+      }, lock.postProcessingLockId);
     } catch (receiptError) {
       const receiptMessage = getAdminActionErrorMessage(
         receiptError,
@@ -2100,7 +2195,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
         },
       });
       await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-      revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+      revalidatePath(adminOrderDetailsPath(orderToken));
       return {
         ok: false,
         error: providerCorrection.providerUpdated
@@ -2142,16 +2237,14 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
     });
     await refreshPaidOrderRecoveryProjectionSafely(orderToken);
 
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
 
     return {
       ok: true,
-      tone: readiness?.ok && !readiness.readiness.ready ? 'warning' : 'success',
-      message: providerCorrection.providerUpdated
-        ? readiness?.ok && !readiness.readiness.ready
-          ? `Merchize and the receipt were updated. The order remains blocked: ${readiness.readiness.primaryBlocker?.message ?? 'readiness checks are incomplete.'}`
-          : 'Merchize and the corrected receipt were updated. Production readiness passed.'
-        : 'Address correction and receipt were saved for the initial provider import.',
+      ...getAddressCorrectionFeedback({
+        providerUpdated: providerCorrection.providerUpdated,
+        readiness,
+      }),
     };
   } catch (error) {
     return {
@@ -2159,7 +2252,7 @@ export async function savePaidOrderFulfillmentAddressOverrideAction({
       error: getAdminActionErrorMessage(error, 'Address override could not be saved.'),
     };
   } finally {
-    await releaseAddressActionLock(orderToken, addressLockId);
+    await releaseOrderActionLock(orderToken, addressLockId);
   }
 }
 
@@ -2169,6 +2262,7 @@ export async function regeneratePaidOrderReceiptAction({
   orderToken: string;
 }): Promise<AdminNotificationActionResult> {
   const action = 'shop.paid_order_recovery.receipt_regenerate';
+  let receiptLockId: string | null = null;
   try {
     const admin = await requireAdminAction('shop.recovery.run');
     assertShopOpsMutationAllowed();
@@ -2183,6 +2277,7 @@ export async function regeneratePaidOrderReceiptAction({
       where: { orderToken },
       select: {
         orderToken: true,
+        updatedAt: true,
         authorizePayload: true,
         capturePayload: true,
         cartSnapshot: true,
@@ -2193,12 +2288,27 @@ export async function regeneratePaidOrderReceiptAction({
         customerName: true,
         customerEmail: true,
         djangoOrderIntentOrderId: true,
+        receiptFile: true,
         fulfillmentAddressOverride: true,
       },
     });
     if (!row) return { ok: false, error: 'Recovery row was not found.' };
 
-    await regeneratePaidOrderReceiptFromLedger(row);
+    const now = new Date();
+    const lock = orderActionLock(now);
+    const claim = await paypalTxLedger.paypalIntent.updateMany({
+      where: {
+        orderToken,
+        updatedAt: row.updatedAt,
+        OR: [{ postProcessingLockExpiresAt: null }, { postProcessingLockExpiresAt: { lt: now } }],
+      },
+      data: lock,
+    });
+    if (claim.count !== 1) {
+      return { ok: false, error: 'The order is being updated. Try regenerating the receipt again shortly.' };
+    }
+    receiptLockId = lock.postProcessingLockId;
+    await regeneratePaidOrderReceiptFromLedger(row, receiptLockId);
     await writeAdminAuditLog({
       actor: admin,
       action,
@@ -2208,7 +2318,7 @@ export async function regeneratePaidOrderReceiptAction({
       metadata: { usedAddressCorrection: Boolean(row.fulfillmentAddressOverride) },
     });
     await refreshPaidOrderRecoveryProjectionSafely(orderToken);
-    revalidatePath(`/admin/shop/paid-order-recovery/${encodeURIComponent(orderToken)}`);
+    revalidatePath(adminOrderDetailsPath(orderToken));
     return {
       ok: true,
       message: row.fulfillmentAddressOverride
@@ -2220,5 +2330,7 @@ export async function regeneratePaidOrderReceiptAction({
       ok: false,
       error: getAdminActionErrorMessage(error, 'Receipt could not be regenerated.'),
     };
+  } finally {
+    await releaseOrderActionLock(orderToken, receiptLockId);
   }
 }

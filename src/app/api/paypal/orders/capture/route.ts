@@ -5,7 +5,9 @@ import {
   readCheckoutBody,
 } from '@/lib/shop/checkout/serverRequest';
 import { requireCheckoutAccess } from '@/lib/shop/checkout/serverAccess';
+import { requirePayPalCheckoutMode } from '@/lib/shop/checkout/paypalCheckoutRecoveryServer';
 import { requireSavedCheckoutReview } from '@/lib/shop/checkout/checkoutReview';
+import { requireCheckoutArtwork } from '@/lib/shop/checkout/checkoutArtwork';
 import { parseCanonicalOrderSnapshotFromLedger } from '@/lib/paypal/orderSnapshot/canonicalize';
 import { randomUUID } from 'crypto';
 import { after } from 'next/server';
@@ -29,6 +31,7 @@ import {
   type CanonicalPaymentFailureNotificationContext,
 } from '@/lib/paypal/txLedger/canonicalPaymentFailureNotification';
 import { commitOptimisticLedgerTransition } from '@/lib/paypal/txLedger/optimisticLedgerTransition';
+import { commitCaptureWithNotice } from '@/lib/paypal/txLedger/commitCaptureWithNotice';
 import {
   buildPayPalCaptureFailureLedgerTransition,
   buildPayPalWebhookLedgerTransition,
@@ -163,6 +166,9 @@ export async function POST(req: Request) {
         };
       },
       commit: async (latest, transition) => {
+        if (transition.shouldScheduleFulfillment) {
+          return commitCaptureWithNotice(latest, transition.data as Prisma.PaypalIntentUpdateManyMutationInput, after);
+        }
         const updated = await paypalTxLedger.paypalIntent.updateMany({
           where: { orderToken, status: latest.status, updatedAt: latest.updatedAt },
           data: transition.data as Prisma.PaypalIntentUpdateManyMutationInput,
@@ -224,6 +230,7 @@ export async function POST(req: Request) {
     }
 
     await requireCheckoutAccess(intent, true, req);
+    requirePayPalCheckoutMode(intent.paypalPaymentMode);
 
     if (!intent.paypalAuthorizationId || intent.paypalAuthorizationId !== authorizationId) {
       return routeError({
@@ -320,10 +327,9 @@ export async function POST(req: Request) {
       });
     }
 
-    requireSavedCheckoutReview(
-      parseCanonicalOrderSnapshotFromLedger(intent).snapshot,
-      intent.djangoOrderIntentVerifyPayload,
-    );
+    const { snapshot } = parseCanonicalOrderSnapshotFromLedger(intent);
+    requireSavedCheckoutReview(snapshot, intent.djangoOrderIntentVerifyPayload);
+    await requireCheckoutArtwork(snapshot, req.signal);
 
     // Main payment capture from SDK.
     const payments = new PaymentsController(getPayPalClient());

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { getMainSiteUrl, getShopSiteUrl } from '@/lib/siteBaseUrls';
+import CustomShopLink from '@/components/UI/Shop/HelperComponents/CustomShopLink';
 
 const sectionOne = [
   {
@@ -8,7 +9,7 @@ const sectionOne = [
   },
   {
     name: 'Tract Order(s)',
-    route: '',
+    route: '/shop/track-order',
   },
   {
     name: 'Report a Product',
@@ -176,12 +177,22 @@ const Footer = () => {
         <ul className='space-y-4'>
           {sectionOne.map((section) => (
             <li key={section.name}>
-              <a
-                className='hover:underline hover:decoration-double underline-offset-4'
-                href={resolveFooterHref(section.route)}
-              >
-                {section.name}
-              </a>
+              {section.route === '/shop/track-order' ? (
+                <CustomShopLink
+                  className='hover:underline hover:decoration-double underline-offset-4'
+                  href={section.route}
+                  prefetch={false}
+                >
+                  {section.name}
+                </CustomShopLink>
+              ) : (
+                <a
+                  className='hover:underline hover:decoration-double underline-offset-4'
+                  href={resolveFooterHref(section.route)}
+                >
+                  {section.name}
+                </a>
+              )}
             </li>
           ))}
         </ul>

@@ -135,16 +135,29 @@ export const extractSentencePreviewFromHtml = (
 export const extractProductMetaDescriptionFromHtml = (
   rawHtml: string | null | undefined,
   productTitle: string,
-): string =>
-  extractSentencePreviewFromHtml(rawHtml, {
-    fallbackText: `Buy ${productTitle} now. Limited edition.`,
-    maxLength: DEFAULT_META_DESCRIPTION_MAX_LENGTH,
-    maxSentences: DEFAULT_META_DESCRIPTION_MAX_SENTENCES,
-    preferParagraphs: true,
-    removeBlockPatterns: [/<table[\s\S]*?<\/table>/gi, /<ul[\s\S]*?<\/ul>/gi],
-    stopBeforePatterns: [
-      /<div[^>]+id=["']SizeChartContainer["'][\s\S]*$/i,
-      /Size chart information:[\s\S]*$/i,
-    ],
-    targetLength: DEFAULT_META_DESCRIPTION_TARGET_LENGTH,
-  });
+): string => {
+  const fallbackText = truncateAtWordBoundary(
+    `Shop ${productTitle} at Codex Christi. Explore product details, available sizes and current pricing to find your fit.`,
+    DEFAULT_META_DESCRIPTION_MAX_LENGTH,
+  );
+  // Existing manifests may still contain the old generated placeholder.
+  const legacyDescriptions = [
+    `Buy ${productTitle} now. Limited edition.`,
+    `Shop ${productTitle} from Codex Christi.`,
+  ];
+  return extractSentencePreviewFromHtml(
+    legacyDescriptions.includes(rawHtml?.trim() ?? '') ? '' : rawHtml,
+    {
+      fallbackText,
+      maxLength: DEFAULT_META_DESCRIPTION_MAX_LENGTH,
+      maxSentences: DEFAULT_META_DESCRIPTION_MAX_SENTENCES,
+      preferParagraphs: true,
+      removeBlockPatterns: [/<table[\s\S]*?<\/table>/gi, /<ul[\s\S]*?<\/ul>/gi],
+      stopBeforePatterns: [
+        /<div[^>]+id=["']SizeChartContainer["'][\s\S]*$/i,
+        /Size chart information:[\s\S]*$/i,
+      ],
+      targetLength: DEFAULT_META_DESCRIPTION_TARGET_LENGTH,
+    },
+  );
+};

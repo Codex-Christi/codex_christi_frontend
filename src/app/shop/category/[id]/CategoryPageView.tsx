@@ -6,7 +6,10 @@ import {
   getCategoryMetadataFromSnapshot,
   normalizeStorefrontCategorySlug,
 } from '@/lib/merchizeStorefront/snapshot';
-import { STOREFRONT_SNAPSHOT_CATEGORY_SLUGS } from '@/lib/merchizeStorefront/categories';
+import {
+  CATEGORY_PAGE_SIZE,
+  STOREFRONT_SNAPSHOT_CATEGORY_SLUGS,
+} from '@/lib/merchizeStorefront/categories';
 import { readCategorySeoManifestEntry } from '@/lib/shop/seoManifest/read';
 import type { CategorySeoManifestEntry } from '@/lib/shop/seoManifest/types';
 import { recordShopMetadataSource } from '@/lib/shop/seoManifest/metadataObservability';
@@ -18,7 +21,6 @@ import PaginationControls from '@/components/UI/Shop/Categories/[eachCategory]/C
 import { isStorefrontProductUnpublished } from '@/lib/merchizeStorefront/publication';
 import { getUnpublishedStorefrontProductIds } from '@/lib/merchizeStorefront/publicationSnapshot';
 
-export const CATEGORY_PAGE_SIZE = 15;
 const SHOP_SITE_NAME = 'Codex Christi Shop';
 
 function displayCategoryName(categorySlug: string) {

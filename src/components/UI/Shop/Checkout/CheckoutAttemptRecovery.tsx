@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useAuthStore } from '@/stores/authStore';
 import { usePayPalIntentStore } from '@/stores/shop_stores/checkoutStore/paypalIntentStore';
 import {
@@ -12,6 +12,7 @@ import type { OriginalCheckout } from '@/lib/shop/checkout/originalCheckout';
 import ActivePayPalCheckoutRecoveryBanner from './Paypal/ActivePayPalCheckoutRecoveryBanner';
 import OriginalCheckoutReview from './OriginalCheckoutReview';
 import { checkoutPanelClassName } from './checkoutStyles';
+import { CheckoutRecoveryFocusContext, useCheckoutRecoveryFocus } from './checkoutRecoveryFocus';
 
 const PayPalCheckout = dynamic(() => import('./Paypal/PayPalMainCheckoutComponent'));
 
@@ -19,14 +20,17 @@ const PayPalCheckout = dynamic(() => import('./Paypal/PayPalMainCheckoutComponen
 export default function CheckoutAttemptRecovery({
   checkoutPaused = false,
   children,
+  resumeOrderToken,
 }: {
   checkoutPaused?: boolean;
   children: ReactNode;
+  resumeOrderToken?: string;
 }) {
   const attempt = usePayPalIntentStore((state) => state.checkoutAttempt);
   const owner = useAuthStore((state) => state.accountOwnerId);
   const authenticated = useAuthStore((state) => state.isAuthenticated);
   const scope = `${originalCheckoutScope()}:${owner}:${authenticated}`;
+  const { statusButtonRef, requestStatusFocus } = useCheckoutRecoveryFocus(scope);
   const [loaded, setLoaded] = useState<{ scope: string; checkout: OriginalCheckout } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<{ scope: string; message: string } | null>(null);
@@ -34,6 +38,7 @@ export default function CheckoutAttemptRecovery({
   const reviewId = useId();
   const [focusRequest, setFocusRequest] = useState(0);
   const sequence = useRef(0);
+  const openedOnArrival = useRef(new Set<string>());
   useEffect(
     () => () => {
       sequence.current += 1;
@@ -42,7 +47,7 @@ export default function CheckoutAttemptRecovery({
   );
   const original = loaded?.scope === scope && attempt?.orderToken ? loaded.checkout : null;
 
-  const openOriginal = async () => {
+  const openOriginal = useCallback(async () => {
     if (!attempt || pending === scope) return;
     if (original) {
       setFocusRequest((value) => value + 1);
@@ -67,14 +72,33 @@ export default function CheckoutAttemptRecovery({
     } finally {
       if (sequence.current === request) setPending(null);
     }
-  };
+  }, [attempt, original, pending, scope]);
+
+  useEffect(() => {
+    if (
+      resumeOrderToken !== attempt?.orderToken ||
+      !resumeOrderToken ||
+      openedOnArrival.current.has(scope)
+    )
+      return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      openedOnArrival.current.add(scope);
+      void openOriginal();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt?.orderToken, resumeOrderToken, scope, openOriginal]);
 
   return (
-    <>
+    <CheckoutRecoveryFocusContext.Provider value={requestStatusFocus}>
       {attempt?.orderToken && (
         <section className={`${checkoutPanelClassName} mb-5 min-w-0 p-4 sm:p-5`}>
           <ActivePayPalCheckoutRecoveryBanner
             checkoutPaused={checkoutPaused}
+            statusButtonRef={statusButtonRef}
             onContinueOriginal={() => void openOriginal()}
             reviewing={pending === scope}
             originalOpen={Boolean(original)}
@@ -104,6 +128,6 @@ export default function CheckoutAttemptRecovery({
         </section>
       )}
       {!original && <Fragment key={version}>{children}</Fragment>}
-    </>
+    </CheckoutRecoveryFocusContext.Provider>
   );
 }

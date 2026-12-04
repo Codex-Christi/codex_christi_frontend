@@ -655,26 +655,16 @@ Why the extra tracking fields matter:
 
 # 8) Prisma Commands (No Separate Prisma Config File)
 
-Because you do **not** want a separate Prisma config file for the ledger:
+Run these commands from the repository root. [`package.json`](../package.json) defines each
+script. The shared [`prisma.config.ts`](../prisma.config.ts) requires an explicit schema and,
+for the PayPal ledger, the connection string for the selected Neon branch.
 
-- Keep `prisma.config.ts` for Merchize SQLite.
-- Extend the root `prisma.config.ts` so it selects the correct datasource URL based on `--schema`.
-- Require `--schema` explicitly for every Prisma command. Do not let the config guess.
-- For PayPal ledger, run Prisma commands explicitly with `--schema`.
-
-## Generate PayPal ledger client
-
-```bash
-yarn prisma generate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
-```
-
-## Create migration (development)
-
-```bash
-yarn prisma migrate dev \
-  --schema prisma/shop/paypal/paypalTXLedger.schema.prisma \
-  --name init_paypal_tx_ledger
-```
+| Intended operation | Command | Effect |
+| --- | --- | --- |
+| Generate the Merchize catalog client | `yarn merchize-offline-catalog:generate` | Writes client code for the catalog's SQLite schema. |
+| Generate the PayPal ledger client | `yarn prisma:paypalTxLedger:generate:dev` or `yarn prisma:paypalTxLedger:generate:prod` | Selects the corresponding branch configuration and writes client code locally. Generation leaves the database schema unchanged. |
+| Create a development migration | `yarn prisma:paypalTxLedger:migrate:dev` | Creates migration SQL for ledger schema changes and applies pending migrations to the development database. Append `--name <description>` to name the new migration. |
+| Apply a reviewed production migration | `yarn prisma:paypalTxLedger:migrate:deploy:prod` | Applies pending, checked-in ledger migrations directly to the configured production database. Use during an approved deployment after checking the [target's migration status](#check-migration-status-before-considering-deployment). |
 
 ## P0.2 additive canonical snapshot migration
 
@@ -695,6 +685,9 @@ production up to date with all 13 migrations. Repeat target-selected status befo
 
 ## Check migration status before considering deployment
 
+Run the status command for the target under review. It compares the local migration history
+with the selected database and reports pending migrations or discrepancies.
+
 ```bash
 PAYPAL_TX_LEDGER_NEON_BRANCH=dev yarn prisma migrate status \
   --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
@@ -708,14 +701,14 @@ migration or alter history to satisfy an older guide checkpoint.
 
 ## Inspect / validate
 
+From the repository root with the development connection configured, validate the ledger
+schema to report any errors. Use the second command when you intend to reformat the schema
+file on disk.
+
 ```bash
-yarn prisma validate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
-yarn prisma format --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
+PAYPAL_TX_LEDGER_NEON_BRANCH=dev yarn prisma validate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
+PAYPAL_TX_LEDGER_NEON_BRANCH=dev yarn prisma format --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
 ```
-
-This avoids conflicts with:
-
-- `prisma.config.ts` (Merchize / SQLite)
 
 ---
 
@@ -2869,30 +2862,26 @@ At this point:
 
 # 27) Package Scripts (no extra Prisma config file)
 
-Use the existing Prisma 7 scripts, which explicitly select the schema and PayPal database branch.
-The CLI and client are pinned to version `7.10.1` in `package.json`.
-
-```json
-{
-  "scripts": {
-    "merchize-offline-catalog:generate": "prisma generate --schema prisma/shop/merchize/priceCatalog.prisma",
-    "prisma:paypalTxLedger:generate:dev": "PAYPAL_TX_LEDGER_NEON_BRANCH=dev prisma generate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma",
-    "prisma:paypalTxLedger:generate:prod": "PAYPAL_TX_LEDGER_NEON_BRANCH=prod prisma generate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma",
-    "prisma:paypalTxLedger:migrate:dev": "PAYPAL_TX_LEDGER_NEON_BRANCH=dev prisma migrate dev --schema prisma/shop/paypal/paypalTXLedger.schema.prisma",
-    "prisma:paypalTxLedger:migrate:deploy:prod": "PAYPAL_TX_LEDGER_NEON_BRANCH=prod prisma migrate deploy --schema prisma/shop/paypal/paypalTXLedger.schema.prisma"
-  }
-}
-```
-
-Why this is safe:
-
-- Both flows use the shared `prisma.config.ts`; its schema selector requires `--schema`.
-- The catalog targets SQLite, and PayPal scripts explicitly select the Neon dev or production branch.
-- Keep production migrations separate from local validation and client generation.
+[`package.json`](../package.json) contains the script definitions and pins the Prisma CLI and
+client versions. See [Prisma commands](#8-prisma-commands-no-separate-prisma-config-file)
+for each command's target and effects.
 
 ---
 
 # 28) Testing Matrix (local/sandbox/live)
+
+## Offline payment reconciliation
+
+Extend the [payment reconciliation suite](../src/lib/paypal/txLedger/paymentReconciliationLedgerTransitions.test.ts)
+for changes to payment evidence or ledger transitions. From the repository root, this command runs
+the transition cases offline. Each case should pass. Use another `describe` name from the same
+file to select a different section.
+
+```sh
+node --require next/dist/server/node-environment --conditions=react-server --import tsx \
+  --test --test-name-pattern='^PayPal reconciliation transitions$' \
+  src/lib/paypal/txLedger/paymentReconciliationLedgerTransitions.test.ts
+```
 
 ## Local dev (no reliable webhook)
 

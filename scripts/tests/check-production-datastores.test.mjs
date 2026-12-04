@@ -143,3 +143,16 @@ test('failure messages omit connection-string details and leave databases unchan
   );
   assert.deepEqual(reports, []);
 });
+
+test('User Security is optional and uses the same read-only connection rules when configured', () => {
+  assert.equal(resolveDatastores(environment).connections.userSecurity, undefined);
+  assert.equal(resolveDatastores({
+    ...environment,
+    NEON_USER_SECURITY_POOLED_URL: neonUrl,
+    NEON_USER_SECURITY_URL: 'ignored-direct-url',
+  }).connections.userSecurity, neonUrl);
+  assert.throws(() => resolveDatastores({
+    ...environment,
+    NEON_USER_SECURITY_URL: `${neonUrl}&schema=other`,
+  }));
+});

@@ -1,21 +1,24 @@
 'use client';
 
 import Image from 'next/image';
-import { useContext, useEffect, useMemo, useState, type ComponentType } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { ProductDetailsContext } from '..';
 import type {
   BasicProductInterface,
   ProductVariantsInterface,
 } from '@/lib/merchizeStorefront/productTypes';
-import { imagePreventDefaults, mainGalleryImageProps } from './galleryShared';
+import { imagePreventDefaults } from './galleryShared';
+import GalleryPhoto from './GalleryPhoto';
 import { useCurrentVariant } from '../currentVariantStore';
 import { resolveProductGalleryImages } from '@/lib/merchizeStorefront/imageUrls';
 import styles from '../ProductDetails.module.css';
+import photoStyles from './GalleryPhoto.module.css';
 
 type ProductImageGalleryProps = {
   productMetaData?: BasicProductInterface['data'];
   initialImageUrls?: string[];
   initialOpen?: boolean;
+  initialIndex?: number;
 };
 
 type InteractiveGalleryComponent = ComponentType<ProductImageGalleryProps>;
@@ -34,18 +37,20 @@ function ProductImageGalleryPreview({
   productMetaData,
   initialImageUrls,
   onOpenFullscreen,
-  onRequestInteractive,
+  onSwipe,
   onShare,
   productVariants,
 }: ProductImageGalleryProps & {
   onOpenFullscreen: () => void;
-  onRequestInteractive: () => void;
+  onSwipe: (index: number) => void;
   onShare: () => void;
   productVariants?: ProductVariantsInterface['data'];
 }) {
   const images = resolveInitialImages(productMetaData, initialImageUrls, productVariants);
   const firstImageSrc = images[0];
   const title = productMetaData?.title || 'Product image';
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const didSwipe = useRef(false);
 
   return (
     <div className={styles.galleryPanel} id='mainGallery'>
@@ -72,29 +77,44 @@ function ProductImageGalleryPreview({
       <div className={styles.galleryMainColumn}>
         <div className={styles.mainStage}>
           <div
-            className={styles.mainImageFrame}
-            role='button'
-            tabIndex={0}
-            aria-label='Open product image gallery'
-            onPointerDown={onRequestInteractive}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                onOpenFullscreen();
-              }
+            className={
+              images.length > 1
+                ? `${styles.mainImageFrame} ${photoStyles.swipePreview}`
+                : styles.mainImageFrame
+            }
+            onPointerDown={() => {
+              didSwipe.current = false;
+            }}
+            onTouchStart={(event) => {
+              const touch = event.touches.length === 1 ? event.touches[0] : null;
+              touchStart.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+            }}
+            onTouchCancel={() => {
+              touchStart.current = null;
+            }}
+            onTouchEnd={(event) => {
+              const start = touchStart.current;
+              touchStart.current = null;
+              if (!start || images.length < 2) return;
+              const touch = event.changedTouches[0];
+              const dx = touch.clientX - start.x;
+              const dy = touch.clientY - start.y;
+              if (Math.abs(dx) < 44 || Math.abs(dx) <= Math.abs(dy)) return;
+              didSwipe.current = true;
+              onSwipe(dx < 0 ? 1 : images.length - 1);
+            }}
+            onClickCapture={(event) => {
+              // A touch swipe must not also trigger the photo button's click.
+              if (event.detail && didSwipe.current) event.stopPropagation();
             }}
           >
             {firstImageSrc ? (
-              <Image
-                {...imagePreventDefaults}
-                {...mainGalleryImageProps}
-                priority
-                fetchPriority='high'
-                loading='eager'
-                className={styles.mediaFill}
-                fill
+              <GalleryPhoto
+                key={firstImageSrc}
                 src={firstImageSrc}
                 alt={title}
+                priority
+                onOpenFullscreen={onOpenFullscreen}
               />
             ) : (
               <div className='grid size-full place-items-center text-sm text-white/60'>
@@ -105,24 +125,6 @@ function ProductImageGalleryPreview({
         </div>
 
         <div className='grid min-w-[30px] grid-cols-3 gap-6 sm:grid-cols-1 sm:gap-8'>
-          <button
-            type='button'
-            name='Fullscreen button'
-            aria-label='Open fullscreen'
-            className='grid h-10 w-[30px] place-items-center bg-transparent p-0'
-            onClick={onOpenFullscreen}
-          >
-            <svg width='26' height='26' viewBox='0 0 26 26' fill='none' aria-hidden='true'>
-              <path
-                d='M24.4 1H15.5M24.4 1v8.8M24.4 1l-9.2 9.2M1.3 15.8v8.8m0 0h8.9m-8.9 0 9.3-9.3'
-                stroke='currentColor'
-                strokeWidth='2'
-                strokeLinecap='round'
-                strokeLinejoin='round'
-              />
-            </svg>
-          </button>
-
           <button
             type='button'
             name='Share Product button'
@@ -159,6 +161,7 @@ export const ProductImageGallery: React.FC<ProductImageGalleryProps> = ({
   );
   const [interactiveRequested, setInteractiveRequested] = useState(false);
   const [openInteractiveOnLoad, setOpenInteractiveOnLoad] = useState(false);
+  const [interactiveStartIndex, setInteractiveStartIndex] = useState(0);
   const [InteractiveGallery, setInteractiveGallery] = useState<InteractiveGalleryComponent | null>(
     null,
   );
@@ -203,7 +206,10 @@ export const ProductImageGallery: React.FC<ProductImageGalleryProps> = ({
           setOpenInteractiveOnLoad(true);
           setInteractiveRequested(true);
         }}
-        onRequestInteractive={() => setInteractiveRequested(true)}
+        onSwipe={(index) => {
+          setInteractiveStartIndex(index);
+          setInteractiveRequested(true);
+        }}
         onShare={() => {
           void shareProduct(metadata?.title ?? 'Product');
         }}
@@ -219,6 +225,7 @@ export const ProductImageGallery: React.FC<ProductImageGalleryProps> = ({
       productMetaData={metadata}
       initialImageUrls={stableInitialImageUrls}
       initialOpen={openInteractiveOnLoad}
+      initialIndex={interactiveStartIndex}
     />
   );
 };

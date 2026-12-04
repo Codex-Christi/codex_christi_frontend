@@ -1,4 +1,5 @@
-import { getShopSiteUrl } from '@/lib/siteBaseUrls.server';
+import { getShopSiteBaseUrl, getShopSiteUrl, readRuntimeSiteOrigins } from '@/lib/siteBaseUrls.server';
+import { isMainSiteHostname } from '@/lib/siteBaseUrls';
 import { buildShopEmailLayout } from './layout';
 
 export type ShopVerificationPurpose = 'checkout' | 'checkout-recovery' | 'order-link';
@@ -40,10 +41,18 @@ const verificationCopy = {
 
 const senderName = 'Codex Christi Shop';
 
+// The shop domain serves these pages at the root; the main site and local app use /shop.
+function orderEmailUrl(path: string) {
+  const base = new URL(getShopSiteBaseUrl());
+  const sharedSite =
+    isMainSiteHostname(base.hostname, readRuntimeSiteOrigins()) ||
+    ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
+  if (!sharedSite && base.pathname.replace(/\/$/u, '') === '/shop') return base.origin + path;
+  return getShopSiteUrl(sharedSite && base.pathname === '/' ? '/shop' + path : path);
+}
+
 function orderConfirmationUrl(orderToken: string, confirmationUrl?: string) {
-  return confirmationUrl ?? getShopSiteUrl(
-    `/shop/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
-  );
+  return confirmationUrl ?? orderEmailUrl(`/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`);
 }
 
 export function buildShopVerificationEmail({
@@ -143,8 +152,10 @@ export type ShopFulfillmentNotice = keyof typeof lifecycleCopy;
 export function buildShopFulfillmentMilestoneEmail(
   notice: ShopFulfillmentNotice,
   orderToken: string,
-  confirmationUrl?: string,
+  urls?: { confirmationUrl: string; trackingUrl: string },
 ) {
+  if (!orderToken?.trim()) throw new Error('An order reference is required.');
+  const showTracking = notice === 'tracking' || notice === 'shipment' || notice === 'delivery';
   const { heading, message } = lifecycleCopy[notice];
   return {
     senderName,
@@ -155,8 +166,12 @@ export function buildShopFulfillmentMilestoneEmail(
       heading,
       paragraphs: [message],
       action: {
-        label: 'View your order',
-        href: orderConfirmationUrl(orderToken, confirmationUrl),
+        label: showTracking ? 'View delivery updates' : 'View your order',
+        href: (showTracking ? urls?.trackingUrl : urls?.confirmationUrl) ?? orderEmailUrl(
+          showTracking
+            ? `/track-order?reference=${encodeURIComponent(orderToken)}`
+            : `/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
+        ),
       },
       footerText: 'For your privacy, you may need to verify access before viewing your order.',
     }),

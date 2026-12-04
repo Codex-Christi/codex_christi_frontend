@@ -20,6 +20,7 @@ test('development order mail uses the test inbox and the matching app origin', (
     recipient: 'test-inbox@example.test',
     test: true,
     confirmationUrl: 'http://localhost:3001/shop/checkout/confirmation/fixture%2F1?view=details',
+    trackingUrl: 'http://localhost:3001/shop/track-order?reference=fixture%2F1',
   });
   assert.equal(resolve({
     ...dev,

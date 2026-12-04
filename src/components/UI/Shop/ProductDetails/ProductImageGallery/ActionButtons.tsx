@@ -14,13 +14,7 @@ type IdleWindow = Window & {
   cancelIdleCallback?: (handle: number) => void;
 };
 
-export default function ActionButtons({
-  productTitle,
-  setOpen,
-}: {
-  productTitle: string;
-  setOpen: (bool: boolean) => void;
-}) {
+export default function ActionButtons({ productTitle }: { productTitle: string }) {
   const { id } = useParams();
   const productId = typeof id === 'string' ? id : null;
 
@@ -81,30 +75,8 @@ export default function ActionButtons({
     return () => window.clearTimeout(timeoutId);
   }, [getWishlist, isAuthenticated]);
 
-  /* Action buttons (share / wishlist / inspect) */
   return (
-    // Fullscreen button
     <div className='grid min-w-[30px] grid-cols-3 gap-6 sm:grid-cols-1 sm:gap-8'>
-      <Button
-        name='Fullsreen button'
-        aria-label='Open fullscreen'
-        onClick={() => setOpen(true)}
-        className='h-10 w-[30px] p-0 bg-transparent'
-      >
-        <svg width='26' height='26' viewBox='0 0 26 26' fill='none'>
-          <path
-            d='M24.5801 1.03334C24.5272 1.01147 24.4711 1 24.4147 1H15.513C15.2736 1 15.0798 1.19375 15.0798 1.43318C15.0798 1.67261 15.2736 1.86636 15.513 1.86636H23.369L14.8378 10.3975C14.6686 10.5667 14.6686 10.8408 14.8378 11.0101C14.9225 11.0947 15.0333 11.137 15.1441 11.137C15.2549 11.137 15.3658 11.0947 15.4504 11.0101L23.9815 2.4789V10.1649C23.9815 10.4043 24.1753 10.598 24.4147 10.598C24.6542 10.598 24.8479 10.4043 24.8479 10.1649V1.43318C24.8479 1.37684 24.8364 1.32068 24.8146 1.2678C24.7707 1.16165 24.6863 1.07723 24.5801 1.03334Z'
-            fill='white'
-            stroke='white'
-          />
-          <path
-            d='M1.28083 15.6287C1.0414 15.6287 0.847656 15.8224 0.847656 16.0618V24.5668C0.847656 24.6231 0.859131 24.6793 0.881022 24.7322C0.924885 24.8383 1.00933 24.9227 1.11538 24.9666C1.16831 24.9885 1.22447 24.9999 1.28083 24.9999H10.2393C10.4787 24.9999 10.6724 24.8062 10.6724 24.5668C10.6724 24.3273 10.4787 24.1336 10.2393 24.1336H2.32655L10.9427 15.5174C11.112 15.3482 11.112 15.0741 10.9427 14.9049C10.7735 14.7357 10.4994 14.7357 10.3302 14.9049L1.71401 23.521V16.0618C1.71401 15.8224 1.52027 15.6287 1.28083 15.6287Z'
-            fill='white'
-            stroke='white'
-          />
-        </svg>
-      </Button>
-
       {/* Favorite Button */}
       {isAuthenticated && (
         <Button

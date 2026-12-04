@@ -1,8 +1,11 @@
 'use client';
 import type { ProductResult } from '@/lib/merchizeStorefront/productTypes';
-import { createContext, useContext, FC, ReactNode, useMemo } from 'react';
+import { createContext, useContext, FC, ReactNode, useEffect, useMemo } from 'react';
 import dynamic from 'next/dynamic';
+import { useHasMounted } from '@/lib/hooks/useHasMounted';
 import { useProductVariants } from '@/lib/hooks/shopHooks/products/variants/useProductVariants';
+import { getDefaultISO3 } from '@/lib/utils/shop/geo/getDefaultISO3.client';
+import { useCurrencyCookie } from '@/lib/utils/shop/globalFXProductPrice/currencyCookieStore';
 import type { ProductUnavailabilityReason } from '@/lib/merchizeStorefront/destinationAvailability';
 import type { ProductOptionLayoutGroup } from '@/lib/merchizeStorefront/productOptionLayout';
 
@@ -51,6 +54,17 @@ export const ProductDetailsProvider: FC<ProductDetailsProps> = ({
   children,
   optionLayoutHints = EMPTY_OPTION_LAYOUT,
 }) => {
+  const hasMounted = useHasMounted();
+  const storedCountry = useCurrencyCookie((state) => state.iso3);
+  const hasSavedCountry = useCurrencyCookie((state) => state.updatedAt > 0);
+  const initializeDeliveryCountry = useCurrencyCookie((state) => state.initializeDeliveryCountry);
+  const initialCountry = hasMounted && !hasSavedCountry ? getDefaultISO3() : storedCountry;
+  const countryReady = initialCountry === storedCountry;
+
+  useEffect(() => {
+    if (!countryReady) initializeDeliveryCountry(initialCountry);
+  }, [countryReady, initialCountry, initializeDeliveryCountry]);
+
   const {
     variants: productVariants,
     isLoading,
@@ -59,8 +73,9 @@ export const ProductDetailsProvider: FC<ProductDetailsProps> = ({
     countryName: deliveryCountryName,
     unavailabilityReason,
     retry: retryVariants,
-  } = useProductVariants(productId, true);
-  const variantLoadState: VariantLoadState = isLoading ? 'loading' : error ? 'error' : 'ready';
+  } = useProductVariants(productId, countryReady, { reuseInitialPageRequest: true });
+  const variantLoadState: VariantLoadState =
+    !countryReady || isLoading ? 'loading' : error ? 'error' : 'ready';
   const variantLoadError = error?.message ?? null;
 
   const contextValue = useMemo<ProductDetailsContextValue>(

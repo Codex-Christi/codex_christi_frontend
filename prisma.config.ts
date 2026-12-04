@@ -12,6 +12,7 @@ const root = __dirname;
 // ── Schema paths ──────────────────────────────────────────────
 const schemas = {
   adminOpsLedger: path.join(root, 'prisma', 'adminOpsLedger', 'adminOpsLedger.schema.prisma'),
+  userSecurity: path.join(root, 'prisma', 'userSecurity', 'userSecurity.schema.prisma'),
   merchize: path.join(root, 'prisma', 'shop', 'merchize', 'priceCatalog.prisma'),
   paypal: path.join(root, 'prisma', 'shop', 'paypal', 'paypalTXLedger.schema.prisma'),
   merchizeFulfillmentOps: path.join(
@@ -56,6 +57,21 @@ function resolveCatalogDbUrl(): string {
 }
 
 function resolve(): { schema: string; url: string } {
+  if (schemaPath === schemas.userSecurity) {
+    const configuredUrl =
+      process.env.NEON_USER_SECURITY_URL?.trim() ||
+      process.env.NEON_USER_SECURITY_POOLED_URL?.trim();
+    const localSchemaOperation = ['generate', 'validate', 'format'].includes(process.argv[2]);
+    if (!configuredUrl && !localSchemaOperation)
+      throw new Error(
+        'User Security database operations require NEON_USER_SECURITY_URL or NEON_USER_SECURITY_POOLED_URL.',
+      );
+    return {
+      schema: './prisma/userSecurity/userSecurity.schema.prisma',
+      url: configuredUrl || 'postgresql://user:password@localhost:5432/user_security?schema=public',
+    };
+  }
+
   if (schemaPath === schemas.adminOpsLedger) {
     return {
       schema: './prisma/adminOpsLedger/adminOpsLedger.schema.prisma',

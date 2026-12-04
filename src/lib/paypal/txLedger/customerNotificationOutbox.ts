@@ -12,6 +12,8 @@ import {
 import { customerAddressCorrectionState } from '@/lib/shop/checkout/customerAddressCorrection';
 import { getCanonicalPaymentProjectionState } from './canonicalPaymentProjectionState';
 import { isAcceptedDjangoFulfillmentProcessResponse } from './fulfillmentProcessResponse';
+import { customerNoticeEvidence } from '@/lib/merchizeFulfillmentOps/customerNoticeEvidence';
+import { requestDidNotReachMailService } from './mailSubmission';
 
 const DEFAULT_PENDING_SEND_LIMIT = 25;
 const MAX_AUTOMATIC_ATTEMPTS = 3;
@@ -80,14 +82,6 @@ function getCustomerNotificationOutboxDelegate(db: CustomerNotificationDb = payp
 
 function normalizeEmail(email: string) {
   return email.trim().toLowerCase();
-}
-
-function requestDidNotReachMailService(error: unknown) {
-  const cause = error instanceof Error ? error.cause : null;
-  const readCode = (value: unknown) =>
-    value && typeof value === 'object' && 'code' in value ? value.code : null;
-  return ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']
-    .includes(String(readCode(cause) ?? readCode(error)));
 }
 
 export async function enqueueCustomerFulfillmentPushVerifiedNotification(props: EnqueueCustomerFulfillmentPushVerifiedProps) {
@@ -219,7 +213,7 @@ async function sendCustomerNotificationRow(
     data: { status: CUSTOMER_NOTIFICATION_STATUS.SENDING, lastAttemptAt: new Date() },
   });
   if (claimed.count !== 1) {
-    return { id: row.id, ok: false as const, error: 'The notice is already being sent or has been handled.' };
+    return { id: row.id, ok: false as const, skipped: true, error: 'The notice is already being sent or has been handled.' };
   }
 
   let submitted = false;
@@ -238,12 +232,31 @@ async function sendCustomerNotificationRow(
       normalizeEmail(current.customerEmail) === row.recipient &&
       (isAddressNotice
         ? !current.processingCompletedAt && customerAddressCorrectionState(current) === 'required'
-        : current.djangoPaymentSaveCustomId &&
+        : milestone === 'received' || (current.djangoPaymentSaveCustomId &&
           isAcceptedDjangoFulfillmentProcessResponse(current.merchizeFulfillmentResponsePayload) &&
-          (milestone === 'received' || (current.status === 'completed' && current.processingCompletedAt)));
+          current.status === 'completed' && current.processingCompletedAt));
     if (!stillEligible) {
       await outbox.update({ where: { id: row.id }, data: { status: CUSTOMER_NOTIFICATION_STATUS.SUPPRESSED } });
-      return { id: row.id, ok: false as const, error: 'The order no longer qualifies for this notice.' };
+      return { id: row.id, ok: false as const, suppressed: true as const, error: 'The order no longer qualifies for this notice.' };
+    }
+    if (!isAddressNotice && milestone !== 'received') {
+      let evidence = await customerNoticeEvidence(milestone ?? 'preparation', current);
+      if (evidence === 'check_shipment_notice') {
+        const shipment = await outbox.findUnique({
+          where: { dedupeKey: `${milestoneTypes.shipment}:${row.orderToken}` },
+          select: { status: true, sentAt: true },
+        });
+        // A tracking number first published after the shipment email still merits a notice.
+        evidence = shipment?.status === 'sent' && shipment.sentAt && shipment.sentAt <= row.createdAt
+          ? 'send' : shipment ? 'suppress' : 'defer';
+      }
+      if (evidence !== 'send') {
+        await outbox.update({ where: { id: row.id }, data: {
+          status: evidence === 'defer' ? CUSTOMER_NOTIFICATION_STATUS.PENDING : CUSTOMER_NOTIFICATION_STATUS.SUPPRESSED,
+          lastErrorMessage: evidence === 'defer' ? 'Waiting for current fulfillment evidence.' : null,
+        } });
+        return { id: row.id, ok: false as const, skipped: true, error: 'This update is not current.' };
+      }
     }
     const delivery = resolveOrderNotificationDelivery(row.recipient, row.orderToken);
     if (!delivery) {
@@ -258,7 +271,7 @@ async function sendCustomerNotificationRow(
     const email = isAddressNotice
       ? buildShopAddressCorrectionEmail(row.orderToken, confirmationUrl)
       : milestone
-        ? buildShopFulfillmentMilestoneEmail(milestone, row.orderToken, confirmationUrl)
+        ? buildShopFulfillmentMilestoneEmail(milestone, row.orderToken, delivery.test ? delivery : undefined)
         : buildShopFulfillmentEmail({
             customerName: delivery.test ? '' : payload.customerName,
             orderToken: payload.orderToken,
@@ -337,7 +350,9 @@ export async function sendPendingCustomerNotifications({
     where: {
       orderToken,
       OR: [
-        { status: CUSTOMER_NOTIFICATION_STATUS.PENDING },
+        { status: CUSTOMER_NOTIFICATION_STATUS.PENDING, OR: [
+          { lastAttemptAt: null }, { lastAttemptAt: { lte: new Date(Date.now() - RETRY_DELAY_MS) } },
+        ] },
         {
           status: CUSTOMER_NOTIFICATION_STATUS.FAILED,
           attemptCount: { lt: MAX_AUTOMATIC_ATTEMPTS },

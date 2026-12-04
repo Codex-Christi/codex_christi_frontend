@@ -1,36 +1,52 @@
-// Array for the Launch Merch Section
-export const launchMerchProducts = [
+type HomePageProduct = {
+  readonly image_name: string;
+  readonly img_alt: string;
+  readonly productId: string;
+  readonly usdCentsBase: number;
+};
+
+type LaunchMerchProduct = HomePageProduct & {
+  readonly avif?: { readonly version: string; readonly widths: readonly number[] };
+};
+
+// The AVIF version fingerprints the encoded files. Regenerate or remove it if the PNG changes.
+export const launchMerchProducts: readonly LaunchMerchProduct[] = [
   {
     image_name: 'launch_merch_grid_rb_hoodie.png',
+    avif: { version: '9f8a5518db94', widths: [160, 240, 310] },
     img_alt: 'Random Blessings Unisex Hoodie',
     productId: '68cf079c1581a310d9032c25',
     usdCentsBase: 4000,
   },
   {
     image_name: 'launch_merch_grid_p4C_tshirt.png',
+    avif: { version: '5d961de98d29', widths: [160, 240, 317] },
     img_alt: 'Programmer For Christ Unisex Long Sleeve T-Shirt (Zeroes and Ones)',
     productId: '68c64ec8efd818cdb12d2d21',
     usdCentsBase: 3500,
   },
   {
     image_name: 'launch_merch_grid_brand-cap.png',
+    avif: { version: '487468606e1a', widths: [160, 240, 320, 375, 400] },
     img_alt: 'Codex Patterned Black Baseball Cap (Glowing Light Logo)',
     productId: '68cfabf271d61ebcebbf415b',
     usdCentsBase: 3000,
   },
   {
     image_name: 'launch_merch_grid_brand-shirt-pink.png',
+    avif: { version: '399deb62a9c4', widths: [160, 240, 320, 332] },
     img_alt: 'Codex Christi Classic White Logo Unisex Crew-neck Sweatshirt',
     productId: '68b39ac590dbad697de11bbf',
     usdCentsBase: 4000,
   },
   {
     image_name: 'launch_merch_grid_ph4C_hoodie.png',
+    avif: { version: '6ebf871bb4ee', widths: [160, 240, 314] },
     img_alt: 'Photographer For Christ Unisex Hoodie',
     productId: '68cf0a371581a3c735032ca4',
     usdCentsBase: 4000,
   },
-] as const;
+];
 
 // Categories object
 export const categoriesObj = {
@@ -103,13 +119,6 @@ export const categoriesObj = {
     ],
   },
 } as const;
-
-type HomePageProduct = {
-  readonly image_name: string;
-  readonly img_alt: string;
-  readonly productId: string;
-  readonly usdCentsBase: number;
-};
 
 const categoryShopProducts = Object.values(categoriesObj).flatMap(
   (category): HomePageProduct[] => [...category.content],

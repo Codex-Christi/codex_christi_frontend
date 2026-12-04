@@ -25,6 +25,7 @@ import {
 } from '../checkoutReview';
 import { boundedCheckoutRequest } from '@/lib/hooks/shopHooks/checkout/boundedCheckoutRequest';
 import { resumeOriginalPayPalOrder } from '@/lib/hooks/shopHooks/checkout/originalCheckout';
+import { CheckoutRecoveryFocusContext } from '../checkoutRecoveryFocus';
 
 function checkoutInput() {
   const cart = useCartStore.getState();
@@ -34,9 +35,11 @@ function checkoutInput() {
 
 const PayPalCheckoutChildren: FC<{ mode: CheckoutOptions }> = ({ mode }) => {
   const { review, onPaymentError, originalCheckout } = useContext(CheckoutPaymentReviewContext);
+  const requestStatusFocus = useContext(CheckoutRecoveryFocusContext);
   const { isFinalizingPayment, mainPayPalApproveCallback } =
     usePayPalTXApproveCallback(onPaymentError);
   const providerAttempt = useRef<CheckoutAttempt | null>(null);
+  const providerStatusFocus = useRef<(() => void) | null>(null);
   const creating = useRef<{ paymentSource?: 'paypal'; operation: Promise<string> } | null>(null);
 
   const createOrder = useCallback(
@@ -64,6 +67,7 @@ const PayPalCheckoutChildren: FC<{ mode: CheckoutOptions }> = ({ mode }) => {
             await flushCheckoutStorage('paypal-intent-store');
             if (!isCurrentCheckoutAttempt(attempt)) throw new Error('This checkout changed.');
             providerAttempt.current = attempt;
+            providerStatusFocus.current = () => requestStatusFocus(attempt);
             return providerId;
           } catch (error) {
             if (isCurrentCheckoutAttempt(attempt))
@@ -132,7 +136,11 @@ const PayPalCheckoutChildren: FC<{ mode: CheckoutOptions }> = ({ mode }) => {
           await flushCheckoutStorage('paypal-intent-store');
           if (!isCurrentCheckoutAttempt(attempt))
             throw new Error('This checkout has changed. Please review it again.');
-          providerAttempt.current = captureCheckoutAttempt(payload.data.orderToken);
+          const preparedAttempt = captureCheckoutAttempt(payload.data.orderToken);
+          providerAttempt.current = preparedAttempt;
+          providerStatusFocus.current = preparedAttempt
+            ? () => requestStatusFocus(preparedAttempt)
+            : null;
           return payload.data.paypalOrderId;
         } catch (error) {
           if (
@@ -158,7 +166,7 @@ const PayPalCheckoutChildren: FC<{ mode: CheckoutOptions }> = ({ mode }) => {
       );
       return operation;
     },
-    [mode, review, onPaymentError, originalCheckout],
+    [mode, review, onPaymentError, originalCheckout, requestStatusFocus],
   );
 
   const handlePayPalCancel = useCallback(() => {
@@ -167,6 +175,9 @@ const PayPalCheckoutChildren: FC<{ mode: CheckoutOptions }> = ({ mode }) => {
     onPaymentError(
       'The PayPal window was closed. Check the payment status above before trying again.',
     );
+    const restoreFocus = providerStatusFocus.current;
+    providerStatusFocus.current = null;
+    restoreFocus?.();
   }, [onPaymentError]);
 
   return (

@@ -1,0 +1,42 @@
+{
+  "date": "2026-10-29",
+  "environment": "Isolated local production build, Next.js 16.4.3 Turbopack; not a production latency benchmark",
+  "cacheSeconds": 604800,
+  "dimensions": { "width": 1200, "height": 630 },
+  "products": [
+    { "id": "68ce4f301581a3330802f9b6", "bytes": 223070, "coldMs": 553, "warmMs": 3 },
+    { "id": "68cf4e6371d61e390dbf2a73", "bytes": 206882, "coldMs": 270, "warmMs": 2 },
+    { "id": "69426154836110f3e6e856cf", "bytes": 220226, "coldMs": 362, "warmMs": 2 }
+  ],
+  "dynamicProduct": {
+    "fixture": "Copied snapshot with an ID absent from the curated list and manifest; no public-directory photo added",
+    "titleAndPhotoUpdated": true,
+    "variantImagePrecedencePreserved": true,
+    "photoSSIMAgainstLosslessReference": 0.996477
+  },
+  "invalidation": {
+    "globalResetChangedOtherProductUrls": true,
+    "unchangedContentRegeneratedIdentically": true,
+    "oldVersionRedirectedToCurrent": true,
+    "resetMarkerSurvivedFixtureRestart": true,
+    "privateAndMissingProductImagesReturned404": true,
+    "untrustedOriginReturned500WithoutCacheHitTwice": true
+  },
+  "browserChecks": {
+    "productDomains": ["codexchristi.shop", "codexchristi.org/shop"],
+    "viewports": ["390x844 DPR2", "1440x1000 DPR1"],
+    "productAndNavigationCasesPassed": 4,
+    "adminControls": "Isolated copy of the actual client UI with a reset-action stub and real admin CSS; no real admin session or live admin mutation",
+    "controlsPassed": ["first click", "Enter", "Escape", "cancel", "pending", "success", "error", "retry", "no horizontal overflow"],
+    "freshMobileAndDesktopContextsReceivedSameServerCacheHit": true
+  },
+  "proxyChecks": {
+    "engine": "Docker Nginx 1.30.6",
+    "fullProductionTemplateSyntax": "passed with disposable certificates and upstreams",
+    "shopAndParentDomainVersionedImages": "200 then proxy HIT",
+    "alreadyPrefixedShopDomainAlias": "200, no double prefix",
+    "cacheControlHeadersPerResponse": 1,
+    "cacheControl": "public, max-age=0, s-maxage=604800, must-revalidate"
+  },
+  "verification": { "yarnLint": "passed", "yarnTypeCheck": "passed", "isolatedTurbopackBuild": "passed", "existingStorefrontTests": "126/126 passed" }
+}

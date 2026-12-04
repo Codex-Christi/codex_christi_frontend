@@ -151,7 +151,7 @@ function buildResult({
 }
 
 export function createStorefrontVerificationContext(
-  options: { forceRefresh?: boolean; signal?: AbortSignal } = {},
+  options: { forceRefresh?: boolean; signal?: AbortSignal; persistCatalogEvidence?: boolean } = {},
 ) {
   const catalog = createDemandCatalogResolver(options);
   const products = new Map<string, Promise<StrictLiveStorefrontProductDetails>>();

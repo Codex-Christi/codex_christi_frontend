@@ -18,11 +18,15 @@ import { canonicalReviewItemsHash } from '@/lib/shop/checkout/checkoutReviewLine
 function preserveTestState(t: TestContext) {
   const previousClient = global.__paypalTxLedger__;
   const previousSecret = process.env.SESSION_SECRET;
+  const previousMode = process.env.PAYPAL_PAYMENT_MODE;
   process.env.SESSION_SECRET = 'address-review-boundary-test-secret-at-least-32-bytes';
+  process.env.PAYPAL_PAYMENT_MODE = 'sandbox';
   t.after(() => {
     global.__paypalTxLedger__ = previousClient;
     if (previousSecret === undefined) delete process.env.SESSION_SECRET;
     else process.env.SESSION_SECRET = previousSecret;
+    if (previousMode === undefined) delete process.env.PAYPAL_PAYMENT_MODE;
+    else process.env.PAYPAL_PAYMENT_MODE = previousMode;
   });
 }
 
@@ -57,6 +61,7 @@ function canonicalIntent() {
   });
   return {
     orderToken: 'example-order',
+    paypalPaymentMode: 'sandbox',
     userId: null,
     paypalOrderId: 'example-provider-order',
     paypalAuthorizationId: 'example-authorization',

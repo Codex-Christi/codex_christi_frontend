@@ -10,11 +10,14 @@ import {
 } from '@/lib/shop/checkout/serverRequest';
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ orderToken: string }> },
 ) {
   try {
-    const checkout = await getOriginalCheckout((await params).orderToken);
+    const checkout = await getOriginalCheckout(
+      (await params).orderToken,
+      new URL(request.url).searchParams.get('restore') === '1',
+    );
     return NextResponse.json({ checkout }, { headers: checkoutPrivateHeaders });
   } catch (error) {
     return checkoutRequestFailure(error);

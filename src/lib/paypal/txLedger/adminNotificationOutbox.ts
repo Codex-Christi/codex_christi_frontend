@@ -1,4 +1,5 @@
 import 'server-only';
+import { requestDidNotReachMailService } from './mailSubmission';
 
 import {
   ADMIN_NOTIFICATION_RECIPIENT_GROUP_KEY,
@@ -746,6 +747,12 @@ async function sendAdminRecoveryNotificationRow(
     return { id: row.id, ok: false as const, error: 'Missing recipient email.' };
   }
 
+  const claim = await paypalTxLedger.adminNotificationOutbox.updateMany({
+    where: { id: row.id, attemptCount: row.attemptCount, status: { in: ['pending', 'failed'] } },
+    data: { status: 'sending', lastAttemptAt: new Date() },
+  });
+  if (claim.count !== 1) return { id: row.id, ok: false as const, skipped: true };
+
   const isPushVerified =
     row.type === ADMIN_NOTIFICATION_TYPE.PAID_ORDER_FULFILLMENT_PUSH_VERIFIED ||
     row.type === 'paid_order_fulfillment_push_accepted';
@@ -754,6 +761,7 @@ async function sendAdminRecoveryNotificationRow(
   const isPayPalLedgerWebhookDrift =
     row.type === ADMIN_NOTIFICATION_TYPE.PAYPAL_LEDGER_WEBHOOK_DRIFT;
 
+  let submitted = false;
   try {
     const { sendMailFromPrimaryAgent } = await import('@/lib/zeptomail/sendMailFromPrimaryAgent');
     const subject = isPushVerified
@@ -773,6 +781,7 @@ async function sendAdminRecoveryNotificationRow(
           )
         : buildAdminRecoveryAlertEmailHtml(row.payload as AdminRecoveryNotificationPayload);
 
+    submitted = true;
     await sendMailFromPrimaryAgent({
       emailReceipents: [
         {
@@ -799,12 +808,14 @@ async function sendAdminRecoveryNotificationRow(
 
     return { id: row.id, ok: true as const };
   } catch (error) {
-    const message = error instanceof Error ? error.message : JSON.stringify(error);
+    const uncertain = submitted && !requestDidNotReachMailService(error);
+    const message = uncertain ? 'Email submission could not be confirmed. Check ZeptoMail before retrying.'
+      : 'The email was not submitted.';
 
     await paypalTxLedger.adminNotificationOutbox.update({
       where: { id: row.id },
       data: {
-        status: ADMIN_NOTIFICATION_STATUS.FAILED,
+        status: uncertain ? 'delivery_unknown' : ADMIN_NOTIFICATION_STATUS.FAILED,
         attemptCount: { increment: 1 },
         lastAttemptAt: new Date(),
         lastErrorMessage: message,
@@ -815,11 +826,11 @@ async function sendAdminRecoveryNotificationRow(
   }
 }
 
-export async function sendPendingAdminRecoveryNotifications(limit = DEFAULT_PENDING_SEND_LIMIT) {
+export async function sendPendingAdminRecoveryNotifications(limit = DEFAULT_PENDING_SEND_LIMIT, pendingOnly = false) {
   const rows = await paypalTxLedger.adminNotificationOutbox.findMany({
     where: {
       status: {
-        in: [ADMIN_NOTIFICATION_STATUS.PENDING, ADMIN_NOTIFICATION_STATUS.FAILED],
+        in: pendingOnly ? [ADMIN_NOTIFICATION_STATUS.PENDING] : [ADMIN_NOTIFICATION_STATUS.PENDING, ADMIN_NOTIFICATION_STATUS.FAILED],
       },
     },
     orderBy: { createdAt: 'asc' },
@@ -884,15 +895,16 @@ export async function sendPendingAdminRecoveryNotificationsForOrder(orderToken: 
 }
 
 export async function resendAdminRecoveryNotification(id: string) {
-  const row = await paypalTxLedger.adminNotificationOutbox.update({
-    where: { id },
+  const reset = await paypalTxLedger.adminNotificationOutbox.updateMany({
+    where: { id, status: { not: 'sending' } },
     data: {
       status: ADMIN_NOTIFICATION_STATUS.PENDING,
       lastErrorMessage: null,
     },
   });
 
-  return sendAdminRecoveryNotificationRow(row);
+  if (!reset.count) return { id, ok: false as const, error: 'The notification is missing or already being sent.' };
+  return sendAdminRecoveryNotificationRow(await paypalTxLedger.adminNotificationOutbox.findUnique({ where: { id } }));
 }
 
 export async function suppressAdminRecoveryNotification(id: string) {

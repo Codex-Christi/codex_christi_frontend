@@ -12,6 +12,7 @@ model PaypalIntent {
   id                                 String    @id @default(cuid())
   orderToken                         String    @unique
   paypalOrderId                      String?   @unique
+  paypalPaymentMode                  String?
   paypalAuthorizationId              String?
   djangoOrderIntentUuid              String?
   djangoOrderIntentOrderId           String?
@@ -69,6 +70,7 @@ model PaypalIntent {
   @@index([djangoOrderIntentOrderId])
   @@index([djangoPaymentSaveCustomId])
   @@index([status])
+  @@index([paypalPaymentMode, updatedAt])
   @@index([createdAt])
   @@index([processingTriggerSource])
   @@index([postProcessingLockExpiresAt])

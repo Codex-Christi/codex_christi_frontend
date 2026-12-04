@@ -12,6 +12,7 @@ const generated = [
   '/app/src/lib/prisma/adminOpsLedger/generated/adminOpsLedger/client.ts',
   '/app/src/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client.ts',
   '/app/src/lib/prisma/shop/merchizeFulfillmentOps/generated/merchizeFulfillmentOps/client.ts',
+  '/app/src/lib/prisma/userSecurity/generated/userSecurity/client.ts',
 ];
 
 function verifyDelegates(client, Prisma) {
@@ -75,4 +76,4 @@ try {
   rmSync(temp, { recursive: true });
 }
 
-console.log('Checker imports, all four generated clients, SQLite native and Prisma read-only fixture=OK.');
+console.log('Checker imports, all five generated clients, SQLite native and Prisma read-only fixture=OK.');

@@ -1,52 +1,89 @@
 'use client';
 
-import { useId, useState } from 'react';
-import useSWR from 'swr';
-import Image from 'next/image';
-import { Search, RotateCw } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Search } from 'lucide-react';
 import { useShopRouter } from '@/lib/hooks/useShopRouter';
-import type { ProductSearchIndex } from '@/lib/merchizeStorefront/productSearch';
+import type { SearchSuggestionsControls } from './StorefrontSearchSuggestions';
 import styles from './StorefrontSearch.module.css';
 
-async function loadSuggestions(url: string) {
-  const [response, { createProductSearch }] = await Promise.all([
-    fetch(url),
-    import('@/lib/merchizeStorefront/productSearch'),
-  ]);
-  if (!response.ok) throw new Error('Suggestions unavailable');
-  const index: ProductSearchIndex = await response.json();
-  return { search: createProductSearch(index.products), truncated: index.truncated };
+const SEARCH_INDEX_URL = '/next-api/shop/search-index';
+type SuggestionsComponent = (typeof import('./StorefrontSearchSuggestions'))['default'];
+let suggestionsImport: Promise<SuggestionsComponent> | undefined;
+
+function loadSuggestions() {
+  if (!suggestionsImport) {
+    // Start data and code together; SWR consumes this request rather than repeating it.
+    const response = fetch(SEARCH_INDEX_URL);
+    void response.catch(() => {});
+    suggestionsImport = import('./StorefrontSearchSuggestions')
+      .then((module) => {
+        module.preloadSuggestions(SEARCH_INDEX_URL, response);
+        return module.default;
+      })
+      .catch((error) => {
+        suggestionsImport = undefined;
+        throw error;
+      });
+  }
+  return suggestionsImport;
 }
 
 export default function StorefrontSearchForm({ initialQuery = '' }: { initialQuery?: string }) {
   const [query, setQuery] = useState(initialQuery);
   const [open, setOpen] = useState(false);
   const [engaged, setEngaged] = useState(false);
-  const [active, setActive] = useState(-1);
+  const [Suggestions, setSuggestions] = useState<SuggestionsComponent | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const controlsRef = useRef<SearchSuggestionsControls>(null);
   const id = useId();
   const router = useShopRouter();
-  const { data, error, isLoading, mutate } = useSWR(
-    engaged ? '/next-api/shop/search-index' : null,
-    loadSuggestions,
-    {
-      dedupingInterval: 60_000,
-      focusThrottleInterval: 60_000,
-      revalidateOnReconnect: false,
-      shouldRetryOnError: false,
-    },
-  );
-  const suggestions = data?.search(query) ?? [];
   const expanded = open && query.trim().length > 0;
+
+  useEffect(() => {
+    if (!engaged || Suggestions || loadError) return;
+    let cancelled = false;
+    void loadSuggestions().then(
+      (component) => {
+        if (!cancelled) setSuggestions(() => component);
+      },
+      () => {
+        if (!cancelled) setLoadError(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [engaged, Suggestions, loadError]);
+
+  function engage() {
+    if (!engaged) {
+      void loadSuggestions().catch(() => {});
+      setEngaged(true);
+    }
+    setOpen(true);
+  }
 
   function navigate(productId?: string) {
     setOpen(false);
-    setActive(-1);
+    controlsRef.current?.reset();
     router.push(
       productId
         ? `/shop/product/${encodeURIComponent(productId)}`
         : `/shop/search?${new URLSearchParams({ q: query.trim() })}`,
     );
   }
+
+  const allResults = (
+    <button
+      type='button'
+      className={styles.allResults}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => navigate()}
+    >
+      <Search size={16} /> Search for &ldquo;{query.trim()}&rdquo;
+    </button>
+  );
 
   return (
     <form
@@ -62,6 +99,7 @@ export default function StorefrontSearchForm({ initialQuery = '' }: { initialQue
       }}
     >
       <input
+        ref={inputRef}
         name='q'
         type='search'
         value={query}
@@ -72,41 +110,25 @@ export default function StorefrontSearchForm({ initialQuery = '' }: { initialQue
         aria-autocomplete='list'
         aria-expanded={expanded}
         aria-controls={`${id}-suggestions`}
-        aria-activedescendant={expanded && suggestions[active] ? `${id}-${active}` : undefined}
         autoComplete='off'
         placeholder='Search products...'
-        onFocus={() => {
-          setEngaged(true);
-          setOpen(true);
-        }}
+        onFocus={engage}
         onChange={(event) => {
           setQuery(event.target.value);
-          setActive(-1);
-          setOpen(true);
+          controlsRef.current?.reset();
+          engage();
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
-          if (event.key === 'Enter' && expanded && suggestions[active]) {
-            event.preventDefault();
-            navigate(suggestions[active].id);
-          }
           if (event.key === 'Escape') {
             setOpen(false);
-            setActive(-1);
+            controlsRef.current?.reset();
           }
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
             setOpen(true);
-            if (suggestions.length)
-              setActive((index) =>
-                index < 0
-                  ? event.key === 'ArrowDown'
-                    ? 0
-                    : suggestions.length - 1
-                  : (index + (event.key === 'ArrowDown' ? 1 : suggestions.length - 1)) %
-                    suggestions.length,
-              );
           }
+          controlsRef.current?.onKeyDown(event);
         }}
       />
       <button
@@ -117,57 +139,41 @@ export default function StorefrontSearchForm({ initialQuery = '' }: { initialQue
       >
         <Search size={20} />
       </button>
-      {expanded && (
-        <div className={styles.suggestions}>
-          <ul id={`${id}-suggestions`} role='listbox' aria-label='Product suggestions'>
-            {suggestions.map((product, index) => (
-              <li
-                key={product.id}
-                id={`${id}-${index}`}
-                role='option'
-                aria-selected={index === active}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => navigate(product.id)}
-              >
-                <span className={styles.thumbnail}>
-                  {product.image && (
-                    <Image src={product.image} alt='' width={40} height={48} sizes='40px' />
-                  )}
-                </span>
-                <span>{product.title}</span>
-              </li>
-            ))}
-          </ul>
-          <div className={styles.status} role='status'>
-            {isLoading ? (
-              'Loading suggestions...'
-            ) : error ? (
-              <>
-                Suggestions unavailable.{' '}
-                <button
-                  type='button'
-                  onClick={() => void mutate()}
-                  title='Retry suggestions'
-                  aria-label='Retry suggestions'
-                >
-                  <RotateCw size={16} />
-                </button>
-              </>
-            ) : !suggestions.length ? (
-              'No suggestions.'
-            ) : data?.truncated ? (
-              'More products may appear in search results.'
-            ) : null}
+      {Suggestions ? (
+        <Suggestions
+          ref={controlsRef}
+          inputRef={inputRef}
+          indexUrl={SEARCH_INDEX_URL}
+          query={query}
+          open={expanded}
+          id={id}
+          onNavigate={navigate}
+          allResults={allResults}
+        />
+      ) : (
+        expanded && (
+          <div className={styles.suggestions}>
+            <ul id={`${id}-suggestions`} role='listbox' aria-label='Product suggestions' />
+            <div className={styles.status} role='status'>
+              {loadError ? (
+                <>
+                  Suggestions unavailable.{' '}
+                  <button
+                    type='button'
+                    onClick={() => setLoadError(false)}
+                    title='Retry suggestions'
+                    aria-label='Retry suggestions'
+                  >
+                    Try again
+                  </button>
+                </>
+              ) : (
+                'Loading suggestions...'
+              )}
+            </div>
+            {allResults}
           </div>
-          <button
-            type='button'
-            className={styles.allResults}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => navigate()}
-          >
-            <Search size={16} /> Search for &ldquo;{query.trim()}&rdquo;
-          </button>
-        </div>
+        )
       )}
     </form>
   );

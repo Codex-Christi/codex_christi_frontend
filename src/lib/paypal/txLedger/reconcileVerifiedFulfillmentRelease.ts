@@ -5,6 +5,8 @@ import { isMerchizeFulfillmentCanceled } from '@/lib/merchizeFulfillmentOps/stat
 import { getMerchizeFulfillmentOpsPrisma } from '@/lib/prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOpsPrisma';
 import { paypalTxLedger } from '@/lib/prisma/shop/paypal/paypalTxLedger';
 import { receiptObjectKey } from '@/lib/shop/orderHistory/receiptReference';
+import { getConfiguredPayPalPaymentMode } from '@/lib/paypal/ledgerWebhookConfig';
+import { isPayPalLedgerModeAllowed, payPalLedgerModeWhere } from './processingPolicy';
 import { getCanonicalPaymentProjectionState } from './canonicalPaymentProjectionState';
 import { enqueueCustomerFulfillmentPushVerifiedNotification } from './customerNotificationOutbox';
 import { isAcceptedDjangoFulfillmentProcessResponse } from './fulfillmentProcessResponse';
@@ -26,16 +28,19 @@ export async function reconcileVerifiedFulfillmentRelease(
   } = {},
 ) {
   const now = new Date();
+  const paymentMode = getConfiguredPayPalPaymentMode();
+  const modeFilter = payPalLedgerModeWhere(paymentMode);
   const ledger = deps.ledger ?? paypalTxLedger;
   const row = await ledger.paypalIntent.findFirst({
     where: {
       orderToken,
       status: { in: RECONCILABLE },
       processingCompletedAt: null,
+      AND: [modeFilter],
       OR: [{ postProcessingLockId: null }, { postProcessingLockExpiresAt: { lte: now } }],
     },
     select: {
-      orderToken: true, status: true, updatedAt: true,
+      orderToken: true, status: true, updatedAt: true, paypalPaymentMode: true,
       djangoPaymentSaveCustomId: true, djangoOrderIntentOrderId: true,
       merchizeFulfillmentResponsePayload: true,
       canonicalOrderSnapshot: true, canonicalOrderSnapshotVersion: true, canonicalOrderSnapshotHash: true,
@@ -43,7 +48,8 @@ export async function reconcileVerifiedFulfillmentRelease(
       paypalOrderId: true, customerName: true, customerEmail: true, receiptFile: true, receiptLink: true,
     },
   });
-  if (!row || !row.djangoPaymentSaveCustomId || !receiptObjectKey(row) ||
+  if (!row || !isPayPalLedgerModeAllowed(row.paypalPaymentMode, paymentMode) ||
+    !row.djangoPaymentSaveCustomId || !receiptObjectKey(row) ||
     !isAcceptedDjangoFulfillmentProcessResponse(row.merchizeFulfillmentResponsePayload)) return false;
   const payment = getCanonicalPaymentProjectionState(row);
   if (!payment.captureCompletion.ok || !payment.paymentSafeForPostProcessing) return false;
@@ -75,6 +81,7 @@ export async function reconcileVerifiedFulfillmentRelease(
         updatedAt: row.updatedAt,
         status: row.status,
         processingCompletedAt: null,
+        AND: [modeFilter],
         OR: [{ postProcessingLockId: null }, { postProcessingLockExpiresAt: { lte: now } }],
       },
       data: {

@@ -48,5 +48,9 @@ export function resolveOrderNotificationDelivery(
       `/shop/checkout/confirmation/${encodeURIComponent(orderToken)}?view=details`,
       origin,
     ).href,
+    trackingUrl: new URL(
+      `/shop/track-order?reference=${encodeURIComponent(orderToken)}`,
+      origin,
+    ).href,
   };
 }
