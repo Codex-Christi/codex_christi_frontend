@@ -110,6 +110,11 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      staged: ${{ steps.staging-evidence.outputs.staged }}
+      stage_run_attempt: ${{ steps.staging-evidence.outputs.run_attempt }}
+      proof_artifact_id: ${{ steps.staging-proof.outputs.artifact-id }}
+      proof_artifact_digest: ${{ steps.staging-proof.outputs.artifact-digest }}
     # Serialize main runs that may stage; other branches retain independent checks.
     concurrency:
       group: ${{ github.ref == 'refs/heads/main' && 'codex-christi-frontend-stage' || format('codex-christi-frontend-check-{0}', github.run_id) }}
@@ -280,6 +285,7 @@ jobs:
           printf 'transfer_and_receipt_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
           printf '%s\n' 'Frontend artifact staged. No deployment was requested or performed.'
       - name: Prepare staging evidence
+        id: staging-evidence
         if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'
         env:
           STAGE_OUTCOME: ${{ steps.stage.outcome }}
@@ -318,9 +324,12 @@ jobs:
           destination = pathlib.Path('staging-proof')
           destination.mkdir(exist_ok=True)
           (destination / 'proof.json').write_text(json.dumps(proof, indent=2) + '\n')
+          with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+              output.write(f"staged={str(staged).lower()}\nrun_attempt={proof['run_attempt']}\n")
           print(json.dumps(proof, indent=2))
           PYTHON
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: staging-proof
         if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'
         with:
           name: frontend-staging-proof-${{ github.run_id }}-${{ github.run_attempt }}
@@ -331,6 +340,34 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/codex-ssh/key" "$RUNNER_TEMP/codex-ssh/known_hosts" "$RUNNER_TEMP/frontend-release.tar.gz" "$RUNNER_TEMP/frontend-stage-receipt" "$RUNNER_TEMP/frontend-stage-response"
+      - name: Report the staged frontend candidate for review
+        if: steps.staging-evidence.outputs.staged == 'true'
+        env:
+          ARTIFACT_ID: ${{ steps.staging-proof.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.staging-proof.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json, os, pathlib, re
+          proof = json.loads(pathlib.Path('staging-proof/proof.json').read_text())
+          artifact_id = os.environ['ARTIFACT_ID']
+          artifact_digest = os.environ['ARTIFACT_DIGEST']
+          if (proof['staged'] is not True
+                  or not re.fullmatch('[1-9][0-9]*', artifact_id)
+                  or not re.fullmatch('[0-9a-f]{64}', artifact_digest)):
+              raise SystemExit('Exact staged proof artifact identity is unavailable.')
+          with pathlib.Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+              summary.write('### Leaseweb frontend candidate for owner review\n\n')
+              summary.write(f"- Commit: `{proof['revision']}`\n")
+              summary.write(f"- Staged archive: `{proof['sha256']}` ({proof['bytes']} bytes)\n")
+              summary.write(f"- Runtime image: `{proof['runtime_image']}`\n")
+              summary.write(f"- Datastore checker image: `{proof['checker_image']}`\n")
+              summary.write(f"- [Staging proof artifact {artifact_id}]({proof['run_url']}/artifacts/{artifact_id}) "
+                            f"(`sha256:{artifact_digest}`)\n\n")
+              if proof['run_attempt'] != '1':
+                  summary.write('Automatic activation needs a fresh main workflow run. '
+                                'Use the existing owner-run path for this staged attempt.\n')
+          PYTHON
       - name: Report build, verification and staging timings
         if: always()
         env:
@@ -363,3 +400,24 @@ jobs:
             echo 'An enabled BuildKit cache is not a confirmed hit; see Bake CACHED vertices and cache import/export logs.'
             echo 'A cold run can be requested using workflow_dispatch cold_build. No deployment is performed.'
           } >> "$GITHUB_STEP_SUMMARY"
+  approve-frontend:
+    name: Approve staged Leaseweb frontend
+    needs: container-build
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.repository == 'Codex-Christi/codex_christi_frontend'
+      && github.ref == 'refs/heads/main'
+      && vars.LEASEWEB_FRONTEND_APPROVAL_ENABLED == 'true'
+      && needs.container-build.result == 'success'
+      && needs.container-build.outputs.staged == 'true'
+      && github.run_attempt == '1'
+      && needs.container-build.outputs.stage_run_attempt == github.run_attempt
+      && needs.container-build.outputs.proof_artifact_id != ''
+      && needs.container-build.outputs.proof_artifact_digest != ''
+    environment: leaseweb-frontend
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record approval for Leaseweb to verify
+        run: echo 'Owner review completed. Leaseweb records the activation result after its own verification.'

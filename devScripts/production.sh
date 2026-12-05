@@ -12,33 +12,168 @@ mode=deploy
 if [[ "${1:-}" == --rollback && $# == 2 ]]; then
   mode=rollback
   restore_checkpoint="$2"
+elif [[ "${1:-}" == --approved-image-only && $# == 1 ]]; then
+  mode=image-only
 elif [[ $# != 0 ]]; then
-  echo 'Usage: production.sh [--rollback CHECKPOINT_DIRECTORY]' >&2
+  echo 'Usage: production.sh [--rollback CHECKPOINT_DIRECTORY | --approved-image-only]' >&2
   exit 2
 fi
 fail() { printf '%s\n' "$1" >&2; exit 1; }
-for tool in docker python3 flock timeout git; do
+tools=(docker python3 flock timeout)
+if [[ "$mode" != image-only ]]; then
+  tools+=(git)
+fi
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "Required deployment command unavailable: $tool"
 done
 cd "$APP_DIR"
 APP_DIR="$(pwd -P)"
-[[ "$(git rev-parse --show-toplevel)" == "$APP_DIR" ]] || fail 'Deployment directory is not the frontend repository root.'
 # Keep frontend replacement and edge verification in the shared release lock.
 [[ "$PROJECT_RELEASE_LOCK" == /* && ! -L "$PROJECT_RELEASE_LOCK" ]] || fail 'The shared project release lock must be an absolute regular-file path.'
-exec 8>"$PROJECT_RELEASE_LOCK"
+if [[ "$mode" == image-only ]]; then
+  [[ -z "$PROXY_RELOAD_SCRIPT" ]] || fail 'Image-only releases use the installed public edge checks.'
+  python3 -I -B - "$PROJECT_RELEASE_LOCK" "$APP_DIR/.deploy/deployment.lock" <<'INHERITED_LOCKS' || fail 'Image-only release requires both verified inherited release locks.'
+import os
+import stat
+import sys
+
+for fd, filename in zip((8, 9), sys.argv[1:]):
+    try:
+        inherited = os.fstat(fd)
+        current = os.stat(filename, follow_symlinks=False)
+    except OSError:
+        sys.exit(1)
+    if not (stat.S_ISREG(current.st_mode) and stat.S_IMODE(current.st_mode) == 0o600
+            and current.st_nlink == 1 and current.st_size == 0
+            and os.path.samestat(inherited, current)):
+        sys.exit(1)
+INHERITED_LOCKS
+else
+  [[ "$(git rev-parse --show-toplevel)" == "$APP_DIR" ]] || fail 'Deployment directory is not the frontend repository root.'
+  exec 8>"$PROJECT_RELEASE_LOCK"
+fi
 flock -n 8 || fail 'Another Codex Christi frontend or proxy release holds the shared project lock.'
-[[ -z "$(git status --porcelain=v1 --untracked-files=normal)" ]] || fail 'Frontend repository has uncommitted files; refusing deployment.'
+if [[ "$mode" != image-only ]]; then
+  [[ -z "$(git status --porcelain=v1 --untracked-files=normal)" ]] || fail 'Frontend repository has uncommitted files; refusing deployment.'
+fi
 [[ -f .env.production && ! -L .env.production ]] || fail 'The private runtime environment is missing or is a symlink.'
 [[ -z "$PROXY_RELOAD_SCRIPT" || ( -f "$PROXY_RELOAD_SCRIPT" && -x "$PROXY_RELOAD_SCRIPT" ) ]] || fail 'The configured proxy check script is unavailable.'
-install -d -m 700 .deploy .deploy/checkpoints
-if [[ "${DEPLOYMENT_LOCK_FD:-}" == 9 ]]; then
-  [[ /proc/$$/fd/9 -ef "$APP_DIR/.deploy/deployment.lock" ]] || fail 'Inherited deployment lock does not belong to this repository.'
-else
-  exec 9>.deploy/deployment.lock
+if [[ "$mode" != image-only ]]; then
+  install -d -m 700 .deploy .deploy/checkpoints
+  if [[ "${DEPLOYMENT_LOCK_FD:-}" == 9 ]]; then
+    [[ /proc/$$/fd/9 -ef "$APP_DIR/.deploy/deployment.lock" ]] || fail 'Inherited deployment lock does not belong to this repository.'
+  else
+    exec 9>.deploy/deployment.lock
+  fi
 fi
 flock -n 9 || fail 'Another frontend deployment holds the deployment lock.'
 valid_revision() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 valid_image() { [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]; }
+approved_inputs() {
+  python3 -I -B - "$1" "${APPROVED_COMPOSE_FILE:-}" "${APPROVED_RUNTIME_SHA256:-}" "${checkpoint:-}" <<'APPROVED_INPUTS'
+from contextlib import ExitStack
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+
+operation, approved_compose, runtime_hash, checkpoint = sys.argv[1:]
+limit = 2 * 1024 * 1024
+
+def identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+def directory(stack, path, parent=None):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    stack.callback(os.close, fd)
+    info = os.fstat(fd)
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError()
+    return fd
+
+def read_private(path, *, parent=None, installed=False, mode=None):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        if not (stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+                and not before.st_mode & 0o022 and 0 < before.st_size <= limit
+                and (not installed or before.st_uid == os.geteuid())
+                and (mode is None or stat.S_IMODE(before.st_mode) == mode)):
+            raise ValueError()
+        data = stream.read(limit + 1)
+        if (len(data) != before.st_size or identity(before) != identity(os.fstat(stream.fileno()))
+                or identity(before) != identity(os.stat(path, dir_fd=parent, follow_symlinks=False))):
+            raise ValueError()
+    return data
+
+def write_new(name, data, parent):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        os.unlink(name, dir_fd=parent)
+        raise
+
+def publish(sources, private, deploy):
+    targets = ('current-compose.yml', 'current-runtime.env', 'current.env')
+    data = [read_private(name, parent=private, installed=True, mode=0o600) for name in sources]
+    pending = []
+    def remove(temp):
+        try:
+            os.unlink(temp, dir_fd=deploy)
+        except FileNotFoundError:
+            pass
+    with ExitStack() as cleanup:
+        for contents in data:
+            name = '.release-record-' + secrets.token_hex(16)
+            write_new(name, contents, deploy)
+            pending.append(name)
+            cleanup.callback(remove, name)
+        for temporary, target in zip(pending, targets, strict=True):
+            os.replace(temporary, target, src_dir_fd=deploy, dst_dir_fd=deploy)
+            os.fsync(deploy)
+
+try:
+    with ExitStack() as stack:
+        deploy = directory(stack, '.deploy')
+        checkpoints = directory(stack, 'checkpoints', deploy)
+        if operation == 'new-checkpoint':
+            name = 'release-' + secrets.token_hex(16)
+            os.mkdir(name, 0o700, dir_fd=checkpoints)
+            os.fsync(checkpoints)
+            print(Path.cwd()/'.deploy'/'checkpoints'/name)
+            sys.exit(0)
+        private = directory(stack, Path(checkpoint).name, checkpoints)
+        if operation == 'publish':
+            publish(('candidate-compose.yml', 'runtime.env', 'candidate.env'), private, deploy)
+            sys.exit(0)
+        if operation == 'recover':
+            publish(('docker-compose.yml', 'previous-runtime.env', 'previous.env'), private, deploy)
+            sys.exit(0)
+        if not Path(approved_compose).is_absolute() or not re.fullmatch(r'[a-f0-9]{64}', runtime_hash):
+            raise ValueError()
+        compose = read_private(approved_compose, installed=True)
+        runtime = read_private('current-runtime.env', parent=deploy, installed=True)
+        if (compose != read_private('current-compose.yml', parent=deploy, installed=True)
+                or runtime != read_private('.env.production')
+                or hashlib.sha256(runtime).hexdigest() != runtime_hash):
+            raise ValueError()
+        for name, data in (('candidate-compose.yml', compose), ('runtime.env', runtime)):
+            if operation == 'capture':
+                write_new(name, data, private)
+            elif data != read_private(name, parent=private, installed=True, mode=0o600):
+                raise ValueError()
+except (OSError, ValueError):
+    sys.exit(1)
+APPROVED_INPUTS
+}
 read_release() {
   python3 - "$1" <<'RELEASE'
 import pathlib, re, sys
@@ -66,13 +201,19 @@ else
   DEPLOY_IMAGE="${DEPLOY_IMAGE:-}"
   DATASTORE_CHECK_IMAGE="${DATASTORE_CHECK_IMAGE:-}"
   valid_revision "$DEPLOY_REVISION" || fail 'DEPLOY_REVISION must be the complete verified commit SHA.'
-  [[ "$(git rev-parse HEAD)" == "$DEPLOY_REVISION" ]] || fail 'The checkout does not match the verified release.'
+  if [[ "$mode" != image-only ]]; then
+    [[ "$(git rev-parse HEAD)" == "$DEPLOY_REVISION" ]] || fail 'The checkout does not match the verified release.'
+  fi
 fi
 valid_revision "$DEPLOY_REVISION" || fail 'Invalid release revision.'
 valid_image "$DEPLOY_IMAGE" || fail 'DEPLOY_IMAGE must be an exact local Docker image ID.'
 valid_image "$DATASTORE_CHECK_IMAGE" || fail 'DATASTORE_CHECK_IMAGE must be an exact local Docker image ID.'
 export DEPLOY_REVISION DEPLOY_IMAGE DATASTORE_CHECK_IMAGE
-checkpoint="$(mktemp -d "$APP_DIR/.deploy/checkpoints/release-XXXXXXXX")"
+if [[ "$mode" == image-only ]]; then
+  checkpoint="$(approved_inputs new-checkpoint)" || fail 'Image-only release requires protected deployment and checkpoint directories.'
+else
+  checkpoint="$(mktemp -d "$APP_DIR/.deploy/checkpoints/release-XXXXXXXX")"
+fi
 log="$checkpoint/deployment.log"
 touch "$log"
 chmod 600 "$log"
@@ -81,12 +222,17 @@ write_release() {
   printf 'DEPLOY_REVISION=%s\nDEPLOY_IMAGE=%s\nDATASTORE_CHECK_IMAGE=%s\n' "$1" "$2" "$3" > "$4"
 }
 write_release "$DEPLOY_REVISION" "$DEPLOY_IMAGE" "$DATASTORE_CHECK_IMAGE" "$checkpoint/candidate.env"
-cp "$compose_file" "$checkpoint/candidate-compose.yml"
-if [[ "$mode" == rollback ]]; then
-  [[ -f "$restore_checkpoint/previous-runtime.env" ]] || fail 'Rollback runtime environment is missing.'
-  cp "$restore_checkpoint/previous-runtime.env" "$checkpoint/runtime.env"
+if [[ "$mode" == image-only ]]; then
+  approved_inputs capture || fail 'The approved Compose or runtime settings differ from the current release.'
+  compose_file="$checkpoint/candidate-compose.yml"
 else
-  cp .env.production "$checkpoint/runtime.env"
+  cp "$compose_file" "$checkpoint/candidate-compose.yml"
+  if [[ "$mode" == rollback ]]; then
+    [[ -f "$restore_checkpoint/previous-runtime.env" ]] || fail 'Rollback runtime environment is missing.'
+    cp "$restore_checkpoint/previous-runtime.env" "$checkpoint/runtime.env"
+  else
+    cp .env.production "$checkpoint/runtime.env"
+  fi
 fi
 export RUNTIME_ENV_FILE="$checkpoint/runtime.env"
 chmod 600 "$checkpoint/"*
@@ -273,12 +419,16 @@ recover_previous() {
       --env-file "$checkpoint/previous.env" -f "$checkpoint/docker-compose.yml" \
       up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 120 app >>"$log" 2>&1 || return 1
   verify_edge "$previous_revision" >>"$log" 2>&1 || return 1
-  cp "$checkpoint/previous.env" "$APP_DIR/.deploy/current.env.tmp" || return 1
-  cp "$checkpoint/docker-compose.yml" "$APP_DIR/.deploy/current-compose.yml.tmp" || return 1
-  cp "$checkpoint/previous-runtime.env" "$APP_DIR/.deploy/current-runtime.env.tmp" || return 1
-  mv "$APP_DIR/.deploy/current-compose.yml.tmp" "$APP_DIR/.deploy/current-compose.yml" || return 1
-  mv "$APP_DIR/.deploy/current-runtime.env.tmp" "$APP_DIR/.deploy/current-runtime.env" || return 1
-  mv "$APP_DIR/.deploy/current.env.tmp" "$APP_DIR/.deploy/current.env" || return 1
+  if [[ "$mode" == image-only ]]; then
+    approved_inputs recover || return 1
+  else
+    cp "$checkpoint/previous.env" "$APP_DIR/.deploy/current.env.tmp" || return 1
+    cp "$checkpoint/docker-compose.yml" "$APP_DIR/.deploy/current-compose.yml.tmp" || return 1
+    cp "$checkpoint/previous-runtime.env" "$APP_DIR/.deploy/current-runtime.env.tmp" || return 1
+    mv "$APP_DIR/.deploy/current-compose.yml.tmp" "$APP_DIR/.deploy/current-compose.yml" || return 1
+    mv "$APP_DIR/.deploy/current-runtime.env.tmp" "$APP_DIR/.deploy/current-runtime.env" || return 1
+    mv "$APP_DIR/.deploy/current.env.tmp" "$APP_DIR/.deploy/current.env" || return 1
+  fi
   echo 'Previous frontend release recovered.' >&2
 }
 finish() {
@@ -289,6 +439,9 @@ finish() {
   if [[ "$status" != 0 && "$replacement_started" == 1 && "$recovery_attempted" == 0 ]]; then
     if ! recover_previous; then
       echo 'Automatic frontend recovery did not pass; inspect the private checkpoint before any further deployment.' >&2
+      if [[ "$mode" == image-only ]]; then
+        status=70
+      fi
     fi
   fi
   if [[ "$status" != 0 ]]; then
@@ -320,8 +473,13 @@ old_values="$(read_release .deploy/current.env)" || fail 'The current release ma
 [[ "$(printf '%s\n' "$old_values" | sed -n '1p')" == "$previous_revision" && "$(printf '%s\n' "$old_values" | sed -n '2p')" == "$previous_image" ]] || fail 'The current release manifest does not match the running image.'
 previous_check_image="$(printf '%s\n' "$old_values" | sed -n '3p')"
 write_release "$previous_revision" "$previous_image" "$previous_check_image" "$checkpoint/previous.env"
-cp "$APP_DIR/.deploy/current-compose.yml" "$checkpoint/docker-compose.yml"
-cp "$APP_DIR/.deploy/current-runtime.env" "$checkpoint/previous-runtime.env"
+if [[ "$mode" == image-only ]]; then
+  cp "$checkpoint/candidate-compose.yml" "$checkpoint/docker-compose.yml"
+  cp "$checkpoint/runtime.env" "$checkpoint/previous-runtime.env"
+else
+  cp "$APP_DIR/.deploy/current-compose.yml" "$checkpoint/docker-compose.yml"
+  cp "$APP_DIR/.deploy/current-runtime.env" "$checkpoint/previous-runtime.env"
+fi
 chmod 600 "$checkpoint/previous.env" "$checkpoint/docker-compose.yml" "$checkpoint/previous-runtime.env"
 verify_edge "$previous_revision" >>"$log" 2>&1 || fail 'The current public release could not be verified.'
 
@@ -365,6 +523,9 @@ timeout --signal=TERM --kill-after=10s 90s \
 cleanup_oneoff "$check_name" datastore-check "$datastore_started"
 datastore_started=0
 
+if [[ "$mode" == image-only ]]; then
+  approved_inputs verify || fail 'The approved Compose or runtime settings changed before replacement.'
+fi
 echo 'Replacing the frontend and waiting for application readiness...'
 replacement_started=1
 compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 120 app >>"$log" 2>&1 || fail 'The replacement frontend did not become ready.'
@@ -373,11 +534,16 @@ compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-t
 
 echo 'Checking host Caddy and live Nginx on all four HTTPS names...'
 verify_edge "$DEPLOY_REVISION" >>"$log" 2>&1 || fail 'The replacement public release could not be verified.'
-cp "$checkpoint/candidate.env" "$APP_DIR/.deploy/current.env.tmp"
-cp "$checkpoint/candidate-compose.yml" "$APP_DIR/.deploy/current-compose.yml.tmp"
-cp "$checkpoint/runtime.env" "$APP_DIR/.deploy/current-runtime.env.tmp"
-mv "$APP_DIR/.deploy/current-compose.yml.tmp" "$APP_DIR/.deploy/current-compose.yml"
-mv "$APP_DIR/.deploy/current-runtime.env.tmp" "$APP_DIR/.deploy/current-runtime.env"
-mv "$APP_DIR/.deploy/current.env.tmp" "$APP_DIR/.deploy/current.env"
+if [[ "$mode" == image-only ]]; then
+  approved_inputs verify || fail 'The approved Compose or runtime settings changed during replacement.'
+  approved_inputs publish || fail 'The approved frontend release records could not be published.'
+else
+  cp "$checkpoint/candidate.env" "$APP_DIR/.deploy/current.env.tmp"
+  cp "$checkpoint/candidate-compose.yml" "$APP_DIR/.deploy/current-compose.yml.tmp"
+  cp "$checkpoint/runtime.env" "$APP_DIR/.deploy/current-runtime.env.tmp"
+  mv "$APP_DIR/.deploy/current-compose.yml.tmp" "$APP_DIR/.deploy/current-compose.yml"
+  mv "$APP_DIR/.deploy/current-runtime.env.tmp" "$APP_DIR/.deploy/current-runtime.env"
+  mv "$APP_DIR/.deploy/current.env.tmp" "$APP_DIR/.deploy/current.env"
+fi
 replacement_started=0
 printf 'Release %s is healthy.\nRecovery checkpoint: %s\n' "$DEPLOY_REVISION" "$checkpoint"

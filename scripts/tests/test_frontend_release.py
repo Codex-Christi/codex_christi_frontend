@@ -4,15 +4,21 @@ No network, Docker daemon, real database, SSH account or production file is used
 """
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import urllib.error
+import urllib.parse
+import zipfile
 
 SOURCE = Path(__file__).resolve().parents[2] / 'devScripts' / 'production.sh'
 WORKFLOW = Path(__file__).resolve().parents[2] / '.github/workflows/push-to-main.yml'
@@ -92,6 +98,8 @@ if a and a[0]=='compose':
     if 'ps' in a: print('frontend-container'); raise SystemExit(0)
     if 'run' in a:
         service=a[-1]
+        if service=='datastore-check' and s['mode']=='runtime_changed_during_preflight':
+            pathlib.Path(os.environ['APP_DIR'], '.env.production').write_text('PAYPAL_PAYMENT_MODE=live\n')
         if service=='release-settings-check' and s['mode'] in ('settings_failure_retained','settings_foreign_retained'):
             s.setdefault('checks',{})[a[a.index('--name')+1]]=service; save(); raise SystemExit(143)
         failed=(s['mode']=='settings_failure' and service=='release-settings-check') or (s['mode']=='database_failure' and service=='datastore-check')
@@ -284,6 +292,32 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn('docker load', workflow)
         self.assertNotIn('scp ', workflow)
         self.assertNotIn('release/leaseweb', workflow)
+
+    def test_owner_approval_requires_successful_main_staging_in_attempt_one(self):
+        build, approval = WORKFLOW.read_text().split('\n  approve-frontend:\n', 1)
+        for condition in (
+            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+            "github.repository == 'Codex-Christi/codex_christi_frontend'",
+            "github.ref == 'refs/heads/main'",
+            "vars.LEASEWEB_FRONTEND_APPROVAL_ENABLED == 'true'",
+            "needs.container-build.result == 'success'",
+            "needs.container-build.outputs.staged == 'true'",
+            "github.run_attempt == '1'",
+            'needs.container-build.outputs.stage_run_attempt == github.run_attempt',
+            "needs.container-build.outputs.proof_artifact_id != ''",
+            "needs.container-build.outputs.proof_artifact_digest != ''",
+        ):
+            self.assertIn(condition, approval)
+        self.assertIn('name: Approve staged Leaseweb frontend', approval)
+        self.assertIn('needs: container-build', approval)
+        self.assertIn('environment: leaseweb-frontend', approval)
+        self.assertIn('permissions: {}', approval)
+        self.assertEqual(approval.count('      - name:'), 1)
+        self.assertNotRegex(approval, r'(?im)\b(?:secrets\.|uses:|ssh|sudo|docker|curl|checkout|write:)')
+        self.assertIn('staged: ${{ steps.staging-evidence.outputs.staged }}', build)
+        self.assertIn('stage_run_attempt: ${{ steps.staging-evidence.outputs.run_attempt }}', build)
+        self.assertIn('proof_artifact_id: ${{ steps.staging-proof.outputs.artifact-id }}', build)
+        self.assertIn('proof_artifact_digest: ${{ steps.staging-proof.outputs.artifact-digest }}', build)
 
     def test_node_policy_is_version_controlled_and_images_need_no_application_environment(self):
         workflow = WORKFLOW.read_text()
@@ -539,6 +573,7 @@ print('wrong-receipt' if os.environ['BAD_RECEIPT'] == '1' else f'CODEX_RELEASE_S
             valid = f'CODEX_RELEASE_STAGED=frontend:{revision}:{digest}:10\n'
             env = dict(os.environ, RUNNER_TEMP=folder, GITHUB_SHA=revision, GITHUB_SERVER_URL='https://github.com',
                        GITHUB_REPOSITORY='fixture/frontend', GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='2',
+                       GITHUB_OUTPUT=str(root / 'output'),
                        NODE_IMAGE='docker.io/library/node@sha256:' + 'a' * 64, NODE_VERSION='26.13.1',
                        RUNTIME_IMAGE=NEW, CHECKER_IMAGE=CHECK)
             for raw, outcome, image_outcome, staged in ((valid, 'success', 'success', True),
@@ -560,6 +595,30 @@ print('wrong-receipt' if os.environ['BAD_RECEIPT'] == '1' else f'CODEX_RELEASE_S
                 self.assertEqual(proof['images_verified'], image_outcome == 'success')
                 self.assertEqual(proof.get('runtime_image'), NEW if image_outcome == 'success' else None)
                 self.assertEqual(proof.get('checker_image'), CHECK if image_outcome == 'success' else None)
+                self.assertTrue((root / 'output').read_text().endswith(
+                    f'staged={str(staged).lower()}\nrun_attempt=2\n'))
+
+    def test_staging_summary_shows_the_exact_receipt_and_artifact_for_owner_review(self):
+        body = WORKFLOW.read_text().split('      - name: Report the staged frontend candidate for review\n', 1)[1]
+        self.assertIn("if: steps.staging-evidence.outputs.staged == 'true'", body)
+        body = body.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
+        script = '\n'.join(line[10:] for line in body.splitlines()) + '\n'
+        with tempfile.TemporaryDirectory(prefix='codex-stage-summary-fixture-') as folder:
+            root = Path(folder)
+            summary = root / 'summary'
+            (root / 'staging-proof').mkdir()
+            proof = {'staged': True, 'revision': 'a' * 40, 'sha256': 'b' * 64, 'bytes': 42,
+                     'runtime_image': NEW, 'checker_image': CHECK, 'run_attempt': '2',
+                     'run_url': 'https://github.com/fixture/frontend/actions/runs/1'}
+            (root / 'staging-proof' / 'proof.json').write_text(json.dumps(proof))
+            environment = dict(os.environ, ARTIFACT_ID='23', ARTIFACT_DIGEST='d' * 64, GITHUB_STEP_SUMMARY=str(summary))
+            result = subprocess.run(['bash', '-c', script], cwd=root, env=environment,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for value in (proof['revision'], proof['sha256'], '42 bytes', NEW, CHECK,
+                          proof['run_url'] + '/artifacts/23', 'sha256:' + 'd' * 64, 'fresh main workflow run'):
+                self.assertIn(value, summary.read_text())
+
 
 
 class ReleaseTests(unittest.TestCase):
@@ -628,12 +687,16 @@ except BlockingIOError:
         path.write_text(content)
         path.chmod(0o700)
 
-    def run_release(self, mode='success', *args, native=False):
+    def run_release(self, mode='success', *args, native=False, inherit_locks=()):
         state=json.loads(self.state.read_text()); state['mode']=mode; self.state.write_text(json.dumps(state))
         env = dict(self.env)
         if native:
             env.pop('PROXY_RELOAD_SCRIPT')
-        result=subprocess.run(['bash', str(self.repo/'devScripts'/'production.sh'), *args], env=env,
+        command = ['bash', str(self.repo/'devScripts'/'production.sh'), *args]
+        if inherit_locks:
+            command = ['bash', '-ec', 'exec 8<"$1" 9<"$2"\nflock -n 8\nflock -n 9\nshift 2\nexec "$@"',
+                       'release-fixture', *inherit_locks, *command]
+        result=subprocess.run(command, env=env,
                               cwd=self.repo, text=True, capture_output=True)
         self.calls=[json.loads(s) for s in self.state.with_suffix('.calls').read_text().splitlines()] if self.state.with_suffix('.calls').exists() else []
         self.assertNotIn('PRIVATE_FIXTURE', result.stdout+result.stderr)
@@ -646,6 +709,138 @@ except BlockingIOError:
     def native_readiness(self, revision):
         return {row['host'] for row in self.public_requests()
                 if row['revision'] == revision and row['path'].startswith('/next-api/health/ready?')}
+
+    def prepare_image_only(self):
+        deploy = self.repo/'.deploy'
+        (deploy/'checkpoints').mkdir(mode=0o700)
+        locks = (Path(self.env['PROJECT_RELEASE_LOCK']), deploy/'deployment.lock')
+        for path in locks:
+            path.touch(mode=0o600)
+        self.approved_compose = self.root/'approved-compose.yml'
+        self.approved_compose.write_bytes((deploy/'current-compose.yml').read_bytes())
+        self.runtime_bytes = b'PAYPAL_PAYMENT_MODE=sandbox\nPRIVATE_FIXTURE=previous\n'
+        (self.repo/'.env.production').write_bytes(self.runtime_bytes)
+        (deploy/'current-runtime.env').write_bytes(self.runtime_bytes)
+        self.revision = 'b'*40
+        state = json.loads(self.state.read_text())
+        state['new_revision'] = self.revision
+        self.state.write_text(json.dumps(state))
+        self.env.update(APPROVED_COMPOSE_FILE=str(self.approved_compose),
+                        APPROVED_RUNTIME_SHA256=hashlib.sha256(self.runtime_bytes).hexdigest(),
+                        DEPLOY_REVISION=self.revision)
+        return locks
+
+    def old_record_symlinks(self):
+        target = self.root/'unrelated-file'
+        target.write_text('Existing content.\n')
+        links = [self.repo/'.deploy'/name for name in
+                 ('current.env.tmp', 'current-compose.yml.tmp', 'current-runtime.env.tmp')]
+        for link in links:
+            link.symlink_to(target)
+        return links, target
+
+    def assert_old_record_symlinks_preserved(self, links, target):
+        self.assertEqual(target.read_text(), 'Existing content.\n')
+        for link in links:
+            self.assertEqual(link.readlink(), target)
+        self.assertEqual(list((self.repo/'.deploy').glob('.release-record-*')), [])
+
+    def test_image_only_uses_approved_inputs_and_existing_release_checks(self):
+        locks = self.prepare_image_only()
+        links, target = self.old_record_symlinks()
+        untracked = self.repo/'unrelated-feature.ts'
+        untracked.write_text('export const pending = true;\n')
+        real_head = self.git('rev-parse', 'HEAD').stdout
+        result = self.run_release('success', '--approved-image-only', native=True, inherit_locks=locks)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertIn(f'Release {self.revision} is healthy.', result.stdout)
+        self.assertEqual(self.git('rev-parse', 'HEAD').stdout, real_head)
+        self.assertTrue(untracked.is_file())
+        self.assertEqual((self.repo/'.env.production').read_bytes(), self.runtime_bytes)
+        self.assertEqual((self.repo/'.deploy/current-runtime.env').read_bytes(), self.runtime_bytes)
+        self.assertEqual((self.repo/'.deploy/current-compose.yml').read_bytes(), self.approved_compose.read_bytes())
+        self.assert_old_record_symlinks_preserved(links, target)
+        self.assertEqual(self.native_readiness(self.revision), set(PUBLIC_HOSTS))
+        relevant = [call for call in self.calls if 'run' in call['args'] or 'up' in call['args']]
+        self.assertEqual([call['args'][-1] for call in relevant],
+                         ['release-settings-check', 'datastore-check', 'app'])
+        for call in relevant:
+            compose = Path(call['args'][call['args'].index('-f')+1])
+            self.assertEqual(compose.name, 'candidate-compose.yml')
+            self.assertEqual(compose.read_bytes(), self.approved_compose.read_bytes())
+
+    def test_image_only_refuses_missing_or_mismatched_inherited_locks(self):
+        project, deployment = self.prepare_image_only()
+        foreign = self.root/'other.lock'
+        foreign.touch(mode=0o600)
+        for inherited in ((), (foreign, deployment), (project, foreign)):
+            with self.subTest(inherited=inherited):
+                result = self.run_release('success', '--approved-image-only',
+                                          native=True, inherit_locks=inherited)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('requires both verified inherited release locks', result.stderr)
+                self.assertEqual(self.calls, [])
+
+    def test_image_only_refuses_group_writable_deploy_or_checkpoint_directory(self):
+        locks = self.prepare_image_only()
+        for name in ('.deploy', '.deploy/checkpoints'):
+            with self.subTest(directory=name):
+                folder = self.repo/name
+                prior_mode = folder.stat().st_mode & 0o777
+                folder.chmod(0o770)
+                try:
+                    result = self.run_release('success', '--approved-image-only',
+                                              native=True, inherit_locks=locks)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('requires protected deployment and checkpoint directories', result.stderr)
+                    self.assertEqual(self.calls, [])
+                    self.assertEqual(list((self.repo/'.deploy/checkpoints').iterdir()), [])
+                    self.assertEqual(folder.stat().st_mode & 0o777, 0o770)
+                finally:
+                    folder.chmod(prior_mode)
+
+    def test_image_only_refuses_runtime_drift_even_when_both_files_agree(self):
+        locks = self.prepare_image_only()
+        for name in ('.env.production', '.deploy/current-runtime.env'):
+            (self.repo/name).write_text('PAYPAL_PAYMENT_MODE=live\n')
+        result = self.run_release('success', '--approved-image-only', native=True, inherit_locks=locks)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('approved Compose or runtime settings differ', result.stderr)
+        self.assertEqual(self.calls, [])
+
+    def test_image_only_stops_for_schema_failure_or_runtime_drift_before_replacement(self):
+        locks = self.prepare_image_only()
+        for mode in ('database_failure', 'runtime_changed_during_preflight'):
+            with self.subTest(mode=mode):
+                result = self.run_release(mode, '--approved-image-only', native=True, inherit_locks=locks)
+                self.assertNotEqual(result.returncode, 0)
+                if mode == 'runtime_changed_during_preflight':
+                    self.assertIn('approved Compose or runtime settings changed before replacement', result.stderr)
+                self.assertEqual(json.loads(self.state.read_text())['current'], OLD)
+                self.assertFalse(any('up' in call['args'] for call in self.calls))
+                self.assertEqual((self.repo/'.deploy/current.env').read_text(), self.old_manifest)
+                self.state.with_suffix('.calls').unlink()
+
+    def test_image_only_recovers_prior_image_after_public_health_failure(self):
+        locks = self.prepare_image_only()
+        links, target = self.old_record_symlinks()
+        result = self.run_release('candidate_wrong_revision', '--approved-image-only',
+                                  native=True, inherit_locks=locks)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Previous frontend release recovered.', result.stderr)
+        self.assertEqual([call['image'] for call in self.calls if 'up' in call['args']], [NEW, OLD])
+        self.assertEqual((self.repo/'.deploy/current.env').read_text(), self.old_manifest)
+        self.assertEqual((self.repo/'.deploy/current-runtime.env').read_bytes(), self.runtime_bytes)
+        self.assert_old_record_symlinks_preserved(links, target)
+
+    def test_image_only_reports_failed_rollback_distinctly(self):
+        locks = self.prepare_image_only()
+        result = self.run_release('recovery_failure', '--approved-image-only',
+                                  native=True, inherit_locks=locks)
+        self.assertEqual(result.returncode, 70, result.stdout+result.stderr)
+        self.assertIn('Automatic frontend recovery did not pass', result.stderr)
+        self.assertNotIn('is healthy.', result.stdout)
+        self.assertEqual([call['image'] for call in self.calls if 'up' in call['args']], [NEW, OLD])
 
     def test_success_records_exact_release_and_config(self):
         result=self.run_release()
@@ -836,6 +1031,1046 @@ except BlockingIOError:
         self.assertEqual([call['args'][-1] for call in self.calls if 'run' in call['args']],['release-settings-check'])
         self.assertFalse(any('up' in call['args'] for call in self.calls))
         self.assertEqual(json.loads(self.state.read_text())['current'],NEW)
+
+
+class ApprovedFrontendReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = SOURCE.parents[1] / 'scripts/deployment/approved_frontend_release.py'
+        cls.release = runpy.run_path(str(path))
+
+    def setUp(self):
+        self.revision = 'c' * 40
+        self.run_id = 6401
+        self.artifact_id = 6402
+        self.receipt = {
+            'role': 'frontend', 'revision': self.revision, 'bytes': 1460, 'sha256': 'd' * 64,
+        }
+        self.policy = self.release['source_policy']({
+            'repository_id': 90, 'environment_id': 91, 'owner_id': 92,
+            'approved_after': 1760000000, 'runtime_sha256': 'e' * 64,
+            'runner_sha256': 'f' * 64, 'compose_sha256': 'a' * 64,
+            'source': dict.fromkeys(self.release['SOURCE_PATHS'], 'b' * 40),
+        })
+        self.run = {
+            'id': self.run_id, 'run_attempt': 1, 'path': self.release['WORKFLOW'],
+            'workflow_id': self.release['WORKFLOW_ID'], 'status': 'completed',
+            'conclusion': 'success', 'event': 'workflow_dispatch', 'head_branch': 'main',
+            'head_sha': self.revision, 'repository': {'id': self.policy['repository_id']},
+            'head_repository': {'id': self.policy['repository_id']},
+            'created_at': '2026-12-05T14:00:00Z',
+        }
+        self.review = {
+            'state': 'approved',
+            'environments': [{'id': self.policy['environment_id'], 'name': self.release['ENVIRONMENT']}],
+            'user': {'id': self.policy['owner_id']},
+        }
+        self.proof = {
+            **self.receipt, 'repository': self.release['REPOSITORY'], 'run_id': str(self.run_id),
+            'run_attempt': '1', 'stage_step_outcome': 'success', 'staged': True,
+            'images_verified': True, 'deployment_verified': False,
+            'runtime_image': NEW, 'checker_image': CHECK,
+        }
+        self.run_path = f'/actions/runs/{self.run_id}'
+        self.reviews_path = self.run_path + '/approvals'
+        self.artifacts_path = self.run_path + f'/artifacts?name=frontend-staging-proof-{self.run_id}-1&per_page=20'
+        self.runs_path = f'/actions/workflows/push-to-main.yml/runs?branch=main&head_sha={self.revision}&per_page=10'
+        self.jobs_path = self.run_path + '/attempts/1/jobs?per_page=30'
+        self.commit_path = f'/git/commits/{self.revision}'
+        self.tree_sha = '7' * 40
+        self.tree_path = f'/git/trees/{self.tree_sha}?recursive=1'
+        self.tree = {
+            'truncated': False,
+            'tree': [{'path': name, 'mode': '040000' if name == 'prisma' else '100644', 'sha': digest}
+                     for name, digest in self.policy['source'].items()],
+        }
+        self.responses = {
+            '/branches/main': {'protected': True, 'commit': {'sha': self.revision}},
+            self.runs_path: {'workflow_runs': [self.run]},
+            self.run_path: self.run,
+            self.reviews_path: [self.review],
+            self.jobs_path: {'jobs': [{'name': self.release['APPROVAL_JOB'], 'conclusion': 'success'}]},
+            self.commit_path: {'sha': self.revision, 'tree': {'sha': self.tree_sha}},
+            self.tree_path: self.tree,
+        }
+        self.calls = []
+        self.install_proof(self.proof)
+
+    def get(self, path):
+        self.calls.append(path)
+        return self.responses[path]
+
+    def archive(self, artifact_id):
+        self.calls.append(('archive', artifact_id))
+        self.assertEqual(artifact_id, self.artifact_id)
+        return self.zip_bytes
+
+    def install_proof(self, proof, *, filename='proof.json', extra_file=False):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as zipped:
+            zipped.writestr(filename, self.release['json_bytes'](proof))
+            if extra_file:
+                zipped.writestr('additional.json', b'{}')
+        self.zip_bytes = archive.getvalue()
+        self.artifact = {
+            'name': f'frontend-staging-proof-{self.run_id}-1', 'id': self.artifact_id,
+            'expired': False, 'digest': 'sha256:' + self.release['sha256'](self.zip_bytes),
+            'size_in_bytes': len(self.zip_bytes),
+            'workflow_run': {
+                'id': self.run_id, 'head_sha': self.revision, 'head_branch': 'main',
+                'repository_id': self.policy['repository_id'], 'head_repository_id': self.policy['repository_id'],
+            },
+        }
+        self.responses[self.artifacts_path] = {'artifacts': [self.artifact]}
+
+    def select(self):
+        return self.release['select_approval'](self, self.receipt, self.policy)
+
+    def test_exact_main_and_first_attempt_with_owner_approval(self):
+        self.assertEqual(self.select(), (self.run, self.proof, self.artifact['digest']))
+        self.assertEqual(self.calls, ['/branches/main', self.runs_path, self.reviews_path, self.jobs_path,
+                                     self.artifacts_path, ('archive', self.artifact_id)])
+        for branch in ({'protected': True, 'commit': {'sha': OLD_REV}},
+                       {'protected': False, 'commit': {'sha': self.revision}}):
+            with self.subTest(branch=branch):
+                self.responses['/branches/main'] = branch
+                self.calls.clear()
+                with self.assertRaisesRegex(self.release['Refused'], 'staged-revision-is-not-protected-main'):
+                    self.select()
+                self.assertEqual(self.calls, ['/branches/main'])
+
+    def test_approval_from_another_sha_workflow_repository_or_rerun_is_ignored(self):
+        for change in ({'head_sha': OLD_REV}, {'workflow_id': 19}, {'path': 'other.yml'},
+                       {'head_repository': {'id': 19}}, {'event': 'pull_request'},
+                       {'run_attempt': 2}, {'created_at': '2024-01-01T00:00:00Z'}):
+            with self.subTest(change=change):
+                self.responses[self.runs_path]['workflow_runs'] = [{**self.run, **change}]
+                self.calls.clear()
+                self.assertIsNone(self.select())
+                self.assertEqual(self.calls, ['/branches/main', self.runs_path])
+
+    def test_missing_wrong_owner_wrong_environment_or_rejected_review_cannot_activate(self):
+        for reviews in ([], [{**self.review, 'user': {'id': 19}}],
+                        [{**self.review, 'environments': [{'id': 19, 'name': self.release['ENVIRONMENT']}]}],
+                        [{**self.review, 'state': 'rejected'}],
+                        [self.review, {**self.review, 'state': 'rejected'}]):
+            with self.subTest(reviews=reviews):
+                self.responses[self.reviews_path] = reviews
+                self.calls.clear()
+                self.assertIsNone(self.select())
+                self.assertEqual(self.calls, ['/branches/main', self.runs_path, self.reviews_path])
+        self.responses[self.reviews_path] = [self.review]
+        self.responses[self.jobs_path]['jobs'][0]['conclusion'] = 'skipped'
+        self.assertIsNone(self.select())
+        self.assertNotIn(('archive', self.artifact_id), self.calls)
+
+    def test_artifact_metadata_must_match_the_staging_run(self):
+        for change in ({'expired': True}, {'digest': 'bad-digest'}, {'size_in_bytes': 8193},
+                       {'workflow_run': {**self.artifact['workflow_run'], 'head_sha': OLD_REV}},
+                       {'workflow_run': {**self.artifact['workflow_run'], 'id': 19}}):
+            with self.subTest(change=change):
+                self.responses[self.artifacts_path]['artifacts'] = [{**self.artifact, **change}]
+                self.calls.clear()
+                with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-metadata'):
+                    self.select()
+                self.assertNotIn(('archive', self.artifact_id), self.calls)
+        self.responses[self.artifacts_path]['artifacts'] = [self.artifact, self.artifact]
+        with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-count'):
+            self.select()
+
+    def test_archive_requires_exact_digest_size_and_proof_zip(self):
+        self.artifact['digest'] = 'sha256:' + '1' * 64
+        with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-digest'):
+            self.select()
+        self.install_proof(self.proof)
+        self.artifact['size_in_bytes'] -= 1
+        with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-digest'):
+            self.select()
+        for options in ({'filename': '../proof.json'}, {'extra_file': True}):
+            with self.subTest(options=options):
+                self.install_proof(self.proof, **options)
+                with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-zip'):
+                    self.select()
+
+    def test_proof_must_match_the_receipt_and_exact_image_pair(self):
+        for change in ({'revision': OLD_REV}, {'bytes': 19}, {'sha256': '1' * 64},
+                       {'role': 'nginx'}, {'run_id': '19'}, {'run_attempt': '2'},
+                       {'runtime_image': CHECK}, {'checker_image': 'checker:mutable-tag'},
+                       {'images_verified': False}, {'deployment_verified': True}):
+            with self.subTest(change=change):
+                self.install_proof({**self.proof, **change})
+                with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-receipt-or-pair'):
+                    self.select()
+
+    def test_approval_recheck_refuses_a_restarted_run_or_replaced_proof(self):
+        recheck = self.release['recheck_approval']
+        digest = self.artifact['digest']
+        recheck(self, self.run_id, self.revision, digest, self.policy)
+        self.responses[self.run_path] = {**self.run, 'run_attempt': 2}
+        with self.assertRaisesRegex(self.release['Refused'], 'owner-approval-changed-under-lock'):
+            recheck(self, self.run_id, self.revision, digest, self.policy)
+        self.responses[self.run_path] = self.run
+        self.install_proof({**self.proof, 'runtime_image': OLD})
+        with self.assertRaisesRegex(self.release['Refused'], 'approved-proof-changed-under-lock'):
+            recheck(self, self.run_id, self.revision, digest, self.policy)
+
+    def test_source_contract_refuses_prisma_or_checker_drift(self):
+        verify = self.release['verify_source']
+        verify(self, self.revision, self.policy)
+        for path, reason in (('prisma', 'prisma-schema-or-migration-drift'),
+                             ('scripts/check-production-datastores.mjs', 'release-build-or-checker-source-drift')):
+            with self.subTest(path=path):
+                changed = [dict(entry, sha='1' * 40) if entry['path'] == path else entry for entry in self.tree['tree']]
+                self.responses[self.tree_path] = {'truncated': False, 'tree': changed}
+                with self.assertRaisesRegex(self.release['Refused'], reason):
+                    verify(self, self.revision, self.policy)
+        self.responses[self.tree_path] = {**self.tree, 'truncated': True}
+        with self.assertRaisesRegex(self.release['Refused'], 'candidate-source-tree-incomplete'):
+            verify(self, self.revision, self.policy)
+        self.responses[self.commit_path] = {'sha': OLD_REV, 'tree': {'sha': self.tree_sha}}
+        with self.assertRaisesRegex(self.release['Refused'], 'candidate-source-identity'):
+            verify(self, self.revision, self.policy)
+
+    def test_archive_redirect_drops_the_github_credential(self):
+        from urllib.error import HTTPError
+        from unittest import mock
+
+        github = self.release['GitHub']('github_pat_'+'a'*28)
+        for destination,allowed in (
+                ('https://productionresultssa1.blob.core.windows.net/archive?sig=fixture',True),
+                ('https://actions.githubusercontent.com.evil.example/archive',False)):
+            with self.subTest(destination=destination):
+                refused = HTTPError('https://api.github.com/artifact',302,'Found',
+                                    {'Location':destination},io.BytesIO())
+                github.opener = mock.Mock()
+                github.opener.open.side_effect = [refused,io.BytesIO(b'proof-archive')]
+                if allowed:
+                    self.assertEqual(github.archive(1),b'proof-archive')
+                    request = github.opener.open.call_args.args[0]
+                    self.assertIsNone(request.get_header('Authorization'))
+                    self.assertEqual(request.full_url,destination)
+                else:
+                    with self.assertRaisesRegex(self.release['Refused'],'github-artifact-host'):
+                        github.archive(1)
+                    github.opener.open.assert_called_once()
+
+
+class ApprovedActivationTransactionTests(unittest.TestCase):
+    def test_runtime_identity_rejects_effective_mode_drift_and_missing_rollback_image(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        worker = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/approved_frontend_release.py'))
+        check = worker['runtime_identity']
+        controls = {'APP_REVISION':OLD_REV,'PAYPAL_PAYMENT_MODE':'sandbox',
+                    'NEXT_PUBLIC_PAYPAL_PAYMENT_MODE':'sandbox','SHOP_OPS_DATA_TARGET':'prod'}
+        runtime = b'PAYPAL_PAYMENT_MODE=sandbox\nNEXT_PUBLIC_PAYPAL_PAYMENT_MODE=sandbox\n'
+        current = f'DEPLOY_REVISION={OLD_REV}\nDEPLOY_IMAGE={OLD}\nDATASTORE_CHECK_IMAGE={OLD_CHECK}\n'.encode()
+
+        for drift, message in (('',None),('running mode','active-paypal-or-runtime-settings-drift'),
+                               ('private file','approved-runtime-settings-drift'),
+                               ('rollback checker','rollback-checker-image-unavailable')):
+            with self.subTest(drift=drift):
+                active = {**controls}
+                if drift == 'running mode':
+                    active['PAYPAL_PAYMENT_MODE'] = 'live'
+                container = {'Name':'/codex-christi-next','Image':OLD,
+                             'State':{'Running':True,'Health':{'Status':'healthy'}},
+                             'Config':{'Env':[key+'='+value for key,value in active.items()],
+                                       'Labels':{'com.docker.compose.project':'codex-christi-frontend',
+                                                 'com.docker.compose.service':'app'}}}
+                docker = [json.dumps([container]).encode(),
+                          json.dumps({'services':{'app':{'environment':controls}}}).encode(),
+                          b'[{"Config":{"Env":[]}}]',
+                          (OLD_CHECK+' linux/amd64').encode() if drift != 'rollback checker' else b'']
+                files = [runtime if drift != 'private file' else runtime.replace(b'sandbox',b'live'),runtime,current]
+                with mock.patch.dict(check.__globals__,{
+                        'read_bytes':mock.Mock(side_effect=files),'read_command':mock.Mock(side_effect=docker)}):
+                    args = ({'runtime_sha256':hashlib.sha256(runtime).hexdigest()},
+                            {'compose':Path('/fixture/compose.yml')},SimpleNamespace(pw_uid=501,pw_gid=20))
+                    if message:
+                        with self.assertRaisesRegex(worker['Refused'],message):
+                            check(*args)
+                    else:
+                        self.assertEqual(check(*args),(OLD_REV,OLD,OLD_CHECK))
+
+    def test_transaction_holds_both_locks_and_consumes_only_a_verified_success(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest import mock
+
+        worker = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/approved_frontend_release.py'))
+        activate = worker['activate']
+        revision = 'b'*40
+        archive = b'fixture-runtime-and-checker'
+        receipt = {'role':'frontend','revision':revision,'bytes':len(archive),
+                   'sha256':hashlib.sha256(archive).hexdigest()}
+        proof = {**receipt,'runtime_image':NEW,'checker_image':CHECK}
+        previous, replacement = (OLD_REV,OLD,OLD_CHECK),(revision,NEW,CHECK)
+        api = SimpleNamespace(get=lambda _:{'status':'ahead','merge_base_commit':{'sha':OLD_REV}})
+        policy = {'owner_id':7}
+
+        for scenario in ('live','missing-approval','locked','receipt-changed','runtime-drift',
+                         'approval-revoked','health-rollback','unhealthy-recovery'):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                spool, state = root/'spool',root/'state'
+                spool.mkdir()
+                state.mkdir()
+
+                def stage():
+                    candidate = spool/'candidate'
+                    candidate.mkdir(mode=0o700)
+                    artifact = candidate/'artifact'
+                    artifact.write_bytes(archive)
+                    artifact.chmod(0o600)
+                    return candidate
+
+                candidate = stage()
+                lock_state = {'release':False,'stage':False}
+                events = []
+
+                @contextmanager
+                def inbox(*, exclusive):
+                    self.assertEqual(lock_state['release'],exclusive)
+                    lock_state['stage'] = exclusive
+                    parent = os.open(spool,os.O_RDONLY|os.O_DIRECTORY)
+                    fd = os.open(candidate,os.O_RDONLY|os.O_DIRECTORY)
+                    observed = {**receipt,'revision':'c'*40} if exclusive and scenario == 'receipt-changed' else receipt
+                    try:
+                        yield parent,fd,(os.getuid(),os.getgid()),observed
+                    finally:
+                        lock_state['stage'] = False
+                        os.close(fd)
+                        os.close(parent)
+
+                @contextmanager
+                def locks(_):
+                    if scenario == 'locked':
+                        raise BlockingIOError('fixture release already holds the locks')
+                    lock_state['release'] = True
+                    try:
+                        yield (12,13)
+                    finally:
+                        lock_state['release'] = False
+
+                def current(*_):
+                    self.assertTrue(all(lock_state.values()))
+                    if scenario == 'runtime-drift':
+                        raise worker['Refused']('active-paypal-or-runtime-settings-drift')
+                    if scenario == 'unhealthy-recovery' and 'replace' in events:
+                        raise worker['Refused']('active-frontend-is-not-the-verified-checkpoint')
+                    return replacement if 'replace' in events and scenario == 'live' else previous
+
+                def inspect(staged, candidate_proof):
+                    self.assertEqual(staged.read(),archive)
+                    self.assertEqual(candidate_proof,proof)
+                    return {'runtime':{'index_digest':NEW},'checker':{'index_digest':CHECK}}
+
+                def load(*_):
+                    self.assertTrue(all(lock_state.values()))
+                    self.assertTrue((state/(revision+'-'+receipt['sha256'])/'intent.json').is_file())
+                    events.append('load')
+                    return {'runtime':NEW,'checker':CHECK}
+
+                def guarded_approval(*_):
+                    self.assertTrue(all(lock_state.values()))
+                    if scenario == 'approval-revoked' and 'load' in events:
+                        raise worker['Refused']('owner-approval-changed-under-lock')
+
+                def run(fds,*_):
+                    self.assertTrue(all(lock_state.values()))
+                    self.assertEqual(fds,(12,13))
+                    events.append('replace')
+                    return int(scenario == 'health-rollback')
+
+                overrides = {
+                    'STATE':state,'leaseweb_candidate':inbox,'release_locks':locks,
+                    'select_approval':lambda *_:None if scenario == 'missing-approval' else ({'id':4},proof,'digest'),
+                    'verify_source':lambda *_:None,'installed_paths':lambda *_:{},
+                    'runtime_identity':current,'recheck_approval':guarded_approval,'require_free_space':lambda *_:None,
+                    'load_image_pair':load,'run_release':run,
+                }
+                with mock.patch.dict(activate.__globals__,overrides), \
+                        mock.patch.object(worker['pwd'],'getpwnam',return_value=SimpleNamespace(pw_uid=501,pw_gid=20)):
+                    if scenario == 'locked':
+                        with self.assertRaises(BlockingIOError):
+                            activate(api,policy,{'inspect_archive':inspect})
+                    elif scenario in ('receipt-changed','runtime-drift','approval-revoked'):
+                        with self.assertRaises(worker['Refused']):
+                            activate(api,policy,{'inspect_archive':inspect})
+                    else:
+                        result = activate(api,policy,{'inspect_archive':inspect})
+                        expected = {'live':'live','missing-approval':'waiting-for-owner-approval',
+                                    'health-rollback':'previous-image-running',
+                                    'unhealthy-recovery':'owner-recovery-required'}[scenario]
+                        self.assertEqual(result['status'],expected)
+                        if scenario == 'unhealthy-recovery':
+                            saved = state/(revision+'-'+receipt['sha256'])/'result.json'
+                            self.assertEqual(json.loads(saved.read_bytes()),result)
+                        if scenario == 'live':
+                            self.assertFalse(candidate.exists())
+                            self.assertTrue((state/(revision+'-'+receipt['sha256'])/'staged/artifact').is_file())
+                            stage()
+                            repeated = activate(api,policy,{'inspect_archive':inspect})
+                            self.assertEqual(repeated['status'],'already-attempted')
+                self.assertEqual(events,(['load','replace'] if scenario in ('live','health-rollback','unhealthy-recovery')
+                                         else ['load'] if scenario == 'approval-revoked' else []))
+                self.assertTrue(candidate.exists())
+
+
+class ApprovedFrontendSetupTokenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.setup = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/setup-approved-frontend.py'))
+
+    def test_sender_uses_same_non_pty_master_and_passes_token_only_on_stdin(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        import shlex
+
+        token, nonce = 'fixture_test_token_'+'x'*30,'b'*32
+        transport = SimpleNamespace(
+            ssh=['/usr/bin/ssh','-tt','-S','/tmp/fixture-master','-o','ProxyCommand=/usr/bin/false'],
+            environment={'PATH':'/usr/bin'},stage=SimpleNamespace(NEW_HOST='leaseweb.test'),
+        )
+        with mock.patch.object(subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=b'OK\n')) as run:
+            self.setup['send_read_token'](transport,nonce,token)
+        (command,), options = run.call_args
+        self.assertNotIn('-tt',command)
+        self.assertEqual(command[command.index('-S')+1],'/tmp/fixture-master')
+        self.assertEqual(command[-3:-1],['-T','leaseadmin@leaseweb.test'])
+        self.assertEqual(options['input'],token.encode())
+        self.assertEqual(options['env'],transport.environment)
+        self.assertNotIn(token,' '.join(command))
+        remote = shlex.split(command[-1])
+        self.assertEqual(remote[:4],['/usr/bin/python3','-I','-B','-c'])
+        self.assertEqual(remote[-1],nonce)
+        compile(remote[4],'<credential-client-fixture>','exec')
+        with mock.patch.object(subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=b'inexact\n')):
+            with self.assertRaisesRegex(self.setup['Refused'],'did not acknowledge'):
+                self.setup['send_read_token'](transport,nonce,token)
+
+    def test_receiver_certifies_peer_and_removes_socket_before_return(self):
+        from contextlib import ExitStack, redirect_stdout
+        from types import SimpleNamespace
+        from unittest import mock
+        import pwd
+        import socket
+        import stat
+        import struct
+
+        nonce, ready_nonce, owner = '1'*32,'2'*32,1001
+        token = b'fixture_test_credential_' + b'x'*28
+        path = '/run/codex-frontend-credential-'+nonce
+        for caller, stream in ((owner,[token[:13],token[13:],b'']),(owner,[b'x'*513]),(1234,[])):
+            with self.subTest(caller=caller,invalid=stream == [b'x'*513]), ExitStack() as test:
+                peer, listener = mock.MagicMock(),mock.MagicMock()
+                peer.__enter__.return_value = peer
+                listener.__enter__.return_value = listener
+                peer.getsockopt.return_value = struct.pack('iII',100,caller,1000)
+                peer.recv.side_effect = stream
+                listener.accept.return_value = (peer,'')
+                test.enter_context(mock.patch.object(sys,'platform','linux'))
+                test.enter_context(mock.patch.object(os,'geteuid',return_value=0))
+                test.enter_context(mock.patch.object(os,'getegid',return_value=0))
+                test.enter_context(mock.patch.object(pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=owner)))
+                test.enter_context(mock.patch.object(socket,'SO_PEERCRED',17,create=True))
+                test.enter_context(mock.patch.object(socket,'socket',return_value=listener))
+                test.enter_context(mock.patch.object(os,'stat',return_value=SimpleNamespace(
+                    st_mode=stat.S_IFDIR|0o755,st_uid=0,st_gid=0)))
+                changes = {name:test.enter_context(mock.patch.object(os,name))
+                           for name in ('mkdir','chown','chmod','unlink','rmdir')}
+                output = test.enter_context(redirect_stdout(io.StringIO()))
+                valid = caller == owner and len(stream) == 3
+                if valid:
+                    self.assertEqual(self.setup['receive_read_token'](nonce,ready_nonce),token.decode())
+                    peer.sendall.assert_called_once_with(b'OK\n')
+                else:
+                    with self.assertRaisesRegex(RuntimeError,'could not receive'):
+                        self.setup['receive_read_token'](nonce,ready_nonce)
+                    peer.sendall.assert_not_called()
+                self.assertEqual(json.loads(output.getvalue().partition(':')[2]),
+                                 {'status':'ready-for-read-only-token','nonce':ready_nonce})
+                self.assertNotIn(token.decode(),output.getvalue())
+                changes['mkdir'].assert_called_once_with(path,0o700)
+                changes['chown'].assert_called_once_with(path+'/socket',owner,0,follow_symlinks=False)
+                changes['unlink'].assert_called_once_with(path+'/socket')
+                changes['rmdir'].assert_called_once_with(path)
+
+
+class ApprovedFrontendHostSetupTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest import mock
+
+        base = SOURCE.parents[1]/'scripts/deployment'
+        self.setup = runpy.run_path(str(base/'approved_frontend_setup_host.py'))
+        self.install = self.setup['install']
+        self.worker = SimpleNamespace(**runpy.run_path(str(base/'approved_frontend_release.py')))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        worker = self.worker
+        worker.INSTALL = self.root/'install'
+        worker.STATE = self.root/'state'
+        worker.APP = self.root/'app'
+        self.units = self.root/'units'
+        self.units.mkdir()
+        state = worker.APP/'.deploy'
+        state.mkdir(parents=True)
+        self.compose = b'fixture-compose\n'
+        self.runtime = b'fixture-private-runtime\n'
+        self.saved_compose = state/'current-compose.yml'
+        self.saved_runtime = state/'current-runtime.env'
+        for path, data in ((self.saved_compose,self.compose),(self.saved_runtime,self.runtime)):
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+        stage = self.root/'stage'
+        stage.mkdir()
+        staged = stage/'candidate'
+        staged.mkdir()
+        self.archive = staged/'artifact'
+        self.original_archive = b'fixture-approved-archive'
+        self.archive.write_bytes(self.original_archive)
+        self.archive.chmod(0o600)
+        self.receipt = {'role':'frontend','revision':'81aa3120d88e5971ae6456e7237a8260433213dc',
+                        'bytes':len(self.original_archive),'sha256':hashlib.sha256(self.original_archive).hexdigest()}
+        (staged/'receipt.json').write_bytes(worker.json_bytes(self.receipt))
+        self.live = (OLD_REV,OLD,OLD_CHECK)
+        self.owner = SimpleNamespace(pw_uid=os.getuid(),pw_gid=os.getgid())
+        fixture_owner = (self.owner.pw_uid,self.owner.pw_gid)
+        self.locks = False
+        self.held = False
+
+        @contextmanager
+        def locks(_):
+            self.locks = True
+            try:
+                yield (8,9)
+            finally:
+                self.locks = False
+
+        @contextmanager
+        def inbox(*, exclusive):
+            self.assertTrue(exclusive and self.locks)
+            self.held = True
+            stage_fd = os.open(stage,os.O_RDONLY|os.O_DIRECTORY)
+            fd = os.open(staged,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                yield stage_fd,fd,fixture_owner,self.receipt
+            finally:
+                os.close(fd)
+                os.close(stage_fd)
+                self.held = False
+
+        def read_as_fixture_user(path, **kwargs):
+            return trusted_read(path,owners=(fixture_owner,),**kwargs)
+
+        def github_get(path):
+            self.assertEqual(path,f'/actions/runs/{self.setup["HELD_RUN"]}')
+            return {'id':self.setup['HELD_RUN'],'head_sha':self.receipt['revision'],'repository':{'id':10}}
+
+        def runtime_identity(policy, paths, _owner):
+            self.assertTrue(self.held and self.locks)
+            self.assertEqual(policy['runtime_sha256'],hashlib.sha256(self.runtime).hexdigest())
+            self.assertEqual(paths['compose'],self.saved_compose)
+            return self.live
+
+        def prisma_tree(_github, revision, _worker):
+            self.assertTrue(self.held and self.locks)
+            return {'b'*40:'d'*40,OLD_REV:'e'*40}[revision]
+
+        def unit_control(_worker, *args):
+            self.assertTrue(self.held and self.locks)
+            self.unit_events.append(args)
+            if args[0] == 'enable' and self.enable_fails:
+                raise worker.Refused('fixture-timer-start-failed')
+            return 'ok'
+
+        def verify_public(revision, _worker):
+            self.assertTrue(self.held and self.locks)
+            self.public_checks.append(revision)
+
+        worker.release_locks = locks
+        worker.leaseweb_candidate = inbox
+        trusted_read = worker.read_bytes
+        worker.read_bytes = read_as_fixture_user
+        worker.root_directory = mock.Mock()
+        worker.GitHub = mock.Mock(return_value=SimpleNamespace(get=github_get))
+        worker.main_matches = mock.Mock()
+        worker.load_proof = mock.Mock()
+        worker.runtime_identity = mock.Mock(side_effect=runtime_identity)
+        worker.verify_source = mock.Mock()
+        worker.source_policy = mock.Mock(side_effect=lambda data:data)
+        worker.read_command = mock.Mock(return_value=b'')
+        inspector = b'fixture-archive-inspector'
+        worker.INSPECTOR_HASH = worker.sha256(inspector)
+        self.payload = {'repository_id':10,'environment_id':20,'owner_id':30,'main_revision':'b'*40,
+                        'source':{name:'c'*40 for name in worker.SOURCE_PATHS-{'prisma'}},
+                        'files':{'approved_frontend_release.py':b'fixture-worker',
+                                 'production.sh':b'fixture-runner','inspect_staged_frontend_archive.py':inspector,
+                                 'docker-compose.yml':self.compose},
+                        'read_token':'github_pat_'+'fixturecontext'*3,'held_receipt':self.receipt}
+        self.enable_fails = False
+        self.unit_events = []
+        self.public_checks = []
+        self.install_calls = {
+            'UNIT_DIR':self.units, 'protected_paths':mock.Mock(), 'absent_unit':mock.Mock(),
+            'prisma_tree':prisma_tree, 'systemctl':unit_control, 'verify_units':mock.Mock(),
+            'running_instance':mock.Mock(return_value='fixture-running-container'),
+            'verify_public':verify_public,
+            'sys':SimpleNamespace(platform='linux'),
+            'pwd':SimpleNamespace(getpwnam=lambda _:self.owner),
+        }
+        global_patch = mock.patch.dict(self.install.__globals__,self.install_calls)
+        global_patch.start()
+        self.addCleanup(global_patch.stop)
+        for getter in ('geteuid','getegid'):
+            privilege = mock.patch.object(os,getter,return_value=0)
+            privilege.start()
+            self.addCleanup(privilege.stop)
+
+    def test_setup_preserves_live_schema_and_exact_staged_archive(self):
+        result = self.install(self.payload,self.worker)
+        self.assertEqual(result,{'status':'installed','live_revision':OLD_REV,
+                                 'staged_revision':self.receipt['revision'],'staged_receipt':self.receipt,
+                                 'timer_active':True,'public_hosts_verified':4,'schema_hold':True})
+        policy = json.loads((self.worker.STATE/'policy.json').read_bytes())
+        self.assertEqual(policy['held_receipt'],self.receipt)
+        self.assertEqual(policy['source']['prisma'],'e'*40)
+        verified_main = self.worker.verify_source.call_args.args
+        self.assertEqual(verified_main[2]['source']['prisma'],'d'*40)
+        self.assertEqual(self.archive.read_bytes(),self.original_archive)
+        self.assertEqual(self.saved_runtime.read_bytes(),self.runtime)
+        self.assertEqual((self.worker.STATE/'github-token').stat().st_mode & 0o777,0o600)
+        self.assertNotIn(self.payload['read_token'],repr(result))
+        self.assertEqual(self.public_checks,[OLD_REV,OLD_REV])
+        self.assertEqual(self.unit_events,[('daemon-reload',),('enable','--now',self.setup['TIMER'])])
+
+        before = (self.worker.STATE/'policy.json').read_bytes()
+        repeated = self.install(self.payload,self.worker)
+        self.assertEqual(repeated['status'],'already-installed')
+        self.assertEqual((self.worker.STATE/'policy.json').read_bytes(),before)
+        self.assertEqual(self.unit_events,[('daemon-reload',),('enable','--now',self.setup['TIMER'])])
+
+    def test_setup_refuses_altered_staged_archive_before_install(self):
+        self.archive.write_bytes(b'x'*len(self.original_archive))
+        with self.assertRaisesRegex(self.worker.Refused,'staged-archive-differs'):
+            self.install(self.payload,self.worker)
+        self.assertFalse(self.worker.INSTALL.exists())
+        self.assertFalse(self.worker.STATE.exists())
+        self.assertFalse(self.unit_events)
+
+    def test_setup_refuses_runtime_compose_drift_before_install(self):
+        self.saved_compose.write_bytes(b'other-compose\n')
+        with self.assertRaisesRegex(self.worker.Refused,'current-compose-differs'):
+            self.install(self.payload,self.worker)
+        self.assertFalse(self.worker.INSTALL.exists())
+        self.assertFalse(self.unit_events)
+        self.assertEqual(self.archive.read_bytes(),self.original_archive)
+
+    def test_timer_failure_cleans_only_new_host_files(self):
+        self.enable_fails = True
+        unrelated = self.units/'unrelated.timer'
+        unrelated.write_bytes(b'existing')
+        with self.assertRaisesRegex(self.worker.Refused,'fixture-timer-start-failed'):
+            self.install(self.payload,self.worker)
+        timer = self.setup['TIMER']
+        self.assertEqual(self.unit_events,[('daemon-reload',),('enable','--now',timer),
+                                          ('disable','--now',timer),('daemon-reload',)])
+        self.assertEqual(list(self.units.iterdir()),[unrelated])
+        self.assertFalse(self.worker.INSTALL.exists())
+        self.assertFalse(self.worker.STATE.exists())
+        self.assertEqual(self.archive.read_bytes(),self.original_archive)
+        self.assertEqual(self.saved_runtime.read_bytes(),self.runtime)
+
+    def test_setup_refuses_to_replace_partial_existing_state(self):
+        self.worker.STATE.mkdir()
+        prior_policy = self.worker.STATE/'policy.json'
+        prior_policy.write_bytes(b'previous installation')
+        with self.assertRaisesRegex(self.worker.Refused,'partial-existing-installation'):
+            self.install(self.payload,self.worker)
+        self.assertEqual(prior_policy.read_bytes(),b'previous installation')
+        self.assertFalse(self.worker.INSTALL.exists())
+        self.assertFalse(self.unit_events)
+
+    def test_public_checks_refuse_a_different_revision_on_any_host(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        probe = self.setup['verify_public']
+        reports = []
+
+        def connection(hostname, *, timeout):
+            headers = {'Content-Type':'application/json','Cache-Control':'no-store','CF-Cache-Status':'DYNAMIC',
+                       'CF-Ray':'fixture','X-Request-Id':format(len(reports)+1,'032x')}
+            revision = OLD_REV if len(reports) < 3 else self.receipt['revision']
+            response = SimpleNamespace(status=200,getheader=lambda key,default=None:headers.get(key,default),
+                                       read=lambda _:json.dumps({'status':'ready','revision':revision}).encode())
+
+            def request(method, path, *, headers):
+                self.assertEqual(method,'GET')
+                self.assertTrue(path.startswith('/next-api/health/ready?release-check='))
+                reports.append(hostname)
+
+            return SimpleNamespace(request=request,getresponse=lambda:response,close=lambda:None)
+
+        with mock.patch.object(self.setup['http'].client,'HTTPSConnection',side_effect=connection):
+            with self.assertRaisesRegex(self.worker.Refused,'public-revision-differs'):
+                probe(OLD_REV,self.worker)
+        self.assertEqual(tuple(reports),self.setup['HOSTS'])
+
+
+class GitHubSetupTests(unittest.TestCase):
+    BASE = '1' * 40
+    CANDIDATE = '2' * 40
+    TREE = '3' * 40
+    MERGED = '4' * 40
+    BRANCH = 'codex/leaseweb-frontend-approval-222222222222'
+    OWNER = 103
+    ENV_ID = 104
+    MERGE_ID = '61d1a388-bfe4-421c-baa0-0761091ac93a'
+
+    def setUp(self):
+        deployment = SOURCE.parents[1] / 'scripts/deployment'
+        with mock.patch.object(sys, 'path', [str(deployment), *sys.path]):
+            import approved_frontend_setup_github
+        self.setup = approved_frontend_setup_github
+        self.token = 'gho_' + 'x' * 24
+        self.clock = 0
+        self.stage = 'false'
+        self.enabled = None
+        self.org = {}
+        self.branch = None
+        self.merge_status = 202
+        self.ci_success = True
+        self.main = self.BASE
+        self.main_tree = '0' * 40
+        self.pull = None
+        self.env = None
+        self.rules = []
+        self.requests = []
+        self.repo_id = self.setup.REPOSITORY_ID
+        self.api = self.setup.GitHubSetup(self.token, opener=self, sleep=self.tick,
+                                          monotonic=lambda: self.clock)
+
+    def edit_requests(self):
+        return [entry for entry in self.requests if entry[0] != 'GET']
+
+    def tick(self, seconds):
+        self.clock += seconds
+
+    def push(self):
+        self.branch = self.CANDIDATE
+
+    def mark_merged(self):
+        self.pull.update(merged=True, state='closed', merge_commit_sha=self.MERGED)
+        self.main = self.MERGED
+        self.main_tree = self.TREE
+
+    def open(self, request, timeout):
+        url = urllib.parse.urlsplit(request.full_url)
+        self.assertEqual((url.scheme, url.netloc), ('https', 'api.github.com'))
+        self.assertEqual(request.get_header('Authorization'), 'Bearer ' + self.token)
+        repo = '/repos/' + self.setup.REPOSITORY
+        path = url.path.removeprefix(repo)
+        method = request.get_method()
+        payload = json.loads(request.data) if request.data else None
+        self.requests.append((method, path, payload))
+        code, data = self.respond(method, path, payload)
+        if code >= 300:
+            raw = io.BytesIO(json.dumps(data).encode())
+            raise urllib.error.HTTPError(request.full_url, code, 'fixture', {}, raw)
+        response = io.BytesIO(json.dumps(data).encode() if data is not None else b'')
+        response.code = code
+        return response
+
+    def respond(self, method, path, payload):
+        if path == '/user':
+            return 200, {'type': 'User', 'id': self.OWNER, 'login': 'test-owner'}
+        if not path:
+            return 200, {'id': self.repo_id, 'full_name': self.setup.REPOSITORY, 'private': False,
+                         'archived': False, 'default_branch': 'main', 'permissions': {'admin': True}}
+        if path == '/branches/main':
+            return 200, {'name': 'main', 'protected': True,
+                         'commit': {'sha': self.main, 'commit': {'tree': {'sha': self.main_tree}}}}
+        if path == '/actions/organization-variables':
+            variables = [{'name': name, 'value': value} for name, value in self.org.items()]
+            return 200, {'total_count': len(variables), 'variables': variables}
+        if path == '/actions/variables' and method == 'GET':
+            variables = [{'name': name, 'value': value}
+                         for name, value in ((self.setup.STAGE, self.stage), (self.setup.APPROVAL, self.enabled))
+                         if value is not None]
+            return 200, {'total_count': len(variables), 'variables': variables}
+        if path == '/actions/variables' and method == 'POST':
+            self.assertEqual(payload, {'name': self.setup.APPROVAL, 'value': 'true'})
+            self.enabled = 'true'
+            return 201, None
+        if path == '/actions/variables/' + self.setup.APPROVAL and method == 'PATCH':
+            self.assertEqual(payload, {'name': self.setup.APPROVAL, 'value': 'true'})
+            self.enabled = 'true'
+            return 204, None
+        if path == self.setup.ENV_PATH and method == 'PUT':
+            [reviewer] = payload['reviewers']
+            self.assertEqual(payload['wait_timer'], 0)
+            self.env = {'id': self.ENV_ID, 'name': self.setup.ENVIRONMENT,
+                        'can_admins_bypass': payload['can_admins_bypass'],
+                        'deployment_branch_policy': payload['deployment_branch_policy'],
+                        'protection_rules': [
+                            {'type': 'branch_policy'},
+                            {'type': 'required_reviewers', 'prevent_self_review': payload['prevent_self_review'],
+                             'reviewers': [{'type': reviewer['type'], 'reviewer': {'id': reviewer['id']}}]},
+                        ]}
+            return 200, None
+        if path == self.setup.ENV_PATH:
+            return (200, self.env) if self.env is not None else (404, {})
+        if path == self.setup.BRANCH_PATH and method == 'POST':
+            self.assertEqual(payload, {'name': 'main', 'type': 'branch'})
+            self.rules = [{'id': 1, **payload}]
+            return 200, self.rules[0]
+        if path == self.setup.BRANCH_PATH:
+            return 200, {'total_count': len(self.rules), 'branch_policies': self.rules}
+        if path == '/git/ref/heads/' + self.BRANCH:
+            if self.branch is None:
+                return 404, {}
+            return 200, {'ref': 'refs/heads/' + self.BRANCH, 'object': {'sha': self.branch}}
+        if path == '/git/commits/' + self.CANDIDATE:
+            return 200, {'sha': self.CANDIDATE, 'tree': {'sha': self.TREE}, 'parents': [{'sha': self.BASE}]}
+        if path == '/pulls' and method == 'POST':
+            self.assertEqual((payload['head'], payload['base']), (self.BRANCH, 'main'))
+            self.pull = {'number': 7, 'state': 'open', 'merged': False, 'mergeable_state': 'clean',
+                         'head': {'ref': self.BRANCH, 'sha': self.CANDIDATE, 'repo': {'id': self.repo_id}},
+                         'base': {'ref': 'main', 'sha': self.BASE, 'repo': {'id': self.repo_id}}}
+            return 201, self.pull
+        if path == '/pulls':
+            return 200, [self.pull] if self.pull else []
+        if path == '/pulls/7':
+            return 200, self.pull
+        if path == '/actions/workflows/push-to-main.yml/runs':
+            return 200, {'workflow_runs': [{
+                'workflow_id': self.setup.WORKFLOW_ID, 'path': self.setup.WORKFLOW, 'head_branch': self.BRANCH,
+                'head_sha': self.CANDIDATE, 'event': 'push', 'status': 'completed',
+                'conclusion': 'success' if self.ci_success else 'failure',
+                'repository': {'id': self.repo_id}, 'head_repository': {'id': self.repo_id},
+            }]}
+        if path == '/pulls/7/merge-async':
+            self.assertEqual(payload, {'sha': self.CANDIDATE, 'merge_action': 'default', 'bypass_rules': False})
+            details = {
+                'uuid': self.MERGE_ID, 'expected_head_sha': self.CANDIDATE,
+                'merge_action': 'default',
+            }
+            if self.merge_status == 409:
+                details['bypass_rules'] = True
+            return self.merge_status, {'status': 'pending', 'details': details}
+        if path == '/pulls/7/merge-async/' + self.MERGE_ID:
+            self.mark_merged()
+            return 200, {'status': 'merged', 'details': {'sha': self.MERGED}}
+        self.fail(f'Unexpected fixture request: {method} {path}')
+
+    def publish(self):
+        with mock.patch('builtins.print'):
+            return self.api.publish(self.CANDIDATE, self.TREE, self.BASE, self.BRANCH, self.push, timeout=20)
+
+    def test_setup_uses_protected_pull_request_and_only_enables_approval(self):
+        self.assertEqual(self.api.preflight(self.BASE, self.TREE), (self.OWNER, self.BASE))
+        self.assertEqual(self.api.environment(self.OWNER), self.ENV_ID)
+        self.assertEqual(self.publish(), self.MERGED)
+        self.api.enable_approval(self.MERGED, self.ENV_ID, self.OWNER)
+        edits = len(self.edit_requests())
+        self.assertEqual(self.api.preflight(self.BASE, self.TREE), (self.OWNER, self.MERGED))
+        self.assertEqual(self.api.environment(self.OWNER), self.ENV_ID)
+        self.assertEqual(self.publish(), self.MERGED)
+        self.api.enable_approval(self.MERGED, self.ENV_ID, self.OWNER)
+        self.assertEqual(len(self.edit_requests()), edits)
+        self.assertEqual((self.stage, self.enabled), ('false', 'true'))
+
+    def test_inherited_stage_on_refuses_before_writing(self):
+        self.stage = None
+        self.org = {self.setup.STAGE: 'true'}
+        with self.assertRaisesRegex(self.setup.Refused, 'effective staging variable'):
+            self.api.preflight(self.BASE, self.TREE)
+        self.assertEqual(self.edit_requests(), [])
+
+    def test_existing_open_environment_and_tag_policy_are_refused(self):
+        self.api.environment(self.OWNER)
+        edits = self.edit_requests()
+        self.env['can_admins_bypass'] = True
+        with self.assertRaisesRegex(self.setup.Refused, 'differs from'):
+            self.api.environment(self.OWNER)
+        self.env['can_admins_bypass'] = False
+        self.rules[0]['type'] = 'tag'
+        with self.assertRaisesRegex(self.setup.Refused, 'only the main branch'):
+            self.api.environment(self.OWNER)
+        self.assertEqual(self.edit_requests(), edits)
+
+    def test_wrong_review_head_and_conflicting_merge_are_refused(self):
+        self.branch = '5' * 40
+        with self.assertRaisesRegex(self.setup.Refused, 'different commit'):
+            self.publish()
+        self.assertEqual(self.edit_requests(), [])
+        self.branch = self.CANDIDATE
+        self.merge_status = 409
+        with self.assertRaisesRegex(self.setup.Refused, 'no-bypass rule'):
+            self.publish()
+        self.assertIsNone(self.enabled)
+
+    def test_normal_browser_merge_resumes_the_same_setup_command(self):
+        self.merge_status = 404
+
+        def browser_merge(seconds):
+            self.mark_merged()
+            self.tick(seconds)
+
+        self.api._sleep = browser_merge
+        self.assertEqual(self.publish(), self.MERGED)
+
+    def test_failed_ci_never_requests_a_merge(self):
+        self.ci_success = False
+        with self.assertRaisesRegex(self.setup.Refused, 'Timed out'):
+            self.publish()
+        self.assertEqual([path for _, path, _ in self.edit_requests()], ['/pulls'])
+        self.assertIsNone(self.enabled)
+
+    def test_enable_rechecks_main_environment_and_staging(self):
+        self.api.environment(self.OWNER)
+        with self.assertRaisesRegex(self.setup.Refused, 'main changed'):
+            self.api.enable_approval(self.MERGED, self.ENV_ID, self.OWNER)
+        with self.assertRaisesRegex(self.setup.Refused, 'environment changed'):
+            self.api.enable_approval(self.BASE, self.ENV_ID + 1, self.OWNER)
+        self.stage = 'true'
+        with self.assertRaisesRegex(self.setup.Refused, 'effective staging variable'):
+            self.api.enable_approval(self.BASE, self.ENV_ID, self.OWNER)
+        self.assertIsNone(self.enabled)
+
+
+class ApprovedFrontendSetupCommandTests(unittest.TestCase):
+    def test_setup_uses_only_the_saved_owner_cli_credential(self):
+        from contextlib import redirect_stdout
+
+        command = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/setup-approved-frontend.py'))
+        login = command['saved_github_login']
+        token = 'gho_' + 'x' * 36
+        success = subprocess.CompletedProcess([], 0, stdout=token+'\n', stderr='')
+        absent = subprocess.CompletedProcess([], 1, stdout='', stderr='account missing')
+        authorized = subprocess.CompletedProcess([], 0)
+        expected = ['/opt/homebrew/bin/gh', 'auth', 'token', '--hostname', 'github.com', '--user', 'Santorz']
+        environment = {'GH_TOKEN':'wrong-account', 'GITHUB_TOKEN':'wrong-account', 'GH_DEBUG':'api'}
+
+        for responses in ([success], [absent, authorized, success], [absent, authorized, absent]):
+            with self.subTest(commands=len(responses), auth_available=responses[-1] == success):
+                output = io.StringIO()
+                with mock.patch.dict(os.environ, environment), mock.patch(
+                        'shutil.which', return_value=expected[0]), mock.patch(
+                        'subprocess.run', side_effect=responses) as run, redirect_stdout(output):
+                    if responses[-1] == success:
+                        self.assertEqual(login(), token)
+                    else:
+                        with self.assertRaisesRegex(command['Refused'], 'authorized Santorz login'):
+                            login()
+                self.assertEqual(run.call_count, len(responses))
+                for call in run.call_args_list[::2]:
+                    self.assertEqual(call.args[0], expected)
+                    self.assertTrue(call.kwargs['capture_output'])
+                    self.assertTrue(set(environment).isdisjoint(call.kwargs['env']))
+                if len(responses) == 3:
+                    args = run.call_args_list[1].args[0]
+                    self.assertEqual(args[:3], [expected[0], 'auth', 'login'])
+                    self.assertIn('--web', args)
+                    self.assertIn('--skip-ssh-key', args)
+                self.assertNotIn(token, output.getvalue())
+
+    def test_one_login_setup_does_not_arm_github_until_the_held_stage_verifies(self):
+        from contextlib import contextmanager, redirect_stdout
+        from types import SimpleNamespace
+        from unittest import mock
+
+        wrapper = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/setup-approved-frontend.py'))
+        command = wrapper['setup']
+        reviewed = {'revision':'a'*40,'tree':'b'*40}
+        merged = 'c'*40
+        terminal = object()
+        readonly_token = 'read-only-fixture'
+
+        for scenario in ('installed','wrong-reviewer','proof-refusal','merge-refusal','host-refusal','changed-stage'):
+            with self.subTest(scenario=scenario):
+                calls = []
+
+                @contextmanager
+                def connected():
+                    calls.append('ssh')
+                    try:
+                        yield
+                    finally:
+                        calls.append('close-ssh')
+
+                github = mock.Mock()
+                github.preflight.side_effect = lambda *_: (
+                    calls.append('admin-verified') or (1 if scenario == 'wrong-reviewer' else wrapper['OWNER_ID'],wrapper['BASE']))
+                github.environment.side_effect = lambda *_: calls.append('environment') or 7
+                def publish(*args, **_):
+                    calls.append('protected-merge')
+                    if scenario == 'merge-refusal':
+                        raise wrapper['Refused']('fixture needs an approved merge')
+                    args[-1]()
+                    return merged
+                github.publish.side_effect = publish
+                github.enable_approval.side_effect = lambda *_: calls.append('approval-enabled')
+
+                def preflight(*_):
+                    calls.append('read-token-verified')
+                    if scenario == 'proof-refusal':
+                        raise wrapper['Refused']('fixture proof unavailable')
+
+                def install(_transport,_bundle,_request,_nonce,_upload,_ready,token,stream):
+                    self.assertEqual(token,readonly_token)
+                    self.assertIs(stream,terminal)
+                    calls.append('one-sudo')
+                    receipt = ({**wrapper['HELD'],'sha256':'f'*64}
+                               if scenario == 'changed-stage' else wrapper['HELD'])
+                    return {'status':'refused' if scenario == 'host-refusal' else 'installed',
+                            'staged_receipt':receipt,'timer_active':True,'public_hosts_verified':4,
+                            'live_revision':OLD_REV}
+
+                overrides = {'readonly_preflight':preflight,
+                             'push_review':lambda *_,dry_run=False:calls.append('dry-push' if dry_run else 'push-review'),
+                             'owner_request':lambda *_:('package','request'),
+                             'install_over_owner_login':install}
+                with mock.patch.dict(command.__globals__,overrides), redirect_stdout(io.StringIO()):
+                    args = (reviewed,object(),github,object(),object(),object(),
+                            SimpleNamespace(connected=connected),readonly_token,terminal)
+                    if scenario == 'installed':
+                        self.assertEqual(command(*args,wait=60),0)
+                        self.assertEqual(calls,['admin-verified','read-token-verified','dry-push','ssh','environment',
+                                                'protected-merge','push-review','one-sudo','close-ssh','approval-enabled'])
+                    else:
+                        with self.assertRaises(wrapper['Refused']):
+                            command(*args,wait=60)
+                        self.assertNotIn('approval-enabled',calls)
+                        if scenario in ('wrong-reviewer','proof-refusal'):
+                            self.assertNotIn('ssh',calls)
+                        if scenario == 'merge-refusal':
+                            self.assertNotIn('one-sudo',calls)
+
+    def test_held_stage_is_checked_before_github_or_image_loading(self):
+        from contextlib import contextmanager
+        from unittest import mock
+
+        worker = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/approved_frontend_release.py'))
+        activate = worker['activate']
+        receipt = {'role':'frontend','revision':'c'*40,'sha256':'b'*64,'bytes':42}
+
+        @contextmanager
+        def inbox(*,exclusive):
+            self.assertFalse(exclusive)
+            yield None,None,None,receipt
+
+        with mock.patch.dict(activate.__globals__,{
+                'leaseweb_candidate':inbox,'select_approval':mock.Mock(side_effect=AssertionError('not reached'))}):
+            self.assertEqual(activate(object(),{'held_receipt':receipt},object()),
+                             {'status':'owner-run-candidate-held','revision':receipt['revision']})
 
 
 if __name__ == '__main__':
