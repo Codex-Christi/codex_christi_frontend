@@ -1,0 +1,307 @@
+"""Install the reviewed Leaseweb frontend worker under the existing owner login."""
+
+import hashlib
+import http.client
+import os
+from pathlib import Path
+import pwd
+import secrets
+import stat
+import subprocess
+import sys
+import time
+
+
+UNIT_DIR = Path('/etc/systemd/system')
+SERVICE = 'codex-christi-frontend-approval.service'
+TIMER = 'codex-christi-frontend-approval.timer'
+HOSTS = ('codexchristi.org','www.codexchristi.org','codexchristi.shop','www.codexchristi.shop')
+HELD_RUN = 47503463847
+FILE_MODES = {
+    'approved_frontend_release.py':0o644, 'production.sh':0o755,
+    'inspect_staged_frontend_archive.py':0o600, 'docker-compose.yml':0o600,
+}
+SERVICE_FILE = b'''[Unit]
+Description=Verify and apply an owner-approved Codex Christi frontend image
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+TimeoutStartSec=50min
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/codex-christi-frontend-release/approved_frontend_release.py
+'''
+TIMER_FILE = b'''[Unit]
+Description=Check for a staged Codex Christi frontend image with owner approval
+
+[Timer]
+OnActiveSec=2min
+OnUnitInactiveSec=2min
+Unit=codex-christi-frontend-approval.service
+
+[Install]
+WantedBy=timers.target
+'''
+
+
+def setup_input(payload, worker):
+    worker.require(type(payload) is dict and set(payload) == {
+        'files','read_token','repository_id','environment_id','owner_id','source','main_revision','held_receipt',
+    }, 'frontend-setup-payload-shape')
+    files, source = payload['files'], payload['source']
+    worker.require(type(files) is dict and set(files) == set(FILE_MODES)
+                   and all(type(data) is bytes and 0 < len(data) <= 524288 for data in files.values()),
+                   'frontend-setup-files-shape')
+    worker.require(worker.sha256(files['inspect_staged_frontend_archive.py']) == worker.INSPECTOR_HASH,
+                   'frontend-setup-archive-inspector-differs')
+    worker.require(all(worker.positive(payload[name]) for name in ('repository_id','environment_id','owner_id'))
+                   and worker.matches(worker.REVISION,payload['main_revision'])
+                   and type(source) is dict and set(source) == worker.SOURCE_PATHS-{'prisma'}
+                   and all(worker.matches(worker.REVISION,value) for value in source.values()),
+                   'frontend-setup-github-identities')
+    worker.validate_receipt(payload['held_receipt'])
+    worker.require(payload['held_receipt']['revision'] == '81aa3120d88e5971ae6456e7237a8260433213dc',
+                   'frontend-setup-held-revision')
+
+
+def prisma_tree(github, revision, worker):
+    commit = github.get('/git/commits/'+revision)
+    tree = commit.get('tree',{}).get('sha')
+    worker.require(commit.get('sha') == revision and worker.matches(worker.REVISION,tree),
+                   'frontend-setup-prisma-commit-differs')
+    entries = github.get('/git/trees/'+tree)
+    prisma = [entry for entry in entries['tree'] if entry.get('path') == 'prisma']
+    worker.require(entries.get('truncated') is False and len(prisma) == 1
+                   and prisma[0].get('type') == 'tree' and prisma[0].get('mode') == '040000'
+                   and worker.matches(worker.REVISION,prisma[0].get('sha')),
+                   'frontend-setup-prisma-tree-unavailable')
+    return prisma[0]['sha']
+
+
+def verify_stage(candidate, expected, worker):
+    worker.require(candidate is not None and candidate[3] == expected,'frontend-setup-staged-receipt-differs')
+    role_fd, directory_fd, owner, receipt = candidate
+    directory = os.fstat(directory_fd)
+    worker.require(worker.same_inode(directory,os.stat('candidate',dir_fd=role_fd,follow_symlinks=False))
+                   and set(os.listdir(directory_fd)) == {'artifact','receipt.json'},
+                   'frontend-setup-stage-directory-differs')
+    with worker.regular('artifact',dir_fd=directory_fd,owners=(owner,),modes=(0o600,),maximum=receipt['bytes']) as source:
+        info = os.fstat(source.fileno())
+        digest = hashlib.file_digest(source,'sha256').hexdigest()
+    worker.require(info.st_size == receipt['bytes'] and digest == receipt['sha256'],
+                   'frontend-setup-staged-archive-differs')
+    return worker.file_identity(info)
+
+
+def verify_public(revision, worker):
+    request_ids = set()
+    for hostname in HOSTS:
+        connection = http.client.HTTPSConnection(hostname,timeout=10)
+        try:
+            connection.request('GET','/next-api/health/ready?release-check='+secrets.token_hex(12),
+                               headers={'Cache-Control':'no-cache','User-Agent':'codex-frontend-setup'})
+            response = connection.getresponse()
+            request_id = response.getheader('X-Request-Id','')
+            body = response.read(4097)
+            worker.require(response.status == 200 and len(body) <= 4096
+                           and response.getheader('Content-Type','').split(';')[0].lower() == 'application/json'
+                           and 'no-store' in response.getheader('Cache-Control','').lower()
+                           and response.getheader('CF-Cache-Status','').upper() not in {'HIT','STALE','UPDATING','REVALIDATED'}
+                           and response.getheader('CF-Ray') and worker.matches(r'[0-9a-f]{32}',request_id)
+                           and request_id not in request_ids,'frontend-setup-public-readiness')
+            data = worker.strict_json(body)
+            worker.require(data.get('status') == 'ready' and data.get('revision') == revision,
+                           'frontend-setup-public-revision-differs')
+            request_ids.add(request_id)
+        finally:
+            connection.close()
+
+
+def running_instance(worker):
+    raw = worker.read_command(('/usr/bin/docker','container','inspect','--format',
+                               '{{.Id}} {{.State.StartedAt}}','codex-christi-next'))
+    identity = raw.decode('ascii').strip()
+    worker.require(worker.matches(r'[0-9a-f]{64} [0-9TZ:+.\-]+',identity),
+                   'frontend-setup-running-instance-unavailable')
+    return identity
+
+
+def protected_paths(worker):
+    install_parent = worker.INSTALL.parent
+    if not os.path.lexists(install_parent):
+        worker.require(install_parent == Path('/usr/local/libexec'),'frontend-setup-install-parent-missing')
+        install_parent = install_parent.parent
+    for directory in (install_parent,worker.STATE.parent,UNIT_DIR):
+        info = directory.lstat()
+        worker.root_directory(directory,stat.S_IMODE(info.st_mode))
+    for directory in (worker.APP/'.deploy',worker.APP/'.deploy/checkpoints'):
+        info = directory.lstat()
+        worker.require(directory.resolve(strict=True) == directory and stat.S_ISDIR(info.st_mode)
+                       and info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022,
+                       'frontend-setup-checkpoint-directory-not-protected')
+
+
+def systemctl(worker,*arguments):
+    return worker.read_command(('/usr/bin/systemctl',*arguments),timeout=35,limit=65536).decode('utf-8').strip()
+
+
+def absent_unit(worker, unit):
+    result = subprocess.run(('/usr/bin/systemctl','show','--property=LoadState','--value',unit),
+                            env=worker.PROCESS_ENV,stdin=subprocess.DEVNULL,capture_output=True,timeout=15,check=False)
+    worker.require(result.returncode in (0,1,4) and result.stdout.strip() == b'not-found',
+                   'frontend-setup-unit-already-exists')
+
+
+def verify_units(worker, *, active):
+    for unit in (SERVICE,TIMER):
+        raw = systemctl(worker,'show','--property=FragmentPath,DropInPaths,LoadState',unit)
+        values = worker.env_values(raw.splitlines())
+        worker.require(values == {'LoadState':'loaded','FragmentPath':str(UNIT_DIR/unit),'DropInPaths':''},
+                       'frontend-setup-systemd-definition-differs')
+    if active:
+        worker.require(systemctl(worker,'is-enabled',TIMER) == 'enabled'
+                       and systemctl(worker,'is-active',TIMER) == 'active',
+                       'frontend-setup-timer-not-active')
+
+
+def create_directory(path, mode, worker, created):
+    path.mkdir(mode=0o700)
+    created.append((path,path.lstat(),True))
+    fd = os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        worker.require(worker.same_inode(os.fstat(fd),created[-1][1]),'frontend-setup-directory-replaced')
+        os.fchmod(fd,mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    worker.sync_directory(path.parent)
+
+
+def create_file(path, raw, mode, worker, created):
+    flags = os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC
+    fd = os.open(path,flags,0o600)
+    with os.fdopen(fd,'wb') as file:
+        created.append((path,os.fstat(fd),False))
+        os.fchmod(fd,mode)
+        file.write(raw)
+        file.flush()
+        os.fsync(fd)
+    worker.sync_directory(path.parent)
+
+
+def verify_files(expected, worker):
+    for path, (raw,mode) in expected.items():
+        worker.require(worker.read_bytes(path,mode=mode,maximum=524288) == raw,
+                       'frontend-setup-existing-file-differs')
+
+
+def rollback(created, timer_requested, expected, worker):
+    if timer_requested:
+        # Remove only the timer just enabled by this transaction.
+        verify_files({UNIT_DIR/TIMER:expected[UNIT_DIR/TIMER],UNIT_DIR/SERVICE:expected[UNIT_DIR/SERVICE]},worker)
+        systemctl(worker,'disable','--now',TIMER)
+    for path, initial, directory in reversed(created):
+        worker.require(worker.same_inode(path.lstat(),initial),'frontend-setup-rollback-path-replaced')
+        if directory:
+            path.rmdir()
+        else:
+            path.unlink()
+        worker.sync_directory(path.parent)
+    if any(path.parent == UNIT_DIR for path, _, _ in created):
+        systemctl(worker,'daemon-reload')
+
+
+def install(payload, worker):
+    worker.require(sys.platform == 'linux' and os.geteuid() == os.getegid() == 0,'frontend-setup-root-required')
+    setup_input(payload,worker)
+    protected_paths(worker)
+    github = worker.GitHub(payload['read_token'])
+    owner = pwd.getpwnam('codex-christi')
+    files = payload['files']
+    held = payload['held_receipt']
+
+    with worker.release_locks(owner), worker.leaseweb_candidate(exclusive=True) as candidate:
+        stage_identity = verify_stage(candidate,held,worker)
+        worker.require(os.fstat(candidate[1]).st_dev == worker.STATE.parent.stat().st_dev,
+                       'frontend-setup-staged-archive-filesystem-differs')
+        worker.main_matches(github,payload['main_revision'])
+        held_run = github.get(f'/actions/runs/{HELD_RUN}')
+        worker.require(held_run.get('id') == HELD_RUN and held_run.get('head_sha') == held['revision']
+                       and held_run.get('repository',{}).get('id') == payload['repository_id'],
+                       'frontend-setup-held-proof-run-differs')
+        worker.load_proof(github,held_run,held)
+        current_compose = worker.APP/'.deploy/current-compose.yml'
+        compose = worker.read_bytes(current_compose)
+        saved_runtime = worker.read_bytes(worker.APP/'.deploy/current-runtime.env',maximum=131072)
+        worker.require(compose == files['docker-compose.yml'],'frontend-setup-current-compose-differs')
+        runtime_hash = worker.sha256(saved_runtime)
+        policy = {'runtime_sha256':runtime_hash}
+        live = worker.runtime_identity(policy,{'compose':current_compose},owner)
+        instance = running_instance(worker)
+        verify_public(live[0],worker)
+
+        main_prisma = prisma_tree(github,payload['main_revision'],worker)
+        live_prisma = prisma_tree(github,live[0],worker)
+        # The installed policy pins the live schema even when reviewed main already contains a migration.
+        worker.verify_source(github,payload['main_revision'],{'source':{**payload['source'],'prisma':main_prisma}})
+        policy.update(
+            repository_id=payload['repository_id'], environment_id=payload['environment_id'], owner_id=payload['owner_id'],
+            approved_after=int(time.time()), runner_sha256=worker.sha256(files['production.sh']),
+            compose_sha256=worker.sha256(compose), source={**payload['source'],'prisma':live_prisma}, held_receipt=held,
+        )
+        policy_path = worker.STATE/'policy.json'
+        installed = tuple(os.path.lexists(path) for path in (worker.STATE,worker.INSTALL,UNIT_DIR/SERVICE,UNIT_DIR/TIMER))
+        worker.require(all(installed) or not any(installed),'frontend-setup-partial-existing-installation')
+        if all(installed):
+            worker.root_directory(worker.STATE,0o700)
+            worker.root_directory(worker.INSTALL,0o755)
+            previous = worker.source_policy(worker.strict_json(worker.read_bytes(policy_path)))
+            policy['approved_after'] = previous['approved_after']
+            worker.require(previous == policy,'frontend-setup-existing-policy-differs')
+        worker.source_policy(policy)
+        expected = {worker.INSTALL/name:(raw,FILE_MODES[name]) for name,raw in files.items()}
+        expected.update({policy_path:(worker.json_bytes(policy),0o600),
+                         worker.STATE/'github-token':((payload['read_token']+'\n').encode('ascii'),0o600),
+                         UNIT_DIR/SERVICE:(SERVICE_FILE,0o644), UNIT_DIR/TIMER:(TIMER_FILE,0o644)})
+        created = []
+        timer_requested = False
+        try:
+            if not any(installed):
+                worker.require(not os.path.lexists(UNIT_DIR/'timers.target.wants'/TIMER),
+                               'frontend-setup-timer-enable-link-exists')
+                for unit in (SERVICE,TIMER):
+                    absent_unit(worker,unit)
+                if not os.path.lexists(worker.INSTALL.parent):
+                    create_directory(worker.INSTALL.parent,0o755,worker,created)
+                create_directory(worker.INSTALL,0o755,worker,created)
+                create_directory(worker.STATE,0o700,worker,created)
+                for path, (raw,mode) in expected.items():
+                    create_file(path,raw,mode,worker,created)
+                worker.read_command(('/usr/bin/systemd-analyze','verify',str(UNIT_DIR/SERVICE),str(UNIT_DIR/TIMER)),
+                                    timeout=40,limit=65536)
+                systemctl(worker,'daemon-reload')
+                verify_units(worker,active=False)
+            verify_files(expected,worker)
+            if not any(installed):
+                timer_requested = True
+                systemctl(worker,'enable','--now',TIMER)
+            verify_units(worker,active=True)
+            worker.main_matches(github,payload['main_revision'])
+            worker.require(worker.read_bytes(current_compose) == compose
+                           and worker.runtime_identity(policy,{'compose':current_compose},owner) == live
+                           and running_instance(worker) == instance,'frontend-setup-running-release-changed')
+            verify_public(live[0],worker)
+            worker.require(verify_stage(candidate,held,worker) == stage_identity,'frontend-setup-stage-changed')
+        except BaseException:
+            if created:
+                try:
+                    rollback(created,timer_requested,expected,worker)
+                except Exception:
+                    raise worker.Refused('frontend-setup-rollback-incomplete') from None
+            raise
+        return {'status':'already-installed' if all(installed) else 'installed',
+                'live_revision':live[0],'staged_revision':held['revision'],'staged_receipt':held,
+                'timer_active':True,'public_hosts_verified':len(HOSTS),'schema_hold':main_prisma != live_prisma}
