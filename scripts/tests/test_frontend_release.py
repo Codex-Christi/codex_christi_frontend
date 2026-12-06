@@ -102,7 +102,9 @@ if a and a[0]=='compose':
             pathlib.Path(os.environ['APP_DIR'], '.env.production').write_text('PAYPAL_PAYMENT_MODE=live\n')
         if service=='release-settings-check' and s['mode'] in ('settings_failure_retained','settings_foreign_retained'):
             s.setdefault('checks',{})[a[a.index('--name')+1]]=service; save(); raise SystemExit(143)
-        failed=(s['mode']=='settings_failure' and service=='release-settings-check') or (s['mode']=='database_failure' and service=='datastore-check')
+        failed=((s['mode']=='settings_failure' and service=='release-settings-check')
+                or (s['mode']=='database_failure' and service=='datastore-check')
+                or (s['mode']=='migration_failure' and service=='datastore-migrate'))
         raise SystemExit(1 if failed else 0)
     if 'up' in a:
         s['current']=os.environ['DEPLOY_IMAGE']; save()
@@ -272,9 +274,14 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertEqual(branches, expected)
             self.assertNotRegex(event, r'(?m)^    (?:paths|paths-ignore|branches-ignore):')
 
-    def test_only_enabled_main_pushes_or_manual_runs_can_stage(self):
+    def test_only_enabled_protected_main_pushes_in_attempt_one_can_stage(self):
         workflow = WORKFLOW.read_text()
-        condition = "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'"
+        condition = "env.STAGE_REQUESTED == 'true'"
+        stage_gate = re.search(r'^      STAGE_REQUESTED: (.+)$', workflow, re.MULTILINE).group(1)
+        self.assertEqual(stage_gate, "${{ github.event_name == 'push' && "
+                         "github.repository == 'Codex-Christi/codex_christi_frontend' && "
+                         "github.ref == 'refs/heads/main' && github.ref_protected && "
+                         "github.run_attempt == '1' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true' }}")
         for name in ('Package exactly the tested image pair for staging', 'Prepare pinned SSH host authentication',
                      'Submit the checked image pair to the private inbox'):
             step = workflow.split(f'      - name: {name}\n', 1)[1].split('\n      -', 1)[0]
@@ -293,31 +300,28 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn('scp ', workflow)
         self.assertNotIn('release/leaseweb', workflow)
 
-    def test_owner_approval_requires_successful_main_staging_in_attempt_one(self):
-        build, approval = WORKFLOW.read_text().split('\n  approve-frontend:\n', 1)
-        for condition in (
-            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
-            "github.repository == 'Codex-Christi/codex_christi_frontend'",
-            "github.ref == 'refs/heads/main'",
-            "vars.LEASEWEB_FRONTEND_APPROVAL_ENABLED == 'true'",
-            "needs.container-build.result == 'success'",
-            "needs.container-build.outputs.staged == 'true'",
-            "github.run_attempt == '1'",
-            'needs.container-build.outputs.stage_run_attempt == github.run_attempt',
-            "needs.container-build.outputs.proof_artifact_id != ''",
-            "needs.container-build.outputs.proof_artifact_digest != ''",
-        ):
-            self.assertIn(condition, approval)
-        self.assertIn('name: Approve staged Leaseweb frontend', approval)
-        self.assertIn('needs: container-build', approval)
-        self.assertIn('environment: leaseweb-frontend', approval)
-        self.assertIn('permissions: {}', approval)
-        self.assertEqual(approval.count('      - name:'), 1)
-        self.assertNotRegex(approval, r'(?im)\b(?:secrets\.|uses:|ssh|sudo|docker|curl|checkout|write:)')
-        self.assertIn('staged: ${{ steps.staging-evidence.outputs.staged }}', build)
-        self.assertIn('stage_run_attempt: ${{ steps.staging-evidence.outputs.run_attempt }}', build)
-        self.assertIn('proof_artifact_id: ${{ steps.staging-proof.outputs.artifact-id }}', build)
-        self.assertIn('proof_artifact_digest: ${{ steps.staging-proof.outputs.artifact-digest }}', build)
+    def test_protected_main_releases_use_build_proof_without_a_second_review(self):
+        workflow = WORKFLOW.read_text()
+        self.assertEqual(re.findall(r'^  ([a-z-]+):$', workflow.split('\njobs:\n', 1)[1], re.MULTILINE),
+                         ['verify', 'container-build', 'deploy'])
+        deploy = workflow.split('\n  deploy:\n', 1)[1]
+        self.assertIn('needs: [verify, container-build]', deploy)
+        for condition in ("github.event_name == 'push'", "github.repository == 'Codex-Christi/codex_christi_frontend'",
+                          "github.ref == 'refs/heads/main'", 'github.ref_protected', "github.run_attempt == '1'",
+                          "vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'", "needs.verify.result == 'success'",
+                          "needs.container-build.result == 'success'", "needs.container-build.outputs.staged == 'true'"):
+            self.assertIn(condition, deploy.split('    runs-on:', 1)[0])
+        self.assertIn('archive_bytes: ${{ steps.staging-evidence.outputs.archive_bytes }}', workflow)
+        self.assertIn('archive_sha256: ${{ steps.staging-evidence.outputs.archive_sha256 }}', workflow)
+        self.assertIn('ARCHIVE_BYTES: ${{ needs.container-build.outputs.archive_bytes }}', deploy)
+        self.assertIn('ARCHIVE_SHA256: ${{ needs.container-build.outputs.archive_sha256 }}', deploy)
+        self.assertIn("&& 'codex-christi-frontend-deploy'", workflow.split('\njobs:\n', 1)[0])
+        self.assertIn('cancel-in-progress: false', workflow.split('\njobs:\n', 1)[0])
+        self.assertNotIn('concurrency:', deploy)
+        self.assertNotIn('environment: leaseweb-frontend', workflow)
+        self.assertNotIn('LEASEWEB_FRONTEND_APPROVAL_ENABLED', workflow)
+        self.assertIn('name: frontend-staging-proof-${{ github.run_id }}-${{ github.run_attempt }}', workflow)
+        self.assertIn("if: steps.staging-evidence.outputs.staged == 'true'", workflow)
 
     def test_node_policy_is_version_controlled_and_images_need_no_application_environment(self):
         workflow = WORKFLOW.read_text()
@@ -378,7 +382,12 @@ class WorkflowContractTests(unittest.TestCase):
     def test_persistent_caches_require_trusted_main_and_supported_runner(self):
         workflow = WORKFLOW.read_text()
         bake = (DOCKERFILE.parent / 'docker-bake.hcl').read_text()
-        condition = "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && inputs.cold_build != true"
+        condition = "env.TRUSTED_MAIN == 'true' && inputs.cold_build != true"
+        trusted_main = re.search(r'^  TRUSTED_MAIN: (.+)$', workflow, re.MULTILINE).group(1)
+        for requirement in ("github.repository == 'Codex-Christi/codex_christi_frontend'",
+                            "github.ref == 'refs/heads/main'", 'github.ref_protected',
+                            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"):
+            self.assertIn(requirement, trusted_main)
         self.assertIn('cache: ${{ ' + condition + " && 'yarn' || '' }}", workflow)
         self.assertIn('package-manager-cache: false', workflow)
         self.assertIn('cache-dependency-path: yarn.lock', workflow)
@@ -461,6 +470,52 @@ else: raise SystemExit(1)
                     if request == 'false':
                         self.assertEqual(calls, ['pull', 'run'])
 
+    def test_prisma_cache_reuses_only_complete_exact_input_outputs(self):
+        workflow = WORKFLOW.read_text()
+        cache = workflow.split('      - name: Cache Prisma clients by exact generation inputs\n', 1)[1]
+        cache = cache.split('\n      - name:', 1)[0]
+        self.assertIn("if: env.TRUSTED_MAIN == 'true' && inputs.cold_build != true", cache)
+        self.assertNotIn('restore-keys:', cache)
+        self.assertIn("hashFiles('prisma/**/*.prisma', 'prisma.config.ts', 'tsconfig.json', "
+                      "'package.json', 'yarn.lock', '.yarnrc.yml', '.github/workflows/push-to-main.yml')", cache)
+        body = workflow.split('      - name: Reuse or generate all five clients without database access\n', 1)[1]
+        body = body.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
+        script = '\n'.join(line[10:] for line in body.splitlines()) + '\n'
+        clients = [
+            'src/lib/prisma/adminOpsLedger/generated/adminOpsLedger/client.ts',
+            'src/lib/prisma/shop/merchize/generated/merchizeCatalog/client.ts',
+            'src/lib/prisma/shop/merchizeFulfillmentOps/generated/merchizeFulfillmentOps/client.ts',
+            'src/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client.ts',
+            'src/lib/prisma/userSecurity/generated/userSecurity/client.ts',
+        ]
+        for hit, incomplete, generated in (('true', False, 0), ('false', False, 5), ('true', True, 5)):
+            with (self.subTest(hit=hit, incomplete=incomplete),
+                  tempfile.TemporaryDirectory(prefix='codex-prisma-cache-fixture-') as folder):
+                root = Path(folder)
+                schemas = root / 'prisma'
+                schemas.mkdir()
+                for number, path in enumerate(clients):
+                    (schemas / f'{number}.prisma').touch()
+                    client = root / path
+                    client.parent.mkdir(parents=True)
+                    if not incomplete or number < len(clients) - 1:
+                        client.write_text('cached client')
+                yarn = root / 'yarn'
+                yarn.write_text("""#!/usr/bin/env python3
+import json, os, pathlib
+with pathlib.Path('calls').open('a') as calls: calls.write('generate\\n')
+for client in json.loads(os.environ['CLIENTS']): pathlib.Path(client).write_text('generated client')
+""")
+                yarn.chmod(0o700)
+                env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                           CLIENT_CACHE_HIT=hit, CLIENTS=json.dumps(clients), GITHUB_OUTPUT=str(root / 'outputs'))
+                result = subprocess.run(['bash', '-c', script], env=env, cwd=root,
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = root / 'calls'
+                self.assertEqual(len(calls.read_text().splitlines()) if calls.exists() else 0, generated)
+                self.assertIn(f'reused={str(generated == 0).lower()}\n', (root / 'outputs').read_text())
+
     def test_bake_resolves_exact_local_targets_and_optional_cache_without_daemon(self):
         docker = shutil.which('docker')
         if docker is None:
@@ -535,32 +590,81 @@ else: raise SystemExit(1)
             (root / 'frontend-release.tar.gz').write_bytes(artifact)
             revision = 'a' * 40
             digest = hashlib.sha256(artifact).hexdigest()
-            stub = root / 'ssh'
-            stub.write_text('''#!/usr/bin/env python3
-import hashlib, os, sys
+            fixture_commands = {
+                'timeout': '#!/bin/sh\nshift\nexec "$@"\n',
+                'sleep': '#!/bin/sh\nexit 0\n',
+                'gh': '''#!/usr/bin/env python3
+import os, pathlib, sys
+assert sys.argv[1:] == ['api', '--hostname', 'github.com',
+                        'repos/Codex-Christi/codex_christi_frontend/branches/main',
+                        '--jq', 'select(.protected == true) | .commit.sha']
+scenario = os.environ['SCENARIO']
+if scenario == 'unprotected': raise SystemExit(0)
+uploaded = pathlib.Path(os.environ['RUNNER_TEMP'], 'calls').read_text() != ''
+if scenario == 'superseded' or (scenario == 'superseded-after-refusal' and uploaded):
+    print('b' * 40)
+else:
+    print(os.environ['GITHUB_SHA'])
+''',
+                'ssh': '''#!/usr/bin/env python3
+import hashlib, os, pathlib, sys
 data = sys.stdin.buffer.read()
 args = sys.argv[1:]
 revision = os.environ['GITHUB_SHA']
 digest = hashlib.sha256(data).hexdigest()
 assert args[-2] == 'codex-christi-frontend-deploy@216.22.53.127'
-assert args[-1] == f'stage {revision} {len(data)} {digest}'
 assert 'StrictHostKeyChecking=yes' in args and 'IdentityAgent=none' in args
-print('wrong-receipt' if os.environ['BAD_RECEIPT'] == '1' else f'CODEX_RELEASE_STAGED=frontend:{revision}:{digest}:{len(data)}')
-''')
-            stub.chmod(0o700)
+root = pathlib.Path(os.environ['RUNNER_TEMP'])
+prepared = root / 'prepared'
+scenario = os.environ['SCENARIO']
+if args[-1].startswith('prepare '):
+    assert args[-1] == f"prepare {os.environ['GITHUB_RUN_ID']} {revision}"
+    assert not data and '-n' in args and not prepared.exists()
+    prepared.touch()
+    print('wrong-preparation' if scenario == 'bad-prepare' else f'CODEX_RELEASE_PREPARED=frontend:{revision}')
+    raise SystemExit(0)
+assert prepared.exists() and args[-1] == f'stage {revision} {len(data)} {digest}'
+calls = root / 'calls'
+first = calls.read_text() == ''
+with calls.open('a') as stream: stream.write('stage\\n')
+if scenario == 'transport-denied': raise SystemExit(255)
+if scenario == 'exhausted' or (first and scenario in ('temporarily-full', 'superseded-after-refusal')):
+    print('CODEX_RELEASE_STAGE=refused')
+    raise SystemExit(1)
+print('wrong-receipt' if scenario == 'bad-receipt' else f'CODEX_RELEASE_STAGED=frontend:{revision}:{digest}:{len(data)}')
+''',
+            }
+            for name, content in fixture_commands.items():
+                command = root / name
+                command.write_text(content)
+                command.chmod(0o700)
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
-                       RUNNER_TEMP=str(root), GITHUB_SHA=revision, VPS_USER='codex-christi-frontend-deploy',
-                       VPS_HOST='216.22.53.127', BAD_RECEIPT='0', GITHUB_OUTPUT=str(root / 'outputs'))
-            result = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, timeout=15)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((root / 'frontend-stage-receipt').read_text(),
-                             f'CODEX_RELEASE_STAGED=frontend:{revision}:{digest}:{len(artifact)}\n')
-            self.assertRegex((root / 'outputs').read_text(), r'archive_hash_s=\d+\ntransfer_and_receipt_s=\d+\n')
-            (root / 'frontend-stage-receipt').unlink()
-            env['BAD_RECEIPT'] = '1'
-            result = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, timeout=15)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse((root / 'frontend-stage-receipt').exists())
+                       RUNNER_TEMP=str(root), GITHUB_SHA=revision, GITHUB_RUN_ID='789',
+                       VPS_USER='codex-christi-frontend-deploy',
+                       VPS_HOST='216.22.53.127', GITHUB_OUTPUT=str(root / 'outputs'))
+            receipt = root / 'frontend-stage-receipt'
+            cases = [('ready', 0, 1, True), ('temporarily-full', 0, 2, True),
+                     ('exhausted', 1, 10, False), ('bad-receipt', 1, 1, False),
+                     ('transport-denied', 255, 1, False), ('superseded', 0, 0, False),
+                     ('superseded-after-refusal', 0, 1, False), ('unprotected', 1, 0, False),
+                     ('bad-prepare', 1, 0, False)]
+            for scenario, exit_code, calls, staged in cases:
+                with self.subTest(scenario=scenario):
+                    (root / 'calls').write_text('')
+                    (root / 'outputs').write_text('')
+                    (root / 'prepared').unlink(missing_ok=True)
+                    receipt.unlink(missing_ok=True)
+                    result = subprocess.run(['bash', '-c', script], env={**env, 'SCENARIO': scenario},
+                                            capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, exit_code, result.stderr)
+                    self.assertEqual(len((root / 'calls').read_text().splitlines()), calls)
+                    self.assertEqual((root / 'prepared').exists(), calls > 0 or scenario == 'bad-prepare')
+                    self.assertEqual(receipt.exists(), staged, result.stdout)
+                    if staged:
+                        self.assertEqual(receipt.read_text(),
+                                         f'CODEX_RELEASE_STAGED=frontend:{revision}:{digest}:{len(artifact)}\n')
+                        self.assertRegex((root / 'outputs').read_text(),
+                                         r'archive_hash_s=\d+\ntransfer_and_receipt_s=\d+\n')
 
     def test_staging_proof_never_claims_deployment(self):
         body = WORKFLOW.read_text().split('      - name: Prepare staging evidence\n', 1)[1]
@@ -595,11 +699,80 @@ print('wrong-receipt' if os.environ['BAD_RECEIPT'] == '1' else f'CODEX_RELEASE_S
                 self.assertEqual(proof['images_verified'], image_outcome == 'success')
                 self.assertEqual(proof.get('runtime_image'), NEW if image_outcome == 'success' else None)
                 self.assertEqual(proof.get('checker_image'), CHECK if image_outcome == 'success' else None)
-                self.assertTrue((root / 'output').read_text().endswith(
-                    f'staged={str(staged).lower()}\nrun_attempt=2\n'))
+                outputs = f'staged={str(staged).lower()}\n'
+                if staged:
+                    outputs += f'archive_bytes=10\narchive_sha256={digest}\n'
+                self.assertTrue((root / 'output').read_text().endswith(outputs))
 
-    def test_staging_summary_shows_the_exact_receipt_and_artifact_for_owner_review(self):
-        body = WORKFLOW.read_text().split('      - name: Report the staged frontend candidate for review\n', 1)[1]
+    def test_deploy_sends_one_fixed_command_and_requires_exact_leaseweb_confirmation(self):
+        body = WORKFLOW.read_text().split('      - name: Activate the staged frontend on Leaseweb\n', 1)[1]
+        body = body.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
+        script = '\n'.join(line[10:] for line in body.splitlines()) + '\n'
+        with tempfile.TemporaryDirectory(prefix='codex-workflow-deploy-fixture-') as folder:
+            root = Path(folder)
+            fixture_commands = {
+                'timeout': '#!/bin/sh\nshift\nexec "$@"\n',
+                'gh': '''#!/usr/bin/env python3
+import os, sys
+assert sys.argv[1:] == ['api', '--hostname', 'github.com',
+                        'repos/Codex-Christi/codex_christi_frontend/branches/main',
+                        '--jq', 'select(.protected == true) | .commit.sha']
+scenario = os.environ['SCENARIO']
+if scenario == 'unprotected': raise SystemExit(0)
+print('b' * 40 if scenario == 'superseded' else os.environ['GITHUB_SHA'])
+''',
+                'ssh': '''#!/usr/bin/env python3
+import os, pathlib, sys
+args = sys.argv[1:]
+revision = os.environ['GITHUB_SHA']
+assert args[-2] == 'codex-christi-frontend-deploy@216.22.53.127'
+assert args[-1] == 'deploy 789 ' + revision + ' 42 ' + 'd' * 64
+assert 'StrictHostKeyChecking=yes' in args and 'IdentityAgent=none' in args and '-n' in args
+assert not sys.stdin.buffer.read()
+with pathlib.Path(os.environ['RUNNER_TEMP'], 'deploy-calls').open('a') as stream:
+    stream.write('deploy\\n')
+scenario = os.environ['SCENARIO']
+if scenario == 'denied': raise SystemExit(126)
+if scenario == 'superseded':
+    print(f'CODEX_RELEASE_SUPERSEDED=frontend:{revision}')
+elif scenario == 'extra-output':
+    print(f'CODEX_RELEASE_LIVE=frontend:{revision}\\nunexpected output')
+else:
+    print(f'CODEX_RELEASE_LIVE=frontend:{revision if scenario == "live" else "e" * 40}')
+''',
+            }
+            for name, source in fixture_commands.items():
+                command = root / name
+                command.write_text(source)
+                command.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                       RUNNER_TEMP=str(root), VPS_USER='codex-christi-frontend-deploy',
+                       VPS_HOST='216.22.53.127', GITHUB_SHA='a' * 40, GITHUB_RUN_ID='789',
+                       ARCHIVE_BYTES='42', ARCHIVE_SHA256='d' * 64, GITHUB_STEP_SUMMARY=str(root / 'summary'))
+            for scenario, code, calls, summary in (
+                ('live', 0, 1, 'verified frontend release'),
+                ('superseded', 0, 1, 'archived superseded frontend release'),
+                ('bad-receipt', 1, 1, ''), ('extra-output', 1, 1, ''), ('denied', 126, 1, ''),
+                ('unprotected', 1, 0, ''), ('invalid-request', 1, 0, ''),
+            ):
+                with self.subTest(scenario=scenario):
+                    (root / 'deploy-calls').write_text('')
+                    (root / 'summary').write_text('')
+                    request = {**env, 'SCENARIO': scenario}
+                    if scenario == 'invalid-request':
+                        request['ARCHIVE_BYTES'] = '4294967297'
+                    result = subprocess.run(['bash', '-c', script], env=request, capture_output=True,
+                                            text=True, timeout=15)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual(len((root / 'deploy-calls').read_text().splitlines()), calls)
+                    actual = (root / 'summary').read_text()
+                    if summary:
+                        self.assertIn(summary, actual)
+                    else:
+                        self.assertEqual(actual, '')
+
+    def test_staging_summary_shows_the_exact_receipt_and_artifact_for_leaseweb(self):
+        body = WORKFLOW.read_text().split('      - name: Report the staged frontend deployment\n', 1)[1]
         self.assertIn("if: steps.staging-evidence.outputs.staged == 'true'", body)
         body = body.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
         script = '\n'.join(line[10:] for line in body.splitlines()) + '\n'
@@ -608,7 +781,7 @@ print('wrong-receipt' if os.environ['BAD_RECEIPT'] == '1' else f'CODEX_RELEASE_S
             summary = root / 'summary'
             (root / 'staging-proof').mkdir()
             proof = {'staged': True, 'revision': 'a' * 40, 'sha256': 'b' * 64, 'bytes': 42,
-                     'runtime_image': NEW, 'checker_image': CHECK, 'run_attempt': '2',
+                         'runtime_image': NEW, 'checker_image': CHECK, 'run_attempt': '1',
                      'run_url': 'https://github.com/fixture/frontend/actions/runs/1'}
             (root / 'staging-proof' / 'proof.json').write_text(json.dumps(proof))
             environment = dict(os.environ, ARTIFACT_ID='23', ARTIFACT_DIGEST='d' * 64, GITHUB_STEP_SUMMARY=str(summary))
@@ -616,7 +789,7 @@ print('wrong-receipt' if os.environ['BAD_RECEIPT'] == '1' else f'CODEX_RELEASE_S
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             for value in (proof['revision'], proof['sha256'], '42 bytes', NEW, CHECK,
-                          proof['run_url'] + '/artifacts/23', 'sha256:' + 'd' * 64, 'fresh main workflow run'):
+                          proof['run_url'] + '/artifacts/23', 'sha256:' + 'd' * 64, 'production deploy script'):
                 self.assertIn(value, summary.read_text())
 
 
@@ -700,7 +873,10 @@ except BlockingIOError:
                               cwd=self.repo, text=True, capture_output=True)
         self.calls=[json.loads(s) for s in self.state.with_suffix('.calls').read_text().splitlines()] if self.state.with_suffix('.calls').exists() else []
         self.assertNotIn('PRIVATE_FIXTURE', result.stdout+result.stderr)
-        self.assertFalse(any(set(c['args']) & {'prune','migrate','db','down','--remove-orphans'} for c in self.calls))
+        forbidden = {'prune','db','down','--remove-orphans'}
+        if not env.get('APPROVED_PROTECTED_MAIN'):
+            forbidden.add('migrate')
+        self.assertFalse(any(set(c['args']) & forbidden for c in self.calls))
         return result
 
     def public_requests(self):
@@ -729,6 +905,49 @@ except BlockingIOError:
                         APPROVED_RUNTIME_SHA256=hashlib.sha256(self.runtime_bytes).hexdigest(),
                         DEPLOY_REVISION=self.revision)
         return locks
+
+    def prepare_protected_main(self):
+        locks = self.prepare_image_only()
+        self.env.update(APPROVED_PROTECTED_MAIN='1',APPROVED_PENDING_MIGRATIONS='1')
+        self.prior_compose = self.approved_compose.read_bytes()
+        self.approved_compose.write_bytes(b'name: candidate-fixture\nservices: {}\n')
+        self.pending_settings = b'PAYPAL_PAYMENT_MODE=live\nPRIVATE_FIXTURE=unloaded\n'
+        (self.repo/'.env.production').write_bytes(self.pending_settings)
+        return locks
+
+    def test_protected_main_runs_pending_checks_and_keeps_active_paypal_settings(self):
+        locks = self.prepare_protected_main()
+        result = self.run_release('success','--approved-image-only',native=True,inherit_locks=locks)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual([call['args'][-1] for call in self.calls if 'run' in call['args'] or 'up' in call['args']],
+                         ['release-settings-check','datastore-migrate','datastore-check','app'])
+        self.assertEqual((self.repo/'.env.production').read_bytes(),self.pending_settings)
+        self.assertEqual((self.repo/'.deploy/current-runtime.env').read_bytes(),self.runtime_bytes)
+        self.assertEqual((self.repo/'.deploy/current-compose.yml').read_bytes(),self.approved_compose.read_bytes())
+        self.assertEqual(self.native_readiness(self.revision),set(PUBLIC_HOSTS))
+
+    def test_protected_main_migration_failure_leaves_the_current_app_and_records(self):
+        locks = self.prepare_protected_main()
+        result = self.run_release('migration_failure','--approved-image-only',native=True,inherit_locks=locks)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('current frontend was left running',result.stderr)
+        self.assertEqual([call['args'][-1] for call in self.calls if 'run' in call['args']],
+                         ['release-settings-check','datastore-migrate'])
+        self.assertFalse(any('up' in call['args'] for call in self.calls))
+        self.assertEqual(json.loads(self.state.read_text())['current'],OLD)
+        self.assertEqual((self.repo/'.deploy/current-compose.yml').read_bytes(),self.prior_compose)
+        self.assertEqual((self.repo/'.deploy/current-runtime.env').read_bytes(),self.runtime_bytes)
+
+    def test_protected_main_app_failure_restores_prior_compose_and_runtime(self):
+        locks = self.prepare_protected_main()
+        result = self.run_release('app_failure','--approved-image-only',native=True,inherit_locks=locks)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('Previous frontend release recovered',result.stderr)
+        self.assertEqual(json.loads(self.state.read_text())['current'],OLD)
+        self.assertEqual((self.repo/'.deploy/current-compose.yml').read_bytes(),self.prior_compose)
+        self.assertEqual((self.repo/'.deploy/current-runtime.env').read_bytes(),self.runtime_bytes)
+        self.assertEqual((self.repo/'.env.production').read_bytes(),self.pending_settings)
+        self.assertEqual(self.native_readiness(OLD_REV),set(PUBLIC_HOSTS))
 
     def old_record_symlinks(self):
         target = self.root/'unrelated-file'
@@ -1054,16 +1273,11 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
         })
         self.run = {
             'id': self.run_id, 'run_attempt': 1, 'path': self.release['WORKFLOW'],
-            'workflow_id': self.release['WORKFLOW_ID'], 'status': 'completed',
-            'conclusion': 'success', 'event': 'workflow_dispatch', 'head_branch': 'main',
+            'workflow_id': self.release['WORKFLOW_ID'], 'status': 'in_progress',
+            'conclusion': None, 'event': 'push', 'head_branch': 'main',
             'head_sha': self.revision, 'repository': {'id': self.policy['repository_id']},
             'head_repository': {'id': self.policy['repository_id']},
             'created_at': '2026-12-05T14:00:00Z',
-        }
-        self.review = {
-            'state': 'approved',
-            'environments': [{'id': self.policy['environment_id'], 'name': self.release['ENVIRONMENT']}],
-            'user': {'id': self.policy['owner_id']},
         }
         self.proof = {
             **self.receipt, 'repository': self.release['REPOSITORY'], 'run_id': str(self.run_id),
@@ -1072,10 +1286,13 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
             'runtime_image': NEW, 'checker_image': CHECK,
         }
         self.run_path = f'/actions/runs/{self.run_id}'
-        self.reviews_path = self.run_path + '/approvals'
         self.artifacts_path = self.run_path + f'/artifacts?name=frontend-staging-proof-{self.run_id}-1&per_page=20'
-        self.runs_path = f'/actions/workflows/push-to-main.yml/runs?branch=main&head_sha={self.revision}&per_page=10'
         self.jobs_path = self.run_path + '/attempts/1/jobs?per_page=30'
+        self.jobs = [
+            self.job('verify', 'completed', 'success'),
+            self.job('container-build', 'completed', 'success'),
+            self.job('deploy', 'in_progress'),
+        ]
         self.commit_path = f'/git/commits/{self.revision}'
         self.tree_sha = '7' * 40
         self.tree_path = f'/git/trees/{self.tree_sha}?recursive=1'
@@ -1086,15 +1303,17 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
         }
         self.responses = {
             '/branches/main': {'protected': True, 'commit': {'sha': self.revision}},
-            self.runs_path: {'workflow_runs': [self.run]},
             self.run_path: self.run,
-            self.reviews_path: [self.review],
-            self.jobs_path: {'jobs': [{'name': self.release['APPROVAL_JOB'], 'conclusion': 'success'}]},
+            self.jobs_path: {'total_count': len(self.jobs), 'jobs': self.jobs},
             self.commit_path: {'sha': self.revision, 'tree': {'sha': self.tree_sha}},
             self.tree_path: self.tree,
         }
         self.calls = []
         self.install_proof(self.proof)
+
+    def job(self, name, status, conclusion=None):
+        return {'name': name, 'run_id': self.run_id, 'run_attempt': 1, 'head_sha': self.revision,
+                'status': status, 'conclusion': conclusion}
 
     def get(self, path):
         self.calls.append(path)
@@ -1123,46 +1342,77 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
         }
         self.responses[self.artifacts_path] = {'artifacts': [self.artifact]}
 
-    def select(self):
-        return self.release['select_approval'](self, self.receipt, self.policy)
+    def authorize(self, *, stage=False):
+        return self.release['authorize_run'](self, self.run_id, self.revision, self.policy, stage=stage)
 
-    def test_exact_main_and_first_attempt_with_owner_approval(self):
-        self.assertEqual(self.select(), (self.run, self.proof, self.artifact['digest']))
-        self.assertEqual(self.calls, ['/branches/main', self.runs_path, self.reviews_path, self.jobs_path,
-                                     self.artifacts_path, ('archive', self.artifact_id)])
+    def load(self):
+        return self.release['load_proof'](self, self.authorize(), self.receipt)
+
+    def recheck(self, digest):
+        self.release['recheck_release'](self, self.run_id, self.revision, digest, self.policy)
+
+    def test_exact_running_deploy_uses_successful_verify_and_build_jobs_and_image_proof(self):
+        self.assertEqual(self.load(), (self.proof, self.artifact['digest']))
+        self.assertEqual(self.calls, [self.run_path, self.jobs_path, self.artifacts_path,
+                                     ('archive', self.artifact_id)])
+        self.calls.clear()
+        self.recheck(self.artifact['digest'])
+        self.assertEqual(self.calls, ['/branches/main', self.run_path, self.jobs_path, self.artifacts_path])
+
+    def test_release_recheck_requires_the_exact_protected_main_head(self):
         for branch in ({'protected': True, 'commit': {'sha': OLD_REV}},
                        {'protected': False, 'commit': {'sha': self.revision}}):
             with self.subTest(branch=branch):
                 self.responses['/branches/main'] = branch
                 self.calls.clear()
                 with self.assertRaisesRegex(self.release['Refused'], 'staged-revision-is-not-protected-main'):
-                    self.select()
+                    self.recheck(self.artifact['digest'])
                 self.assertEqual(self.calls, ['/branches/main'])
 
-    def test_approval_from_another_sha_workflow_repository_or_rerun_is_ignored(self):
-        for change in ({'head_sha': OLD_REV}, {'workflow_id': 19}, {'path': 'other.yml'},
-                       {'head_repository': {'id': 19}}, {'event': 'pull_request'},
-                       {'run_attempt': 2}, {'created_at': '2024-01-01T00:00:00Z'}):
+    def test_run_from_another_sha_workflow_repository_or_rerun_is_refused(self):
+        for change in ({'id': 19}, {'head_sha': OLD_REV}, {'workflow_id': 19}, {'path': 'other.yml'},
+                       {'head_repository': {'id': 19}}, {'repository': {'id': 19}},
+                       {'event': 'pull_request'}, {'event': 'workflow_dispatch'}, {'head_branch': 'review'},
+                       {'run_attempt': 2}, {'created_at': '2024-01-01T00:00:00Z'},
+                       {'status': 'completed', 'conclusion': 'success'}, {'status': 'queued'},
+                       {'conclusion': 'cancelled'}):
             with self.subTest(change=change):
-                self.responses[self.runs_path]['workflow_runs'] = [{**self.run, **change}]
+                self.responses[self.run_path] = {**self.run, **change}
                 self.calls.clear()
-                self.assertIsNone(self.select())
-                self.assertEqual(self.calls, ['/branches/main', self.runs_path])
+                with self.assertRaisesRegex(self.release['Refused'], 'github-release-run-is-not-active'):
+                    self.load()
+                self.assertEqual(self.calls, [self.run_path])
 
-    def test_missing_wrong_owner_wrong_environment_or_rejected_review_cannot_activate(self):
-        for reviews in ([], [{**self.review, 'user': {'id': 19}}],
-                        [{**self.review, 'environments': [{'id': 19, 'name': self.release['ENVIRONMENT']}]}],
-                        [{**self.review, 'state': 'rejected'}],
-                        [self.review, {**self.review, 'state': 'rejected'}]):
-            with self.subTest(reviews=reviews):
-                self.responses[self.reviews_path] = reviews
+    def test_wrong_missing_duplicate_or_inactive_release_job_is_refused_before_proof(self):
+        verify, build, deploy = self.jobs
+        for rows, count in (([verify, build], 2),
+                            ([verify, build, deploy, {**deploy}], 4),
+                            ([verify, build, deploy], 4),
+                            ([{**verify, 'conclusion': 'failure'}, build, deploy], 3),
+                            ([verify, {**build, 'status': 'in_progress', 'conclusion': None}, deploy], 3),
+                            ([verify, build, {**deploy, 'head_sha': OLD_REV}], 3),
+                            ([verify, build, {**deploy, 'run_id': 19}], 3),
+                            ([verify, build, {**deploy, 'run_attempt': 2}], 3),
+                            ([verify, build, {**deploy, 'status': 'queued'}], 3),
+                            ([verify, build, {**deploy, 'status': 'completed', 'conclusion': 'success'}], 3)):
+            with self.subTest(rows=rows, count=count):
+                self.responses[self.jobs_path] = {'total_count': count, 'jobs': rows}
                 self.calls.clear()
-                self.assertIsNone(self.select())
-                self.assertEqual(self.calls, ['/branches/main', self.runs_path, self.reviews_path])
-        self.responses[self.reviews_path] = [self.review]
-        self.responses[self.jobs_path]['jobs'][0]['conclusion'] = 'skipped'
-        self.assertIsNone(self.select())
-        self.assertNotIn(('archive', self.artifact_id), self.calls)
+                with self.assertRaisesRegex(self.release['Refused'], 'github-release-jobs-differ'):
+                    self.load()
+                self.assertEqual(self.calls, [self.run_path, self.jobs_path])
+
+    def test_prepare_requires_the_active_container_build_and_successful_verification(self):
+        verify = self.jobs[0]
+        active_build = self.job('container-build', 'in_progress')
+        queued_deploy = self.job('deploy', 'queued')
+        self.responses[self.jobs_path] = {'total_count': 3, 'jobs': [verify, active_build, queued_deploy]}
+        self.assertEqual(self.authorize(stage=True), self.run)
+        with self.assertRaisesRegex(self.release['Refused'], 'github-release-jobs-differ'):
+            self.authorize()
+        self.responses[self.jobs_path] = {'total_count': 3, 'jobs': self.jobs}
+        with self.assertRaisesRegex(self.release['Refused'], 'github-release-jobs-differ'):
+            self.authorize(stage=True)
 
     def test_artifact_metadata_must_match_the_staging_run(self):
         for change in ({'expired': True}, {'digest': 'bad-digest'}, {'size_in_bytes': 8193},
@@ -1172,25 +1422,25 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
                 self.responses[self.artifacts_path]['artifacts'] = [{**self.artifact, **change}]
                 self.calls.clear()
                 with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-metadata'):
-                    self.select()
+                    self.load()
                 self.assertNotIn(('archive', self.artifact_id), self.calls)
         self.responses[self.artifacts_path]['artifacts'] = [self.artifact, self.artifact]
         with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-count'):
-            self.select()
+            self.load()
 
     def test_archive_requires_exact_digest_size_and_proof_zip(self):
         self.artifact['digest'] = 'sha256:' + '1' * 64
         with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-digest'):
-            self.select()
+            self.load()
         self.install_proof(self.proof)
         self.artifact['size_in_bytes'] -= 1
         with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-digest'):
-            self.select()
+            self.load()
         for options in ({'filename': '../proof.json'}, {'extra_file': True}):
             with self.subTest(options=options):
                 self.install_proof(self.proof, **options)
                 with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-zip'):
-                    self.select()
+                    self.load()
 
     def test_proof_must_match_the_receipt_and_exact_image_pair(self):
         for change in ({'revision': OLD_REV}, {'bytes': 19}, {'sha256': '1' * 64},
@@ -1200,19 +1450,79 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.install_proof({**self.proof, **change})
                 with self.assertRaisesRegex(self.release['Refused'], 'github-staging-proof-receipt-or-pair'):
-                    self.select()
+                    self.load()
 
-    def test_approval_recheck_refuses_a_restarted_run_or_replaced_proof(self):
-        recheck = self.release['recheck_approval']
+    def test_release_recheck_refuses_a_restarted_run_or_replaced_proof(self):
         digest = self.artifact['digest']
-        recheck(self, self.run_id, self.revision, digest, self.policy)
+        self.recheck(digest)
         self.responses[self.run_path] = {**self.run, 'run_attempt': 2}
-        with self.assertRaisesRegex(self.release['Refused'], 'owner-approval-changed-under-lock'):
-            recheck(self, self.run_id, self.revision, digest, self.policy)
+        with self.assertRaisesRegex(self.release['Refused'], 'github-release-run-is-not-active'):
+            self.recheck(digest)
         self.responses[self.run_path] = self.run
         self.install_proof({**self.proof, 'runtime_image': OLD})
-        with self.assertRaisesRegex(self.release['Refused'], 'approved-proof-changed-under-lock'):
-            recheck(self, self.run_id, self.revision, digest, self.policy)
+        with self.assertRaisesRegex(self.release['Refused'], 'staged-proof-changed-under-lock'):
+            self.recheck(digest)
+
+    def test_command_accepts_only_the_fixed_request_and_receipt(self):
+        read = self.release['read_request']
+        prepare = f'prepare {self.run_id} {self.revision}'
+        deploy = f"deploy {self.run_id} {self.revision} {self.receipt['bytes']} {self.receipt['sha256']}"
+        self.assertEqual(read(io.BytesIO(f'{prepare}\n'.encode())),
+                         ('prepare', self.run_id, self.revision, None))
+        self.assertEqual(read(io.BytesIO(f'{deploy}\n'.encode())),
+                         ('deploy', self.run_id, self.revision, self.receipt))
+        for raw in (b'', b'\xff', prepare.encode(), f'{prepare} \n'.encode(),
+                    f'{prepare} 1460 {"d" * 64}\n'.encode(), f'{prepare}; id\n'.encode(),
+                    f'deploy {self.run_id} {self.revision}\n'.encode(),
+                    f'{deploy}\nprepare 1 {"a" * 40}\n'.encode(), f'{deploy}\n'.encode() + b'x' * 512,
+                    f'deploy 0 {self.revision} 1 {"a" * 64}\n'.encode(),
+                    f'deploy {self.run_id} {self.revision.upper()} 1 {"a" * 64}\n'.encode()):
+            with self.subTest(raw=raw[:100]):
+                with self.assertRaisesRegex(self.release['Refused'], 'release-request-shape'):
+                    read(io.BytesIO(raw))
+        with self.assertRaisesRegex(self.release['Refused'], 'staging-receipt-invalid'):
+            read(io.BytesIO(f'deploy {self.run_id} {self.revision} 4294967297 {"a" * 64}\n'.encode()))
+
+    def test_prepare_reclaims_only_a_different_unretained_candidate_for_current_main(self):
+        from contextlib import nullcontext
+
+        prepare = self.release['prepare']
+        stale = {**self.receipt, 'revision': OLD_REV}
+        staged = lambda receipt: (None, None, None, receipt)
+        verify, build = self.jobs[:2]
+        active_build = {**build, 'status': 'in_progress', 'conclusion': None}
+        self.responses[self.jobs_path] = {'total_count': 2, 'jobs': [verify, active_build]}
+        expected = {'status': 'prepared', 'revision': self.revision}
+        with tempfile.TemporaryDirectory(prefix='codex-release-prepare-') as folder:
+            record = Path(folder) / 'previous-receipt'
+            archive = mock.Mock()
+            recover = mock.Mock()
+            slot = mock.Mock(side_effect=[nullcontext(staged(stale)), nullcontext(None)])
+            overrides = {'leaseweb_candidate': slot, 'release_record': lambda _: record,
+                         'retain_without_activation': archive, 'resume_archival': recover}
+            with mock.patch.dict(prepare.__globals__, overrides):
+                self.assertEqual(prepare(self, self.policy, self.run_id, self.revision), expected)
+                archive.assert_called_once_with(stale, record, 'superseded')
+                recover.assert_not_called()
+                self.assertEqual(slot.call_args_list, [mock.call(exclusive=False), mock.call(exclusive=False)])
+                archive.reset_mock()
+                record.mkdir()
+                slot.side_effect = [nullcontext(staged(stale)), nullcontext(None)]
+                self.assertEqual(prepare(self, self.policy, self.run_id, self.revision), expected)
+                recover.assert_called_once_with(stale, record, self.policy)
+                archive.assert_not_called()
+                for receipt, policy in ((self.receipt, self.policy), (stale, {**self.policy, 'held_receipt': stale})):
+                    with self.subTest(receipt=receipt):
+                        slot.side_effect = [nullcontext(staged(receipt))]
+                        with self.assertRaisesRegex(self.release['Refused'], 'staging-slot-holds-current-or-retained-release'):
+                            prepare(self, policy, self.run_id, self.revision)
+                self.responses['/branches/main']['commit']['sha'] = OLD_REV
+                slot.reset_mock()
+                with self.assertRaisesRegex(self.release['Refused'], 'staged-revision-is-not-protected-main'):
+                    prepare(self, self.policy, self.run_id, self.revision)
+                slot.assert_not_called()
+                archive.assert_not_called()
+                self.assertEqual(recover.call_count, 1)
 
     def test_source_contract_refuses_prisma_or_checker_drift(self):
         verify = self.release['verify_source']
@@ -1230,6 +1540,27 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
         self.responses[self.commit_path] = {'sha': OLD_REV, 'tree': {'sha': self.tree_sha}}
         with self.assertRaisesRegex(self.release['Refused'], 'candidate-source-identity'):
             verify(self, self.revision, self.policy)
+
+    def test_protected_main_admits_prisma_changes_and_retains_the_release_tool_pins(self):
+        self.policy['protected_main'] = True
+        for path in self.release['SOURCE_PATHS']-self.release['AUTOMATIC_SOURCE_PATHS']:
+            self.policy['source'].pop(path)
+        for path in self.release['AUTOMATIC_SOURCE_PATHS']-self.release['SOURCE_PATHS']:
+            self.policy['source'][path] = 'b'*40
+            self.tree['tree'].append({'path':path,'mode':'100644','sha':'b'*40})
+        verify = self.release['verify_source']
+        prisma = next(entry for entry in self.tree['tree'] if entry['path'] == 'prisma')
+        prisma['sha'] = 'c'*40
+        verify(self,self.revision,self.policy)
+        prisma['mode'] = '100644'
+        with self.assertRaisesRegex(self.release['Refused'],'candidate-prisma-tree-invalid'):
+            verify(self,self.revision,self.policy)
+        prisma['mode'] = '040000'
+        checker = next(entry for entry in self.tree['tree']
+                       if entry['path'] == 'scripts/check-production-datastores.mjs')
+        checker['sha'] = 'c'*40
+        with self.assertRaisesRegex(self.release['Refused'],'release-build-or-checker-source-drift'):
+            verify(self,self.revision,self.policy)
 
     def test_archive_redirect_drops_the_github_credential(self):
         from urllib.error import HTTPError
@@ -1256,6 +1587,97 @@ class ApprovedFrontendReleaseTests(unittest.TestCase):
 
 
 class ApprovedActivationTransactionTests(unittest.TestCase):
+    def test_bash_logs_leave_standard_output_for_the_exact_ssh_receipt(self):
+        from types import SimpleNamespace
+
+        worker = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/approved_frontend_release.py'))
+        launch = mock.Mock(return_value=SimpleNamespace(returncode=0))
+        with (tempfile.TemporaryFile() as project, tempfile.TemporaryFile() as deployment,
+              mock.patch.object(worker['subprocess'],'run',launch)):
+            result = worker['run_release'](
+                (project.fileno(),deployment.fileno()),{'runner':'/installed/production.sh','compose':'/installed/compose.yml'},
+                {'protected_main':True,'pending_migrations':False,'runtime_sha256':'d'*64},
+                {'revision':'a'*40},{'runtime':NEW,'checker':CHECK},
+            )
+        self.assertEqual(result,0)
+        self.assertIs(launch.call_args.kwargs['stdout'],sys.stderr)
+        self.assertEqual(launch.call_args.args[0][-2:],['/installed/production.sh','--approved-image-only'])
+
+    def test_ssh_dispatch_only_passes_frontend_requests_to_the_fixed_command(self):
+        from types import SimpleNamespace
+
+        dispatcher = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/restricted_release_dispatcher.py'))
+        execute = dispatcher['main']
+        revision = 'b'*40
+        deploy = f'deploy 173 {revision} 128 {"d"*64}'
+        prepare = f'prepare 173 {revision}'
+        for account,command,accepted in (
+            ('frontend',prepare,True), ('frontend',deploy,True), ('nginx',deploy,False),
+            ('frontend',deploy+' /usr/bin/bash',False), ('frontend',deploy+'\n',False),
+        ):
+            with self.subTest(account=account,command=command):
+                user = SimpleNamespace(pw_name=f'codex-christi-{account}-deploy',pw_gid=501)
+                launch = mock.Mock(return_value=SimpleNamespace(returncode=0))
+                with (mock.patch.dict(os.environ,{'SSH_ORIGINAL_COMMAND':command}),
+                      mock.patch.dict(execute.__globals__,{'subprocess':SimpleNamespace(run=launch),
+                                                           'pwd':SimpleNamespace(getpwuid=lambda _:user)}),
+                      mock.patch.object(os,'getuid',return_value=1234),
+                      mock.patch.object(os,'geteuid',return_value=1234),
+                      mock.patch.object(os,'getgid',return_value=501),
+                      mock.patch.object(os,'getegid',return_value=501),
+                      mock.patch.object(os,'umask'), mock.patch('builtins.print')):
+                    self.assertEqual(execute(),0 if accepted else 126)
+                if accepted:
+                    launch.assert_called_once_with(
+                        ('/usr/bin/sudo','-n','-u','root','--','/usr/bin/python3','-I','-B',dispatcher['FRONTEND_VERIFIER']),
+                        input=(command+'\n').encode('ascii'),
+                        env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'},check=False,
+                    )
+                else:
+                    launch.assert_not_called()
+
+    def test_interrupted_protected_release_finishes_archiving_without_redeploying(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        worker = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/approved_frontend_release.py'))
+        resume = worker['resume_archival']
+        revision = 'b'*40
+        receipt = {'role':'frontend','revision':revision,'sha256':'c'*64,'bytes':73}
+        owner = SimpleNamespace(pw_uid=501,pw_gid=20)
+        previous = (OLD_REV,OLD,OLD_CHECK)
+        for state in ('result-written','interrupted','unrecognized-live'):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                result_path = root/'result.json'
+                intent_path = root/'intent.json'
+                result = {'status':'previous-image-running','revision':revision,'receipt':receipt}
+                if state == 'result-written':
+                    result_path.write_bytes(worker['json_bytes'](result))
+                else:
+                    intent_path.write_bytes(worker['json_bytes']({
+                        'receipt':receipt,'authorization':'protected-main','previous':previous,
+                        'candidate':(revision,NEW,CHECK),
+                    }))
+                archive = mock.Mock()
+                snapshot = mock.Mock(return_value=previous if state != 'unrecognized-live' else ('d'*40,OLD,OLD_CHECK))
+                replacements = {'root_directory':mock.Mock(),'release_locks':lambda _:nullcontext(),
+                                'leaseweb_candidate':lambda **_:nullcontext((8,9,(501,20),receipt)),
+                                'read_bytes':lambda path,**_:path.read_bytes() if path.parent == root else b'runtime',
+                                'runtime_identity':snapshot,'installed_paths':lambda _: {},
+                                'archive_staged':archive}
+                with (mock.patch.dict(resume.__globals__,replacements),
+                      mock.patch.object(worker['pwd'],'getpwnam',return_value=owner)):
+                    observed = resume(receipt,root,{'protected_main':True})
+                if state == 'unrecognized-live':
+                    self.assertEqual(observed['status'],'owner-recovery-required')
+                    archive.assert_not_called()
+                    self.assertFalse(result_path.exists())
+                else:
+                    self.assertEqual(observed['status'],result['status'] if state == 'result-written' else 'release-interrupted')
+                    archive.assert_called_once()
+                    self.assertEqual(json.loads(result_path.read_bytes()),observed)
+
     def test_runtime_identity_rejects_effective_mode_drift_and_missing_rollback_image(self):
         from types import SimpleNamespace
         from unittest import mock
@@ -1283,7 +1705,7 @@ class ApprovedActivationTransactionTests(unittest.TestCase):
                           json.dumps({'services':{'app':{'environment':controls}}}).encode(),
                           b'[{"Config":{"Env":[]}}]',
                           (OLD_CHECK+' linux/amd64').encode() if drift != 'rollback checker' else b'']
-                files = [runtime if drift != 'private file' else runtime.replace(b'sandbox',b'live'),runtime,current]
+                files = [runtime,runtime if drift != 'private file' else runtime.replace(b'sandbox',b'live'),current]
                 with mock.patch.dict(check.__globals__,{
                         'read_bytes':mock.Mock(side_effect=files),'read_command':mock.Mock(side_effect=docker)}):
                     args = ({'runtime_sha256':hashlib.sha256(runtime).hexdigest()},
@@ -1293,6 +1715,32 @@ class ApprovedActivationTransactionTests(unittest.TestCase):
                             check(*args)
                     else:
                         self.assertEqual(check(*args),(OLD_REV,OLD,OLD_CHECK))
+
+    def test_protected_main_uses_verified_active_settings_and_ignores_unloaded_edits(self):
+        from types import SimpleNamespace
+
+        worker = runpy.run_path(str(SOURCE.parents[1]/'scripts/deployment/approved_frontend_release.py'))
+        check = worker['runtime_identity']
+        runtime = b'PAYPAL_PAYMENT_MODE=sandbox\nNEXT_PUBLIC_PAYPAL_PAYMENT_MODE=sandbox\n'
+        current = f'DEPLOY_REVISION={OLD_REV}\nDEPLOY_IMAGE={OLD}\nDATASTORE_CHECK_IMAGE={OLD_CHECK}\n'.encode()
+        controls = {'APP_REVISION':OLD_REV,'PAYPAL_PAYMENT_MODE':'sandbox',
+                    'NEXT_PUBLIC_PAYPAL_PAYMENT_MODE':'sandbox'}
+        container = {'Name':'/codex-christi-next','Image':OLD,'State':{'Running':True,'Health':{'Status':'healthy'}},
+                     'Config':{'Env':[key+'='+value for key,value in controls.items()],
+                               'Labels':{'com.docker.compose.project':'codex-christi-frontend',
+                                         'com.docker.compose.service':'app'}}}
+        commands = [json.dumps([container]).encode(),
+                    json.dumps({'services':{'app':{'environment':controls}}}).encode(),
+                    b'[{"Config":{"Env":[]}}]',(OLD_CHECK+' linux/amd64').encode()]
+        files = mock.Mock(side_effect=[runtime,current])
+        docker = mock.Mock(side_effect=commands)
+        paths = {'compose':Path('/fixture/candidate-compose.yml'),'active_compose':Path('/fixture/current-compose.yml')}
+        with mock.patch.dict(check.__globals__,{'read_bytes':files,'read_command':docker}):
+            result = check({'runtime_sha256':hashlib.sha256(runtime).hexdigest(),'protected_main':True},
+                           paths,SimpleNamespace(pw_uid=501,pw_gid=20))
+        self.assertEqual(result,(OLD_REV,OLD,OLD_CHECK))
+        self.assertEqual([call.args[0].name for call in files.call_args_list],['current-runtime.env','current.env'])
+        self.assertIn(str(paths['active_compose']),docker.call_args_list[1].args[0])
 
     def test_transaction_holds_both_locks_and_consumes_only_a_verified_success(self):
         from contextlib import contextmanager
@@ -1308,11 +1756,12 @@ class ApprovedActivationTransactionTests(unittest.TestCase):
         proof = {**receipt,'runtime_image':NEW,'checker_image':CHECK}
         previous, replacement = (OLD_REV,OLD,OLD_CHECK),(revision,NEW,CHECK)
         api = SimpleNamespace(get=lambda _:{'status':'ahead','merge_base_commit':{'sha':OLD_REV}})
-        policy = {'owner_id':7}
 
-        for scenario in ('live','missing-approval','locked','receipt-changed','runtime-drift',
-                         'approval-revoked','health-rollback','unhealthy-recovery'):
+        for scenario in ('live','locked','receipt-changed','runtime-drift','authorization-revoked',
+                         'health-rollback','unhealthy-recovery','pending-migration-failure',
+                         'unchanged-prisma','superseded'):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temp:
+                policy = {'protected_main':True}
                 root = Path(temp)
                 spool, state = root/'spool',root/'state'
                 spool.mkdir()
@@ -1360,7 +1809,7 @@ class ApprovedActivationTransactionTests(unittest.TestCase):
                         raise worker['Refused']('active-paypal-or-runtime-settings-drift')
                     if scenario == 'unhealthy-recovery' and 'replace' in events:
                         raise worker['Refused']('active-frontend-is-not-the-verified-checkpoint')
-                    return replacement if 'replace' in events and scenario == 'live' else previous
+                    return replacement if 'replace' in events and scenario in ('live','unchanged-prisma') else previous
 
                 def inspect(staged, candidate_proof):
                     self.assertEqual(staged.read(),archive)
@@ -1373,50 +1822,62 @@ class ApprovedActivationTransactionTests(unittest.TestCase):
                     events.append('load')
                     return {'runtime':NEW,'checker':CHECK}
 
-                def guarded_approval(*_):
+                def guarded_release(*_):
                     self.assertTrue(all(lock_state.values()))
-                    if scenario == 'approval-revoked' and 'load' in events:
-                        raise worker['Refused']('owner-approval-changed-under-lock')
+                    if scenario == 'authorization-revoked' and 'load' in events:
+                        raise worker['Refused']('github-release-jobs-differ')
 
-                def run(fds,*_):
+                def run(fds,_paths,attempt,*_):
                     self.assertTrue(all(lock_state.values()))
                     self.assertEqual(fds,(12,13))
                     events.append('replace')
-                    return int(scenario == 'health-rollback')
+                    self.assertEqual(attempt['pending_migrations'],scenario != 'unchanged-prisma')
+                    return int(scenario in ('health-rollback','pending-migration-failure'))
 
                 overrides = {
                     'STATE':state,'leaseweb_candidate':inbox,'release_locks':locks,
-                    'select_approval':lambda *_:None if scenario == 'missing-approval' else ({'id':4},proof,'digest'),
-                    'verify_source':lambda *_:None,'installed_paths':lambda *_:{},
-                    'runtime_identity':current,'recheck_approval':guarded_approval,'require_free_space':lambda *_:None,
-                    'load_image_pair':load,'run_release':run,
+                    'protected_head':lambda _: OLD_REV if scenario == 'superseded' else revision,
+                    'authorize_run':lambda *_:{'id':4},'load_proof':lambda *_:(proof,'digest'),
+                    'verify_source':lambda *_:'b'*40,
+                    'source_tree':lambda *_:[{'path':'prisma','mode':'040000',
+                                               'sha':'b'*40 if scenario == 'unchanged-prisma' else 'c'*40}],
+                    'installed_paths':lambda *_:{},
+                    'runtime_identity':current,'recheck_release':guarded_release,'require_free_space':lambda *_:None,
+                    'load_image_pair':load,'run_release':run,'read_bytes':lambda *_,**__:b'verified-active-settings',
                 }
                 with mock.patch.dict(activate.__globals__,overrides), \
                         mock.patch.object(worker['pwd'],'getpwnam',return_value=SimpleNamespace(pw_uid=501,pw_gid=20)):
+                    inputs = (api,policy,{'inspect_archive':inspect},4,receipt)
                     if scenario == 'locked':
                         with self.assertRaises(BlockingIOError):
-                            activate(api,policy,{'inspect_archive':inspect})
-                    elif scenario in ('receipt-changed','runtime-drift','approval-revoked'):
+                            activate(*inputs)
+                    elif scenario in ('receipt-changed','runtime-drift'):
                         with self.assertRaises(worker['Refused']):
-                            activate(api,policy,{'inspect_archive':inspect})
+                            activate(*inputs)
                     else:
-                        result = activate(api,policy,{'inspect_archive':inspect})
-                        expected = {'live':'live','missing-approval':'waiting-for-owner-approval',
+                        result = activate(*inputs)
+                        expected = {'live':'live','authorization-revoked':'release-preflight-refused',
                                     'health-rollback':'previous-image-running',
-                                    'unhealthy-recovery':'owner-recovery-required'}[scenario]
+                                    'unhealthy-recovery':'owner-recovery-required','superseded':'superseded',
+                                    'pending-migration-failure':'previous-image-running',
+                                    'unchanged-prisma':'live'}[scenario]
                         self.assertEqual(result['status'],expected)
                         if scenario == 'unhealthy-recovery':
                             saved = state/(revision+'-'+receipt['sha256'])/'result.json'
                             self.assertEqual(json.loads(saved.read_bytes()),result)
-                        if scenario == 'live':
+                        if scenario not in ('unhealthy-recovery',):
                             self.assertFalse(candidate.exists())
                             self.assertTrue((state/(revision+'-'+receipt['sha256'])/'staged/artifact').is_file())
+                        if scenario == 'live':
                             stage()
-                            repeated = activate(api,policy,{'inspect_archive':inspect})
+                            with mock.patch.dict(activate.__globals__,{'root_directory':mock.Mock()}):
+                                repeated = activate(*inputs)
                             self.assertEqual(repeated['status'],'already-attempted')
-                self.assertEqual(events,(['load','replace'] if scenario in ('live','health-rollback','unhealthy-recovery')
-                                         else ['load'] if scenario == 'approval-revoked' else []))
-                self.assertTrue(candidate.exists())
+                self.assertEqual(events,(['load','replace'] if scenario in ('live','health-rollback','unhealthy-recovery',
+                                                                           'pending-migration-failure','unchanged-prisma')
+                                         else ['load'] if scenario == 'authorization-revoked' else []))
+                self.assertEqual(candidate.exists(),scenario in ('live','locked','receipt-changed','runtime-drift',
+                                                                 'unhealthy-recovery'))
 
 
 class ApprovedFrontendSetupTokenTests(unittest.TestCase):
@@ -1696,6 +2157,102 @@ class ApprovedFrontendHostSetupTests(unittest.TestCase):
         self.assertEqual(prior_policy.read_bytes(),b'previous installation')
         self.assertFalse(self.worker.INSTALL.exists())
         self.assertFalse(self.unit_events)
+
+    def test_direct_upgrade_retires_polling_and_restores_prior_installation_on_failure(self):
+        from types import SimpleNamespace
+
+        worker = self.worker
+        paths = self.setup['UPGRADE_FILES']
+
+        def blob(raw):
+            return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw,usedforsecurity=False).hexdigest()
+
+        for name, path in paths.items():
+            if path in self.payload['source']:
+                self.payload['source'][path] = blob(self.payload['files'][name])
+        self.install(self.payload,worker)
+        self.unit_events.clear()
+        self.public_checks.clear()
+        upgrade = self.setup['upgrade']
+        revision, base = 'b'*40, self.setup['UPGRADE_BASE']
+        policy = worker.STATE/'policy.json'
+        dispatcher = self.root/'codex-christi-deploy'
+        dispatcher.write_bytes(b'#!/usr/bin/python3 -I\n# prior dispatcher\n')
+        dispatcher.chmod(0o755)
+        sudoers = self.root/'codex-christi-frontend-release'
+        destinations = {name:worker.INSTALL/name for name in paths}
+        destinations['restricted_release_dispatcher.py'] = dispatcher
+        previous = {path:path.read_bytes() for path in destinations.values()}
+        previous[policy] = policy.read_bytes()
+        units = tuple(self.units/self.setup[key] for key in ('SERVICE','TIMER'))
+        previous.update({path:path.read_bytes() for path in units})
+        candidate = {name:f'# upgrade fixture {name}\n'.encode() for name in paths}
+        old_pins = json.loads(previous[policy])['source']
+        new_pins = dict.fromkeys(worker.AUTOMATIC_SOURCE_PATHS,'f'*40)
+
+        def tree(sha, pins, files):
+            ids = dict(pins)
+            for name, path in paths.items():
+                ids[path] = blob(files[name])
+            entries = [{'path':path,'sha':identity,'mode':'100644','type':'blob'} for path,identity in ids.items()]
+            return {'sha':sha,'tree':entries,'truncated':False}
+
+        old_tree, new_tree = 'd'*40, 'e'*40
+        lookup = {
+            '':{'id':self.payload['repository_id']},
+            f'/compare/{base}...{revision}':{'status':'ahead','merge_base_commit':{'sha':base}},
+            f'/git/commits/{base}':{'sha':base,'tree':{'sha':old_tree}},
+            f'/git/commits/{revision}':{'sha':revision,'tree':{'sha':new_tree}},
+            f'/git/trees/{old_tree}?recursive=1':tree(old_tree,old_pins,{name:previous[path] for name,path in destinations.items()}),
+            f'/git/trees/{new_tree}?recursive=1':tree(new_tree,new_pins,candidate),
+        }
+        worker.GitHub.return_value = SimpleNamespace(get=lookup.__getitem__)
+        enabled = True
+        fail = True
+
+        def unit_control(_, *args):
+            nonlocal enabled
+            self.assertTrue(self.held and self.locks)
+            if args[0] == 'show':
+                if args[-1] == self.setup['SERVICE']:
+                    return 'inactive'
+                return {('--property=UnitFileState',True):'enabled',('--property=UnitFileState',False):'disabled',
+                        ('--property=ActiveState',True):'active',('--property=ActiveState',False):'inactive'}[args[1],enabled]
+            self.unit_events.append(args)
+            if args[0] in ('enable','disable'):
+                enabled = args[0] == 'enable'
+
+        def public_check(revision, _):
+            self.assertTrue(self.held and self.locks)
+            self.public_checks.append(revision)
+            if fail and len(self.public_checks) == 2:
+                raise worker.Refused('fixture-upgrade-public-failed')
+
+        mocks = {'systemctl':unit_control,'verify_public':public_check,'DISPATCHER':dispatcher,'SUDOERS':sudoers,
+                 'verify_sudoers':mock.Mock()}
+        with mock.patch.dict(upgrade.__globals__,mocks):
+            payload = {'main_revision':revision,'files':candidate}
+            with self.assertRaisesRegex(worker.Refused,'fixture-upgrade-public-failed'):
+                upgrade(payload,worker)
+            self.assertTrue(enabled)
+            self.assertEqual({path:path.read_bytes() for path in previous},previous)
+            self.assertFalse(sudoers.exists())
+            fail = False
+            self.assertEqual(upgrade(payload,worker),{'status':'upgraded','live_revision':OLD_REV,
+                                                    'public_hosts_verified':4,'timer_removed':True})
+            self.assertEqual(upgrade(payload,worker)['status'],'already-upgraded')
+
+        self.assertFalse(enabled)
+        self.assertEqual([path.exists() for path in units],[False,False])
+        self.assertEqual(sudoers.read_bytes(),self.setup['SUDO_RULE'])
+        self.assertEqual(sudoers.stat().st_mode & 0o777,0o440)
+        self.assertTrue(any(call.args[0][:2] == ('/usr/sbin/visudo','-cf') for call in worker.read_command.call_args_list))
+        self.assertTrue(json.loads(policy.read_bytes())['protected_main'])
+        self.assertEqual({name:path.read_bytes() for name,path in destinations.items()},candidate)
+        backup = worker.STATE/('worker-before-'+revision)
+        self.assertEqual({path:(backup/path.name).read_bytes() for path in previous},previous)
+        self.assertEqual((self.saved_compose.read_bytes(),self.saved_runtime.read_bytes(),self.archive.read_bytes()),
+                         (self.compose,self.runtime,self.original_archive))
 
     def test_public_checks_refuse_a_different_revision_on_any_host(self):
         from types import SimpleNamespace
@@ -2054,7 +2611,7 @@ class ApprovedFrontendSetupCommandTests(unittest.TestCase):
                         if scenario == 'merge-refusal':
                             self.assertNotIn('one-sudo',calls)
 
-    def test_held_stage_is_checked_before_github_or_image_loading(self):
+    def test_held_stage_is_refused_before_image_loading(self):
         from contextlib import contextmanager
         from unittest import mock
 
@@ -2068,9 +2625,12 @@ class ApprovedFrontendSetupCommandTests(unittest.TestCase):
             yield None,None,None,receipt
 
         with mock.patch.dict(activate.__globals__,{
-                'leaseweb_candidate':inbox,'select_approval':mock.Mock(side_effect=AssertionError('not reached'))}):
-            self.assertEqual(activate(object(),{'held_receipt':receipt},object()),
-                             {'status':'owner-run-candidate-held','revision':receipt['revision']})
+                'leaseweb_candidate':inbox,'authorize_run':mock.Mock(),'verify_source':mock.Mock(),
+                'load_proof':mock.Mock(return_value=({},'proof')),
+                'protected_head':lambda _:receipt['revision'],
+                'load_image_pair':mock.Mock(side_effect=AssertionError('not reached'))}):
+            with self.assertRaisesRegex(worker['Refused'],'staged-receipt-does-not-match-run'):
+                activate(object(),{'held_receipt':receipt},object(),42,receipt)
 
 
 if __name__ == '__main__':

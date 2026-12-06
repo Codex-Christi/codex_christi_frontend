@@ -93,6 +93,30 @@ services:
         max-size: '1m'
         max-file: '1'
 
+  datastore-migrate:
+    profiles: ['migrate']
+    image: ${DATASTORE_CHECK_IMAGE:?Set the matching datastore-check release image}
+    pull_policy: never
+    entrypoint: ['bash', 'scripts/prisma_production_setup.sh']
+    command: ['--pending-migrations']
+    env_file:
+      - ${RUNTIME_ENV_FILE:-.env.production}
+    restart: 'no'
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - frontend-egress
+    logging:
+      driver: json-file
+      options:
+        max-size: '1m'
+        max-file: '1'
+
 volumes:
   # Refuse to create an empty replacement for the verified restored catalog.
   merchize_price_catalog_data:

@@ -2,6 +2,8 @@
 # Deploy prebuilt images. Existing database schemas and catalog data are inputs.
 set -Eeuo pipefail
 umask 077
+protected_main="${APPROVED_PROTECTED_MAIN:-0}"
+pending_migrations="${APPROVED_PENDING_MIGRATIONS:-0}"
 APP_DIR="${APP_DIR:-/home/codex-christi/codexchristi}"
 PROXY_RELOAD_SCRIPT="${PROXY_RELOAD_SCRIPT:-}"
 PROJECT=codex-christi-frontend
@@ -19,6 +21,10 @@ elif [[ $# != 0 ]]; then
   exit 2
 fi
 fail() { printf '%s\n' "$1" >&2; exit 1; }
+case "$protected_main:$pending_migrations:$mode" in
+  0:0:*|1:[01]:image-only) ;;
+  *) fail 'Invalid protected main release configuration.' ;;
+esac
 tools=(docker python3 flock timeout)
 if [[ "$mode" != image-only ]]; then
   tools+=(git)
@@ -56,7 +62,9 @@ flock -n 8 || fail 'Another Codex Christi frontend or proxy release holds the sh
 if [[ "$mode" != image-only ]]; then
   [[ -z "$(git status --porcelain=v1 --untracked-files=normal)" ]] || fail 'Frontend repository has uncommitted files; refusing deployment.'
 fi
-[[ -f .env.production && ! -L .env.production ]] || fail 'The private runtime environment is missing or is a symlink.'
+if [[ "$protected_main" != 1 ]]; then
+  [[ -f .env.production && ! -L .env.production ]] || fail 'The private runtime environment is missing or is a symlink.'
+fi
 [[ -z "$PROXY_RELOAD_SCRIPT" || ( -f "$PROXY_RELOAD_SCRIPT" && -x "$PROXY_RELOAD_SCRIPT" ) ]] || fail 'The configured proxy check script is unavailable.'
 if [[ "$mode" != image-only ]]; then
   install -d -m 700 .deploy .deploy/checkpoints
@@ -70,7 +78,7 @@ flock -n 9 || fail 'Another frontend deployment holds the deployment lock.'
 valid_revision() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 valid_image() { [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]; }
 approved_inputs() {
-  python3 -I -B - "$1" "${APPROVED_COMPOSE_FILE:-}" "${APPROVED_RUNTIME_SHA256:-}" "${checkpoint:-}" <<'APPROVED_INPUTS'
+  python3 -I -B - "$1" "${APPROVED_COMPOSE_FILE:-}" "${APPROVED_RUNTIME_SHA256:-}" "${checkpoint:-}" "$protected_main" <<'APPROVED_INPUTS'
 from contextlib import ExitStack
 import hashlib
 import os
@@ -80,7 +88,7 @@ import secrets
 import stat
 import sys
 
-operation, approved_compose, runtime_hash, checkpoint = sys.argv[1:]
+operation, approved_compose, runtime_hash, checkpoint, protected_main = sys.argv[1:]
 limit = 2 * 1024 * 1024
 
 def identity(info):
@@ -161,11 +169,13 @@ try:
             raise ValueError()
         compose = read_private(approved_compose, installed=True)
         runtime = read_private('current-runtime.env', parent=deploy, installed=True)
-        if (compose != read_private('current-compose.yml', parent=deploy, installed=True)
-                or runtime != read_private('.env.production')
-                or hashlib.sha256(runtime).hexdigest() != runtime_hash):
+        current_compose = read_private('current-compose.yml', parent=deploy, installed=True)
+        if hashlib.sha256(runtime).hexdigest() != runtime_hash:
             raise ValueError()
-        for name, data in (('candidate-compose.yml', compose), ('runtime.env', runtime)):
+        if protected_main != '1' and (compose != current_compose or runtime != read_private('.env.production')):
+            raise ValueError()
+        for name, data in (('candidate-compose.yml', compose), ('runtime.env', runtime),
+                           ('docker-compose.yml', current_compose)):
             if operation == 'capture':
                 write_new(name, data, private)
             elif data != read_private(name, parent=private, installed=True, mode=0o600):
@@ -246,8 +256,10 @@ previous_check_image=
 replacement_started=0
 recovery_attempted=0
 check_name="codex-christi-datastore-check-${checkpoint##*-}"
+migration_name="codex-christi-datastore-migrate-${checkpoint##*-}"
 settings_name="codex-christi-release-settings-check-${checkpoint##*-}"
 datastore_started=0
+migration_started=0
 settings_started=0
 image_revision() {
   docker image inspect "$1" | python3 -c '
@@ -288,6 +300,7 @@ cleanup_oneoff() {
 }
 cleanup_check() {
   cleanup_oneoff "$settings_name" release-settings-check "$settings_started"
+  cleanup_oneoff "$migration_name" datastore-migrate "$migration_started"
   cleanup_oneoff "$check_name" datastore-check "$datastore_started"
 }
 verify_edge() {
@@ -474,7 +487,6 @@ old_values="$(read_release .deploy/current.env)" || fail 'The current release ma
 previous_check_image="$(printf '%s\n' "$old_values" | sed -n '3p')"
 write_release "$previous_revision" "$previous_image" "$previous_check_image" "$checkpoint/previous.env"
 if [[ "$mode" == image-only ]]; then
-  cp "$checkpoint/candidate-compose.yml" "$checkpoint/docker-compose.yml"
   cp "$checkpoint/runtime.env" "$checkpoint/previous-runtime.env"
 else
   cp "$APP_DIR/.deploy/current-compose.yml" "$checkpoint/docker-compose.yml"
@@ -509,6 +521,22 @@ else
     fail 'A legacy rollback image cannot use a Compose configuration with a release-settings check.'
   fi
   echo 'Using the recorded rollback image and runtime settings; retaining legacy compatibility.'
+fi
+
+if [[ "$pending_migrations" == 1 ]]; then
+  approved_inputs verify || fail 'The active frontend settings changed before migration.'
+  echo 'Applying eligible pending Prisma migrations with the current frontend still serving...'
+  if docker container inspect "$migration_name" >/dev/null 2>&1; then
+    fail 'The one-off datastore migration container name is already in use.'
+  fi
+  migration_started=1
+  timeout --signal=TERM --kill-after=10s 420s \
+    docker compose --project-name "$PROJECT" --project-directory "$APP_DIR" \
+      --env-file "$checkpoint/candidate.env" -f "$compose_file" --profile migrate \
+      run --rm --no-deps --name "$migration_name" datastore-migrate >>"$log" 2>&1 \
+    || fail 'Pending Prisma migration checks failed; the current frontend was left running.'
+  cleanup_oneoff "$migration_name" datastore-migrate "$migration_started"
+  migration_started=0
 fi
 
 echo 'Checking the existing Neon databases and SQLite catalog read-only...'
