@@ -7,7 +7,9 @@
     "@prisma/adapter-pg": "^7.7.0",
     "@prisma/client": "7.10.1",
     "better-sqlite3": "^12.4.6",
+    "dotenv": "^17.2.3",
     "pg": "^8.20.0",
+    "prisma": "7.10.1",
     "tsx": "^4.21.0"
   }
 }

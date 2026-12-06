@@ -93,6 +93,18 @@ def reviewed_inputs(revision, worker):
     return {'revision':revision,'tree':tree,'source':source,'files':files,'installer':installer}
 
 
+def upgrade_inputs(revision):
+    require(re.fullmatch('[0-9a-f]{40}',revision)
+            and git('rev-parse','HEAD').stdout.decode('ascii').strip() == revision
+            and not git('status','--porcelain=v1','--untracked-files=normal').stdout,
+            'Use the clean checkout of the exact protected-main upgrade')
+    paths = {'approved_frontend_release.py':'scripts/deployment/approved_frontend_release.py',
+             'production.sh':'devScripts/production.sh','docker-compose.yml':'docker-compose.yml'}
+    files = {name:git('cat-file','blob',revision+':'+path).stdout for name,path in paths.items()}
+    installer = git('cat-file','blob',revision+':scripts/deployment/approved_frontend_setup_host.py').stdout
+    return {'revision':revision,'files':files,'installer':installer,'upgrade':True}
+
+
 def verified_transport():
     for name, expected in TRANSPORT_HASHES.items():
         require(digest((OWNER_REVIEW/name).read_bytes()) == expected,'Existing owner transport input differs: '+name)
@@ -136,16 +148,25 @@ def push_review(revision, branch, *, dry_run=False):
 
 
 def owner_request(package, handoff, review, config, nonce, upload, ready):
-    assigned = {**config,'files':review['files'],'source':review['source'],'held_receipt':HELD}
+    assigned = {**config,'files':review['files']}
+    if review.get('upgrade'):
+        token_receiver = ''
+        action = 'upgrade'
+    else:
+        assigned.update(source=review['source'],held_receipt=HELD)
+        token_receiver = inspect.getsource(receive_read_token)+'\n'
+        action = 'install'
+    receive_token = ('    payload["read_token"]=receive_read_token('+repr(nonce)+','+repr(ready)+')\n'
+                     if token_receiver else '')
     message = (
         'import json, os, sys\n'
         'if sys.platform != "linux" or (os.geteuid(),os.getegid()) != (0,0): '
         'raise SystemExit("Leaseweb administrator required")\n'
-        + inspect.getsource(receive_read_token)+'\n'
+        + token_receiver
         + 'payload='+repr(assigned)+'\n'
         + 'try:\n'
-        + '    payload["read_token"]=receive_read_token('+repr(nonce)+','+repr(ready)+')\n'
-        + '    result=sys.modules["approved_frontend_setup_host"].install(payload,sys.modules["approved_frontend_release"])\n'
+        + receive_token
+        + f'    result=sys.modules["approved_frontend_setup_host"].{action}(payload,sys.modules["approved_frontend_release"])\n'
         + 'except Exception as error:\n'
         + '    import re\n'
         + '    reason=str(error)\n'
@@ -164,6 +185,20 @@ def owner_request(package, handoff, review, config, nonce, upload, ready):
     bundle = package['encode_bundle'](modules)
     handoff.package_upload_command(bundle,upload)
     return bundle,handoff.packaged_command(bundle,nonce,[],package_nonce=upload,seconds=780)
+
+
+def upgrade_over_owner_login(review, package, handoff, transport, terminal):
+    nonce, upload = (secrets.token_hex(16) for _ in range(2))
+    config = {'main_revision':review['revision']}
+    bundle, request = owner_request(package,handoff,review,config,nonce,upload,None)
+    with transport.connected():
+        transport.upload(bundle,upload)
+        result = transport.request(request,nonce,input_stream=terminal)
+    print('FRONTEND_PROTECTED_MAIN_UPGRADE='+json.dumps(result,sort_keys=True),flush=True)
+    require(result.get('nonce') == nonce and result.get('status') in ('upgraded','already-upgraded')
+            and result.get('timer_active') is True and result.get('public_hosts_verified') == 4,
+            'Leaseweb worker upgrade did not verify')
+    return 0
 
 
 def install_over_owner_login(transport, bundle, request, nonce, upload, ready, token, terminal):
@@ -251,7 +286,9 @@ def saved_github_login():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
-    parser.add_argument('--reviewed-commit',required=True)
+    operations = parser.add_mutually_exclusive_group(required=True)
+    operations.add_argument('--reviewed-commit')
+    operations.add_argument('--upgrade-protected-main',metavar='MERGED_REVISION')
     parser.add_argument('--check',action='store_true',help='Assemble the reviewed package locally')
     parser.add_argument('--wait-minutes',type=int,default=45,help='Time to wait for the protected merge')
     args = parser.parse_args()
@@ -261,16 +298,22 @@ def main():
         import approved_frontend_release as worker
         from approved_frontend_setup_github import GitHubSetup
 
-        review = reviewed_inputs(args.reviewed_commit,worker)
+        review = (upgrade_inputs(args.upgrade_protected_main) if args.upgrade_protected_main
+                  else reviewed_inputs(args.reviewed_commit,worker))
         package, handoff, transport_type = verified_transport()
         if args.check:
-            config = {'repository_id':843231680,'environment_id':1,'owner_id':OWNER_ID,'main_revision':review['revision']}
+            config = {'main_revision':review['revision']}
+            if not review.get('upgrade'):
+                config.update(repository_id=843231680,environment_id=1,owner_id=OWNER_ID)
             owner_request(package,handoff,review,config,'10'*16,'20'*16,'30'*16)
             print('FRONTEND_ONE_TIME_SETUP_INPUTS=verified-local')
             return 0
         terminal = sys.stdin
         require(sys.platform == 'darwin' and os.geteuid() != 0 and terminal.isatty()
                 and os.ttyname(terminal.fileno()) != '/dev/tty','Run in Mac Terminal as the owner with its terminal attached')
+        if review.get('upgrade'):
+            os.environ['SSH_ASKPASS_REQUIRE'] = 'never'
+            return upgrade_over_owner_login(review,package,handoff,transport_type(handoff),terminal)
         admin = saved_github_login()
         github = GitHubSetup(admin)
         readonly = getpass.getpass('GitHub read-only token for Leaseweb: ')

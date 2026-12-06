@@ -17,9 +17,15 @@ SERVICE = 'codex-christi-frontend-approval.service'
 TIMER = 'codex-christi-frontend-approval.timer'
 HOSTS = ('codexchristi.org','www.codexchristi.org','codexchristi.shop','www.codexchristi.shop')
 HELD_RUN = 47503463847
+UPGRADE_BASE = '4da45886626f23a99e13c72ddb22514a19cc8998'
 FILE_MODES = {
     'approved_frontend_release.py':0o644, 'production.sh':0o755,
     'inspect_staged_frontend_archive.py':0o600, 'docker-compose.yml':0o600,
+}
+UPGRADE_FILES = {
+    'approved_frontend_release.py':'scripts/deployment/approved_frontend_release.py',
+    'production.sh':'devScripts/production.sh',
+    'docker-compose.yml':'docker-compose.yml',
 }
 SERVICE_FILE = b'''[Unit]
 Description=Verify and apply an owner-approved Codex Christi frontend image
@@ -212,6 +218,174 @@ def rollback(created, timer_requested, expected, worker):
         worker.sync_directory(path.parent)
     if any(path.parent == UNIT_DIR for path, _, _ in created):
         systemctl(worker,'daemon-reload')
+
+
+def source_entries(github, revision, worker):
+    commit = github.get('/git/commits/'+revision)
+    tree = commit.get('tree',{}).get('sha')
+    worker.require(commit.get('sha') == revision and worker.matches(worker.REVISION,tree),
+                   'frontend-upgrade-source-commit-differs')
+    result = github.get('/git/trees/'+tree+'?recursive=1')
+    worker.require(result.get('sha') == tree and result.get('truncated') is False,
+                   'frontend-upgrade-source-tree-incomplete')
+    entries = {entry['path']:entry for entry in result['tree']}
+    worker.require(len(entries) == len(result['tree']),'frontend-upgrade-source-duplicate-path')
+    return entries
+
+
+def source_id(entries, path, worker):
+    entry = entries.get(path,{})
+    expected_kind = {'040000':'tree','100644':'blob','100755':'blob'}
+    worker.require(entry.get('mode') in expected_kind and entry.get('type') == expected_kind[entry['mode']]
+                   and worker.matches(worker.REVISION,entry.get('sha')),
+                   'frontend-upgrade-source-entry-invalid')
+    return entry['sha']
+
+
+def verify_upgrade_blobs(files, entries, worker):
+    for name, path in UPGRADE_FILES.items():
+        raw = files[name]
+        identity = hashlib.sha1(b'blob '+str(len(raw)).encode('ascii')+b'\0'+raw,usedforsecurity=False).hexdigest()
+        worker.require(identity == source_id(entries,path,worker),'frontend-upgrade-file-differs-from-git')
+
+
+def replace_worker_file(path, raw, mode, worker):
+    pending = path.with_name('.worker-upgrade-'+secrets.token_hex(16))
+    created = []
+    try:
+        create_file(pending,raw,mode,worker,created)
+        os.replace(pending,path)
+        worker.sync_directory(path.parent)
+    finally:
+        if created and pending.exists():
+            worker.require(worker.same_inode(pending.lstat(),created[0][1]),'frontend-upgrade-temp-file-replaced')
+            pending.unlink()
+
+
+def save_worker_backup(backup, snapshot, worker):
+    pending = backup.with_name('.'+backup.name+'-'+secrets.token_hex(16))
+    created = []
+    try:
+        create_directory(pending,0o700,worker,created)
+        for path, (raw,mode) in snapshot.items():
+            create_file(pending/path.name,raw,mode,worker,created)
+        os.rename(pending,backup)
+        worker.sync_directory(backup.parent)
+    except BaseException:
+        if created and pending.exists():
+            rollback(created,False,{},worker)
+        raise
+
+
+def upgrade(payload, worker):
+    """Replace the installed worker for one exact merge while leaving all live services in place."""
+    worker.require(sys.platform == 'linux' and os.geteuid() == os.getegid() == 0,'frontend-upgrade-root-required')
+    worker.require(type(payload) is dict and set(payload) == {'main_revision','files'}
+                   and worker.matches(worker.REVISION,payload['main_revision'])
+                   and type(payload['files']) is dict and set(payload['files']) == set(UPGRADE_FILES)
+                   and all(type(raw) is bytes and 0 < len(raw) <= 524288 for raw in payload['files'].values()),
+                   'frontend-upgrade-payload-shape')
+    revision, files = payload['main_revision'], payload['files']
+    compile(files['approved_frontend_release.py'],'<frontend-upgrade-worker>','exec')
+    protected_paths(worker)
+    worker.root_directory(worker.INSTALL,0o755)
+    worker.root_directory(worker.STATE,0o700)
+    token = worker.read_bytes(worker.STATE/'github-token',maximum=1024).decode('ascii').strip()
+    github = worker.GitHub(token)
+    worker.main_matches(github,revision)
+    history = github.get(f'/compare/{UPGRADE_BASE}...{revision}')
+    worker.require(history.get('status') == 'ahead' and history.get('merge_base_commit',{}).get('sha') == UPGRADE_BASE,
+                   'frontend-upgrade-is-not-a-forward-release')
+    base_entries = source_entries(github,UPGRADE_BASE,worker)
+    new_entries = source_entries(github,revision,worker)
+    verify_upgrade_blobs(files,new_entries,worker)
+    new_pins = {path:source_id(new_entries,path,worker) for path in worker.AUTOMATIC_SOURCE_PATHS}
+    owner = pwd.getpwnam('codex-christi')
+    policy_path = worker.STATE/'policy.json'
+    backup = worker.STATE/('worker-before-'+revision)
+    destinations = {worker.INSTALL/name:FILE_MODES[name] for name in UPGRADE_FILES}
+    destinations[policy_path] = 0o600
+    inspector = worker.read_bytes(worker.INSTALL/'inspect_staged_frontend_archive.py',maximum=524288)
+    worker.require(worker.sha256(inspector) == worker.INSPECTOR_HASH,'frontend-upgrade-inspector-differs')
+
+    with worker.release_locks(owner), worker.leaseweb_candidate(exclusive=True):
+        verify_units(worker,active=False)
+        verify_files({UNIT_DIR/SERVICE:(SERVICE_FILE,0o644),UNIT_DIR/TIMER:(TIMER_FILE,0o644)},worker)
+        pending = os.path.lexists(backup)
+        if pending:
+            worker.root_directory(backup,0o700)
+        original = {path:(worker.read_bytes(backup/path.name if pending else path,mode=mode,maximum=524288),mode)
+                    for path, mode in destinations.items()}
+        legacy = worker.source_policy(worker.strict_json(original[policy_path][0]))
+        worker.require('protected_main' not in legacy and github.get('').get('id') == legacy['repository_id'],
+                       'frontend-upgrade-predecessor-policy')
+        verify_upgrade_blobs({name:original[worker.INSTALL/name][0] for name in UPGRADE_FILES},base_entries,worker)
+        worker.require(all(legacy['source'][path] == source_id(base_entries,path,worker)
+                           for path in worker.SOURCE_PATHS-{'prisma'})
+                       and worker.sha256(original[worker.INSTALL/'production.sh'][0]) == legacy['runner_sha256']
+                       and worker.sha256(original[worker.INSTALL/'docker-compose.yml'][0]) == legacy['compose_sha256'],
+                       'frontend-upgrade-predecessor-pins-differ')
+
+        live_compose = worker.APP/'.deploy/current-compose.yml'
+        live_paths = {'compose':live_compose}
+        compose = worker.read_bytes(live_compose)
+        runtime = worker.read_bytes(worker.APP/'.deploy/current-runtime.env',maximum=131072)
+        settings = {'protected_main':True,'runtime_sha256':worker.sha256(runtime)}
+        live = worker.runtime_identity(settings,live_paths,owner)
+        instance = running_instance(worker)
+        verify_public(live[0],worker)
+        next_policy = worker.source_policy({
+            **legacy, 'protected_main':True, 'source':new_pins, 'runner_sha256':worker.sha256(files['production.sh']),
+            'compose_sha256':worker.sha256(files['docker-compose.yml']),
+        })
+        expected = {worker.INSTALL/name:(raw,FILE_MODES[name]) for name, raw in files.items()}
+        expected[policy_path] = worker.json_bytes(next_policy), 0o600
+        timer_enabled = systemctl(worker,'show','--property=UnitFileState','--value',TIMER) == 'enabled'
+        timer_active = systemctl(worker,'show','--property=ActiveState','--value',TIMER) == 'active'
+        current = {path:(worker.read_bytes(path,mode=mode,maximum=524288),mode) for path, mode in destinations.items()}
+        report = {'live_revision':live[0],'public_hosts_verified':len(HOSTS),'timer_active':True}
+        if pending and current == expected and timer_enabled and timer_active:
+            return {'status':'already-upgraded',**report}
+        worker.require((pending or timer_enabled and timer_active)
+                       and all(current[path] in (original[path],expected[path]) for path in destinations),
+                       'frontend-upgrade-existing-installation-differs')
+        if not pending:
+            save_worker_backup(backup,original,worker)
+        replaced = bool(current != original)
+        try:
+            systemctl(worker,'disable','--now',TIMER)
+            worker.require(systemctl(worker,'show','--property=ActiveState','--value',SERVICE) in ('inactive','failed'),
+                           'frontend-upgrade-service-busy')
+            for path, (raw,mode) in expected.items():
+                if current[path] != (raw,mode):
+                    replaced = True
+                    replace_worker_file(path,raw,mode,worker)
+            verify_files(expected,worker)
+            worker.main_matches(github,revision)
+            worker.require(worker.read_bytes(live_compose) == compose
+                           and worker.runtime_identity(settings,live_paths,owner) == live
+                           and running_instance(worker) == instance,'frontend-upgrade-live-release-changed')
+            verify_public(live[0],worker)
+            systemctl(worker,'enable','--now',TIMER)
+            verify_units(worker,active=True)
+        except BaseException:
+            try:
+                if replaced:
+                    systemctl(worker,'disable','--now',TIMER)
+                    worker.require(systemctl(worker,'show','--property=ActiveState','--value',SERVICE) in ('inactive','failed'),
+                                   'frontend-upgrade-service-busy')
+                    for path, (raw,mode) in original.items():
+                        observed = worker.read_bytes(path,mode=mode,maximum=524288)
+                        worker.require(observed in (raw,expected[path][0]),'frontend-upgrade-rollback-file-differs')
+                        if observed != raw:
+                            replace_worker_file(path,raw,mode,worker)
+                    verify_files(original,worker)
+                systemctl(worker,'enable','--now',TIMER)
+                verify_units(worker,active=True)
+            except BaseException:
+                raise worker.Refused('frontend-upgrade-rollback-incomplete') from None
+            raise
+        return {'status':'upgraded',**report}
 
 
 def install(payload, worker):

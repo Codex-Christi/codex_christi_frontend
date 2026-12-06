@@ -163,183 +163,100 @@ The original private rehearsal used a separate Caddy entrance at
 configuration. Production release checks use public HTTPS through host Caddy.
 Payment and other business flows have their own verification.
 
-## Approval-gated image-only frontend releases
+## Automatic releases from protected main
 
-The December 5 review checked GitHub's public repository and protected
-`main`. The existing workflow ID is `138773909` and the repository ID is
-`843231680`. At the time of review GitHub listed zero deployment environments.
-Required environment reviewers are available for public repositories on all
-current GitHub plans. Only the repository owner should configure the gate and
-verify the approvals and Actions permissions. The private settings needed to
-independently verify effective administrator access or the staging variable
-were unavailable. [GitHub environment rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+A merge into protected `main` authorizes a routine frontend release. GitHub
+tests the commit, builds the runtime and checker images once, verifies them
+offline, and submits that exact pair to the existing Leaseweb inbox. Pull
+requests and manual measurements still run checks. Only a fresh main push
+stages automatically. The workflow waits briefly for an occupied slot and
+checks that the commit is still protected main before each upload.
 
-Run [47503463847](https://github.com/Codex-Christi/codex_christi_frontend/actions/runs/47503463847)
-staged `81aa3120d88e5971ae6456e7237a8260433213dc` on attempt 1. The owner later
-activated it in sandbox through the separate owner-run procedure. The owner
-preflight reported the same receipt in the staging inbox, and fresh readiness
-checks confirmed `81aa3120` on all four public hostnames. The owner reported
-the staging switch was reset to false. Keep that exact archive and receipt
-through setup.
+The test job reuses all five generated Prisma clients after an exact cache
+hit. The key includes the schemas, generator configuration, dependency
+lockfile, Node version, OS and architecture. The Docker build independently
+reuses the generated layer when its inputs are unchanged. The workflow
+summary records whether the test job reused its clients.
 
-### First setup for owner review
+### Host release and recovery
 
-The one-time setup command takes the exact reviewed setup commit from the
-detached review checkout. The local `--check` option assembles the same
-owner package without GitHub or SSH. Remove `--check` for the approved run.
+The installed root-owned worker polls every two minutes from the
+`codex-christi-frontend-approval.timer`. It checks the successful first push
+run, both completed jobs, the protected main SHA, the proof ZIP digest, the
+private receipt and both image identities. It repeats the authorization check
+under the existing project, deployment and staging locks. The GitHub
+credential remains read-only with Actions and Contents access to the single
+frontend repository. The staging identity retains its existing limited
+upload capability.
+
+For each attempt the worker verifies the currently running frontend,
+recorded image pair and saved runtime environment. It carries that verified
+environment into the candidate, including the current server and browser
+PayPal mode. A pending edit to the project environment file stays pending.
+An owner reload can establish a new active snapshot, after which the next
+release verifies and uses it. If the live container and its saved settings
+disagree, the worker stops before replacement.
+
+When the candidate's Prisma files match those of the running revision, the
+release skips migration work. When they change, the checker reads migration
+history and applies eligible pending PostgreSQL migrations with the pinned
+Prisma CLI over matching direct connections. It checks all configured
+histories before any write and keeps the previous app serving. The SQLite
+catalog continues through the read-only compatibility check. Use migrations
+that keep the currently running app compatible. Unsupported or failed
+migrations stop that candidate and leave the running frontend in service.
+See [Prisma deploy](https://docs.prisma.io/docs/cli/migrate/deploy) and
+[Neon connection types](https://neon.com/docs/connect/choose-connection.md).
+
+After migration and datastore checks pass, the existing runner replaces
+the app from the verified image. Readiness checks cover both apex and both
+`www` names. A failed app or public check restores the previous image,
+Compose file and runtime snapshot. An additive database migration may
+already have succeeded when the app rolls back. The prior app must remain
+compatible with that database state.
+
+Use the worker journal for `FRONTEND_APPROVAL_RELEASE` and the protected
+attempt record in `/var/lib/codex-christi-deploy/approved-frontend`.
+The worker archives superseded candidates and verified terminal attempts
+so a failed release can be followed by a newer commit. An unresolved
+interrupted attempt keeps its evidence and requires inspection before a
+second replacement. Existing owner-run recovery checkpoints remain usable.
+
+### Upgrade from the separate GitHub approval
+
+The December 5 setup installed the existing worker and enabled staging.
+Workflow run [47503463847](https://github.com/Codex-Christi/codex_christi_frontend/actions/runs/47503463847)
+staged `81aa3120`, which was activated separately and verified on all four
+hostnames. Its archive and receipt were then retained under
+`/var/lib/codex-christi-deploy/approved-frontend/held-81aa3120d88e5971ae6456e7237a8260433213dc`.
+
+Coordinate publication and the one-time root-owned worker upgrade. The
+previous worker checks a separate GitHub approval and pins the old workflow
+contents. The protected-main policy verifies the new workflow and uses the
+existing read-only token and timer. The upgrade must check the exact installed
+code and the live checkpoint, keep the active container and settings serving,
+and restore the prior worker files and timer if its checks fail. The existing
+GitHub stage account has no authority to install host code.
+
+### Verification
+
+The December 5 local review used the existing release tests against
+isolated Docker, GitHub and HTTPS fixtures:
 
 ```sh
-python3 -B scripts/deployment/setup-approved-frontend.py --reviewed-commit REVIEWED_COMMIT --check
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s scripts/tests -p test_frontend_release.py -q
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s scripts/tests -p test_resolve_node_image.py -q
+node --import tsx --test scripts/tests/check-production-datastores.test.mjs scripts/tests/check-release-settings.test.mjs scripts/tests/runtime-config.test.mjs
 ```
 
-Prepare one fine-grained token before running setup. Select only
-`Codex-Christi/codex_christi_frontend` and grant Actions read and Contents read.
-This is the token the Leaseweb worker will use to verify future approvals.
-[GitHub token permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
-
-For the one-time GitHub settings, the command uses the existing `Santorz`
-GitHub CLI login on the Mac. Install GitHub CLI with `brew install gh` if
-needed. If the CLI has no saved `Santorz` login, the command opens browser
-authorization for the same GitHub account. Use the existing GitHub SSH
-login to push the reviewed PR branch. Have the Leaseweb owner key and
-interactive sudo password ready. [GitHub CLI sign-in](https://cli.github.com/manual/gh_auth_login)
-
-The command prompts for the read-only token with hidden input. It verifies
-the GitHub administrator identity and settings using the CLI login, downloads
-the exact historical proof with the read-only token, and dry-runs the GitHub
-branch push before publishing. The CLI credential stays on the Mac. The
-read-only token travels in memory over the authenticated Leaseweb SSH
-session after sudo and is saved in the root-owned worker directory.
-
-The command opens a setup PR, waits for its exact CI run, and uses GitHub's
-protected merge with bypass disabled. If the existing rules require browser
-review, complete it on the PR link the command prints while that command
-waits. The default wait is 45 minutes. GitHub may require an existing
-eligible reviewer. Keep the current collaborators and protection rules.
-After the merge, the worker installs through the same Leaseweb SSH connection
-with one sudo request. Setup verifies the live frontend instance, all four
-readiness routes, and the exact held stage receipt and bytes before and after.
-The approval switch is enabled only after the VPS reports successful install.
-The staging switch stays disabled. The worker recognizes the held
-`81aa3120` receipt before checking for a GitHub approval and leaves the
-archive available for its existing owner-run procedure.
-[Protected merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously)
-
-`FRONTEND_ONE_TIME_SETUP` reports the installed timer, running revision,
-staged receipt and schema hold. `FRONTEND_APPROVAL_READY` confirms GitHub
-approval is configured for future runs. The command exits with a refusal if
-the current protected runtime, Compose, checkpoint directories or staged
-archive differ. Successful setup can report a schema hold if the running
-Prisma tree differs from main. Automatic activation still requires a separate
-approved baseline for that schema change.
-
-The details below describe the state the command verifies and installs.
-
-1. Review and publish the workflow and root worker as one release change.
-   Create the GitHub environment `leaseweb-frontend` for protected `main`
-   only. Configure the existing owner as the sole required reviewer and
-   disable administrator bypass. If that owner also dispatches the staging
-   run, allow self-review so the same owner can approve the later job
-   explicitly. Record the numeric environment ID and verify the owner's
-   numeric account ID. A dispatch actor is evidence of who started a run.
-   The environment review is the approval.
-2. For the first installation, confirm the running frontend, both retained
-   images, the canonical Compose and runtime files, and the approved
-   Prisma schema and migration tree. The saved runtime file and
-   `.env.production` must have identical bytes and match the running
-   container's effective settings. The existing `.deploy` and
-   `.deploy/checkpoints` directories must be root-owned and protected from
-   group or other writes. Confirm that ownership before approving setup.
-   Allow capacity for the protected archive copy and the established Docker
-   free-space reserve. Resolve any mismatch in the existing owner-run
-   operation. PayPal mode changes and Prisma migrations each
-   require separate owner approval.
-3. In the approved setup, place `approved_frontend_release.py`, the
-   reviewed `production.sh` and the approved Compose snapshot as
-   `docker-compose.yml` in root-owned
-   `/usr/local/libexec/codex-christi-frontend-release` with directory mode
-   `0755`. Set `production.sh` to `0755` and the private Compose snapshot
-   to `0600`. Install the local review's
-   `.deploy/reviews/leaseweb-pass3-20261121/inspect_staged_frontend_archive.py`
-   as a root-owned `0600` file there.
-   The worker verifies its SHA-256 against the reviewed source. It
-   streams and verifies the exact two Docker image graphs without extracting
-   files or running image code.
-4. Set up root-owned `/var/lib/codex-christi-deploy/approved-frontend` as
-   `0700` on the same filesystem as the staging inbox. Store the
-   repository-scoped read-only GitHub credential as `github-token` in that
-   directory with mode `0600`. Grant only Contents read and Actions read
-   for this repository. GitHub exposes approval history and proof metadata
-   on the public API. The proof ZIP download required authentication in
-   the review. The worker checks its GitHub SHA-256 and follows the signed
-   download URL without forwarding the credential. The staging SSH identity
-   keeps its existing permissions. The worker opens no SSH command or network
-   listener. During setup, check that the selected credential can read
-   protected main, the approved run and its review history, and download a
-   proof ZIP whose SHA-256 matches GitHub metadata.
-   [Approval history API](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run) · [Artifact download API](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact)
-5. Place a root-owned `0600` `policy.json` in the same directory. Supply
-   `repository_id`, `environment_id`, `owner_id`, and `approved_after` as
-   integers. Choose `approved_after` as the setup's Unix timestamp so
-   older staged runs cannot activate. Set `runtime_sha256` to the hash of
-   the verified current private runtime file, and `runner_sha256` and
-   `compose_sha256` to the hashes of the reviewed installed files. Supply
-   `source` as the map of paths in the worker's `SOURCE_PATHS` to their
-   full Git object IDs. Read those IDs from the reviewed infrastructure
-   revision with `git rev-parse "REVISION:path"`. Use the approved
-   running release's Prisma tree ID for `source.prisma`. Hold any changed
-   schema or activation policy for its own review. Keep runtime digests
-   and credentials in the private host directory.
-6. Review a systemd oneshot service named
-   `codex-christi-frontend-approval.service` with
-   `ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/codex-christi-frontend-release/approved_frontend_release.py`,
-   `User=root`, `UMask=0077` and `TimeoutStartSec=50min`. A timer of the
-   same name checks every two minutes using `OnActiveSec=2min` and
-   `OnUnitInactiveSec=2min`. Leave the timer, staging variable and approval
-   variable disabled until the owner approves the installation. The one-time
-   setup arms future approvals, keeps staging disabled and leaves the held
-   candidate in its slot. The first automated trial needs a fresh reviewed
-   run after setup.
-
-### Usual release and recovery
-
-1. Stage one exact main-branch candidate with the existing workflow.
-   Review its summary for the commit, stage archive checksum and bytes,
-   both tested image IDs and the proof artifact digest. Approve only that
-   run's “Approve staged Leaseweb frontend” job in the environment. The
-   worker uses the first attempt of a run because GitHub's review history
-   is recorded per run. A retried build needs a fresh workflow run or the
-   owner-run fallback.
-2. Leaseweb matches the owner review, environment, successful job, main
-   revision and exact proof. Under the existing project, deployment and
-   staging locks it checks the archive, resolved image identities, and
-   the unchanged schema, runtime and release policy again. The existing
-   offline settings check and read-only datastore preflight run before
-   replacement. The existing four-host HTTPS checks and rollback run
-   after replacement. The approval job in GitHub records authorization.
-   The Leaseweb journal records the live result in
-   `FRONTEND_APPROVAL_RELEASE`.
-3. Keep the regular owner-run release and rollback available. A prior
-   attempt receipt prevents a repeated request from replacing the app
-   again. A refused preflight or failed release retains the staged
-   candidate for review. A verified live release archives that exact
-   candidate in the protected record and frees the inbox for the next
-   release. The retained release checkpoints and both rollback images
-   remain available. Inspect the service journal and release checkpoint
-   before clearing a failed attempt or changing the approved inputs.
-
-The December 5 local review ran
-`PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_frontend_release.py -q`
-from the detached frontend review checkout. All 53 tests passed with
-synthetic GitHub, inbox, runtime, datastore and Docker fixtures. The added
-credential redirect case then passed with
-`python3 -B scripts/tests/test_frontend_release.py ApprovedFrontendReleaseTests.test_archive_redirect_drops_the_github_credential -v`.
-The eight existing archive-inspector tests passed from the Leaseweb review
-directory with `python3 -B test_inspect_staged_frontend_archive.py -q`.
-The owner-run `81aa3120` package also passed `activate.py --check` offline.
-The later setup rehearsal covered both GitHub credentials, the protected
-merge, one SSH login and sudo request, failure before enabling approval, and
-preservation of the live and staged `81aa3120` release.
+The 81 release tests, six Node image policy tests and 25 datastore and
+settings tests passed. The fixtures cover a failed migration, failed
+replacement, unchanged Prisma, edited settings, interrupted archival and
+worker upgrade rollback. Both Linux AMD64 images built and passed
+`scripts/tests/check-runtime-image-config.sh` with synthetic sandbox and
+live settings. The runtime build reused the generated Prisma layer. A
+disposable PostgreSQL test verified timeout bounds and that a failed
+transactional migration rolls back its earlier statement.
 
 ## Public move and recovery
 
