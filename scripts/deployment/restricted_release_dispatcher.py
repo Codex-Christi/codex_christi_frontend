@@ -1,9 +1,8 @@
 #!/usr/bin/python3 -I
-"""Restricted SSH entry point: inspect status or stage a single opaque artifact.
+"""Restricted SSH entry point for staging and the frontend release command.
 
-This process runs with the deployment identity's ordinary UID. It never
-invokes another command, extracts an archive, or changes a running service.
-Nothing in the inbox is trusted as an approved release.
+Staging uses the account's ordinary UID. Only the frontend account may
+submit a bounded request to the installed release verifier.
 """
 
 from contextlib import contextmanager
@@ -19,6 +18,7 @@ import re
 import secrets
 import signal
 import stat
+import subprocess
 import sys
 
 
@@ -30,6 +30,10 @@ TIMEOUTS = {'frontend': 1800, 'nginx': 60}
 DISK_RESERVE = 4 * 1024 ** 3
 CHUNK_SIZE = 1024 ** 2
 REQUEST = re.compile(r'stage ([0-9a-f]{40}) ([1-9][0-9]{0,9}) ([0-9a-f]{64})', re.ASCII)
+FRONTEND_RELEASE = re.compile(
+    r'(?:prepare [1-9][0-9]{0,17} [0-9a-f]{40}'
+    r'|deploy [1-9][0-9]{0,17} [0-9a-f]{40} [1-9][0-9]{0,9} [0-9a-f]{64})', re.ASCII)
+FRONTEND_VERIFIER = '/usr/local/libexec/codex-christi-frontend-release/approved_frontend_release.py'
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 LOCK_NAME = 'stage.lock'
 CANDIDATE_NAME = 'candidate'
@@ -263,6 +267,15 @@ def main():
         if command == 'status':
             print('CODEX_DEPLOY_ACCESS=' + role + ':status-only', flush=True)
             return 0
+        if role == 'frontend' and FRONTEND_RELEASE.fullmatch(command):
+            if os.getgid() != account.pw_gid or os.getegid() != account.pw_gid:
+                raise Refused()
+            result = subprocess.run(
+                ('/usr/bin/sudo', '-n', '-u', 'root', '--', '/usr/bin/python3', '-I', '-B', FRONTEND_VERIFIER),
+                input=(command + '\n').encode('ascii'),
+                env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'}, check=False,
+            )
+            return result.returncode
         request = parse_request(command)
         if request is None:
             print('CODEX_DEPLOY_ACCESS=denied', flush=True)

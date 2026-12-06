@@ -99,7 +99,8 @@ def upgrade_inputs(revision):
             and not git('status','--porcelain=v1','--untracked-files=normal').stdout,
             'Use the clean checkout of the exact protected-main upgrade')
     paths = {'approved_frontend_release.py':'scripts/deployment/approved_frontend_release.py',
-             'production.sh':'devScripts/production.sh','docker-compose.yml':'docker-compose.yml'}
+             'production.sh':'devScripts/production.sh','docker-compose.yml':'docker-compose.yml',
+             'restricted_release_dispatcher.py':'scripts/deployment/restricted_release_dispatcher.py'}
     files = {name:git('cat-file','blob',revision+':'+path).stdout for name,path in paths.items()}
     installer = git('cat-file','blob',revision+':scripts/deployment/approved_frontend_setup_host.py').stdout
     return {'revision':revision,'files':files,'installer':installer,'upgrade':True}
@@ -196,7 +197,7 @@ def upgrade_over_owner_login(review, package, handoff, transport, terminal):
         result = transport.request(request,nonce,input_stream=terminal)
     print('FRONTEND_PROTECTED_MAIN_UPGRADE='+json.dumps(result,sort_keys=True),flush=True)
     require(result.get('nonce') == nonce and result.get('status') in ('upgraded','already-upgraded')
-            and result.get('timer_active') is True and result.get('public_hosts_verified') == 4,
+            and result.get('timer_removed') is True and result.get('public_hosts_verified') == 4,
             'Leaseweb worker upgrade did not verify')
     return 0
 

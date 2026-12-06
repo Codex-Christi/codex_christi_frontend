@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Activate the exact tested frontend staged from protected GitHub main."""
+"""Verify one GitHub Actions request and run the installed Bash deploy script."""
 
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
@@ -26,8 +26,9 @@ REPOSITORY = 'Codex-Christi/codex_christi_frontend'
 WORKFLOW = '.github/workflows/push-to-main.yml'
 WORKFLOW_ID = 138773909
 ENVIRONMENT = 'leaseweb-frontend'
-APPROVAL_JOB = 'Approve staged Leaseweb frontend'
-RELEASE_JOBS = {'verify','container-build'}
+RELEASE_REQUEST = re.compile(
+    r'(prepare|deploy) ([1-9][0-9]{0,17}) ([0-9a-f]{40})'
+    r'(?: ([1-9][0-9]{0,9}) ([0-9a-f]{64}))?\n', re.ASCII)
 APP = Path('/home/codex-christi/codexchristi')
 SPOOL = Path('/var/lib/codex-christi-release-inbox/frontend')
 STATE = Path('/var/lib/codex-christi-deploy/approved-frontend')
@@ -182,29 +183,13 @@ def main_matches(github, revision):
 
 def release_run(run, policy, revision):
     created = run.get('created_at')
-    events = ('push',) if policy.get('protected_main') else ('push','workflow_dispatch')
     return (positive(run.get('id')) and run.get('run_attempt') == 1 and run.get('path') == WORKFLOW
             and run.get('workflow_id') == WORKFLOW_ID
-            and run.get('event') in events and run.get('head_branch') == 'main'
+            and run.get('event') == 'push' and run.get('head_branch') == 'main'
             and run.get('head_sha') == revision
             and all(run.get(key,{}).get('id') == policy['repository_id'] for key in ('repository','head_repository'))
             and matches(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z',created)
             and datetime.fromisoformat(created.replace('Z','+00:00')).timestamp() >= policy['approved_after'])
-
-
-def approved_run(run, policy, revision):
-    return (release_run(run,policy,revision)
-            and run.get('status') == 'completed' and run.get('conclusion') == 'success')
-
-
-def owner_approved(github, run_id, policy):
-    reviews = github.get(f'/actions/runs/{run_id}/approvals')
-    require(isinstance(reviews,list), 'github-review-response')
-    approvals = [review for review in reviews if any(
-        item.get('id') == policy['environment_id'] and item.get('name') == ENVIRONMENT
-        for item in review.get('environments',[]))]
-    return (len(approvals) == 1 and approvals[0].get('state') == 'approved'
-            and approvals[0].get('user',{}).get('id') == policy['owner_id'])
 
 
 def proof_artifact(github, run, revision):
@@ -245,41 +230,25 @@ def load_proof(github, run, receipt):
     return proof, artifact['digest']
 
 
-def successful_jobs(github, run):
+def authorize_run(github, run_id, revision, policy, *, stage=False):
+    run = github.get(f'/actions/runs/{run_id}')
+    require(run.get('id') == run_id and release_run(run,policy,revision)
+            and run.get('status') == 'in_progress' and run.get('conclusion') is None,
+            'github-release-run-is-not-active')
     jobs = github.get(f'/actions/runs/{run["id"]}/attempts/1/jobs?per_page=30')
     rows = jobs.get('jobs',[])
-    release = [job for job in rows if job.get('name') in RELEASE_JOBS]
-    return (jobs.get('total_count') == len(rows) and len(release) == len(RELEASE_JOBS)
-            and {job['name'] for job in release} == RELEASE_JOBS
-            and all(job.get('run_id') == run['id'] and job.get('run_attempt') == 1
-                    and job.get('head_sha') == run['head_sha'] and job.get('status') == 'completed'
-                    and job.get('conclusion') == 'success' for job in release))
-
-
-def release_runs(github, revision, policy):
-    query = github.get(f'/actions/workflows/push-to-main.yml/runs?branch=main&head_sha={revision}&per_page=10')
-    return [run for run in query.get('workflow_runs',[]) if release_run(run,policy,revision)]
-
-
-def select_approval(github, receipt, policy):
-    revision = receipt['revision']
-    main_matches(github,revision)
-    for run in release_runs(github,revision,policy):
-        if not approved_run(run,policy,revision):
-            continue
-        if policy.get('protected_main'):
-            if not successful_jobs(github,run):
-                continue
-        else:
-            if not owner_approved(github,run['id'],policy):
-                continue
-            jobs = github.get(f'/actions/runs/{run["id"]}/attempts/1/jobs?per_page=30').get('jobs',[])
-            approvals = [job for job in jobs if job.get('name') == APPROVAL_JOB]
-            if len(approvals) != 1 or approvals[0].get('conclusion') != 'success':
-                continue
-        proof, digest = load_proof(github,run,receipt)
-        return run, proof, digest
-    return None
+    expected = {'verify':('completed','success'),
+                'container-build':('in_progress',None) if stage else ('completed','success')}
+    if not stage:
+        expected['deploy'] = ('in_progress',None)
+    release = {job['name']:job for job in rows if job.get('name') in expected}
+    require(jobs.get('total_count') == len(rows) and release.keys() == expected.keys()
+            and sum(job.get('name') in expected for job in rows) == len(release)
+            and all(job.get('run_id') == run_id and job.get('run_attempt') == 1
+                    and job.get('head_sha') == revision
+                    and (job.get('status'),job.get('conclusion')) == expected[name]
+                    for name, job in release.items()), 'github-release-jobs-differ')
+    return run
 
 
 def source_tree(github, revision, *, recursive=False):
@@ -313,14 +282,10 @@ def verify_source(github, revision, policy):
     return prisma_source(tree) if policy.get('protected_main') else None
 
 
-def recheck_approval(github, run_id, revision, artifact_digest, policy):
+def recheck_release(github, run_id, revision, artifact_digest, policy):
     main_matches(github,revision)
-    run = github.get(f'/actions/runs/{run_id}')
-    require(run.get('id') == run_id and approved_run(run,policy,revision)
-            and (successful_jobs(github,run) if policy.get('protected_main') else
-                 owner_approved(github,run_id,policy)), 'github-release-authorization-changed-under-lock'
-            if policy.get('protected_main') else 'owner-approval-changed-under-lock')
-    require(proof_artifact(github,run,revision)['digest'] == artifact_digest,'approved-proof-changed-under-lock')
+    run = authorize_run(github,run_id,revision,policy)
+    require(proof_artifact(github,run,revision)['digest'] == artifact_digest,'staged-proof-changed-under-lock')
 
 
 def same_inode(left, right):
@@ -548,7 +513,8 @@ def run_release(locks, paths, policy, proof, images):
         # Bash duplicates the same held file descriptions to the runner's established FD numbers.
         return subprocess.run(['/usr/bin/bash','-c','exec 8<&"$1" 9<&"$2"; shift 2; exec /usr/bin/bash "$@"',
                                'release',*(str(fd) for fd in inherited),str(paths['runner']),'--approved-image-only'],
-                              env=env,stdin=subprocess.DEVNULL,pass_fds=tuple(inherited),check=False).returncode
+                              env=env,stdin=subprocess.DEVNULL,stdout=sys.stderr,
+                              pass_fds=tuple(inherited),check=False).returncode
 
 
 def record_json(target, value):
@@ -632,38 +598,50 @@ def resume_archival(receipt, record, policy):
         return result
 
 
-def activate(github, policy, inspector):
+def release_record(receipt):
+    return STATE/(receipt['revision']+'-'+receipt['sha256'])
+
+
+def prepare(github, policy, run_id, revision):
+    main_matches(github,revision)
+    authorize_run(github,run_id,revision,policy,stage=True)
+    verify_source(github,revision,policy)
     with leaseweb_candidate(exclusive=False) as candidate:
-        if candidate is None:
-            return {'status':'inbox-empty'}
-        receipt = candidate[3]
-    if receipt == policy.get('held_receipt'):
-        return {'status':'owner-run-candidate-held','revision':receipt['revision']}
-    record = STATE/(receipt['revision']+'-'+receipt['sha256'])
-    automatic = policy.get('protected_main',False)
+        receipt = candidate[3] if candidate is not None else None
+    if receipt is not None:
+        require(receipt['revision'] != revision and receipt != policy.get('held_receipt'),
+                'staging-slot-holds-current-or-retained-release')
+        record = release_record(receipt)
+        if record.exists():
+            resume_archival(receipt,record,policy)
+        else:
+            retain_without_activation(receipt,record,'superseded')
+    with leaseweb_candidate(exclusive=False) as candidate:
+        require(candidate is None,'staging-slot-unavailable')
+    main_matches(github,revision)
+    return {'status':'prepared','revision':revision}
+
+
+def activate(github, policy, inspector, run_id, receipt):
+    revision = receipt['revision']
+    run = authorize_run(github,run_id,revision,policy)
+    candidate_prisma = verify_source(github,revision,policy)
+    proof, artifact_digest = load_proof(github,run,receipt)
+    with leaseweb_candidate(exclusive=False) as candidate:
+        staged = candidate[3] if candidate is not None else None
+    record = release_record(receipt)
+    if protected_head(github) != revision:
+        if staged == receipt:
+            if record.exists():
+                result = resume_archival(receipt,record,policy)
+                if result['status'] == 'owner-recovery-required':
+                    return result
+            else:
+                return retain_without_activation(receipt,record,'superseded')
+        return {'status':'superseded','revision':revision}
+    require(staged == receipt and receipt != policy.get('held_receipt'),'staged-receipt-does-not-match-run')
     if record.exists():
-        if automatic:
-            return resume_archival(receipt,record,policy)
-        return {'status':'already-attempted','revision':receipt['revision']}
-    if automatic and protected_head(github) != receipt['revision']:
-        return retain_without_activation(receipt,record,'superseded')
-    candidate_prisma = None
-    try:
-        chosen = select_approval(github,receipt,policy)
-        if chosen is not None:
-            candidate_prisma = verify_source(github,receipt['revision'],policy)
-    except Refused as error:
-        if automatic and protected_head(github) == receipt['revision']:
-            return retain_without_activation(receipt,record,'release-evidence-refused',str(error))
-        raise
-    if chosen is None:
-        if automatic:
-            runs = release_runs(github,receipt['revision'],policy)
-            if runs and all(run.get('status') == 'completed' for run in runs):
-                return retain_without_activation(receipt,record,'ci-release-refused')
-            return {'status':'waiting-for-ci','revision':receipt['revision']}
-        return {'status':'waiting-for-owner-approval','revision':receipt['revision']}
-    run, proof, artifact_digest = chosen
+        return resume_archival(receipt,record,policy)
 
     owner = pwd.getpwnam('codex-christi')
     with release_locks(owner) as locks, leaseweb_candidate(exclusive=True) as candidate:
@@ -672,17 +650,14 @@ def activate(github, policy, inspector):
         _, directory_fd, stage_owner, _ = candidate
         require(os.fstat(directory_fd).st_dev == STATE.stat().st_dev, 'staged-archive-filesystem-differs')
         paths = installed_paths(policy)
-        if automatic:
-            runtime_hash = sha256(read_bytes(APP/'.deploy/current-runtime.env',maximum=131072))
-            policy = {**policy,'runtime_sha256':runtime_hash}
+        runtime_hash = sha256(read_bytes(APP/'.deploy/current-runtime.env',maximum=131072))
+        policy = {**policy,'runtime_sha256':runtime_hash}
         previous = runtime_identity(policy,paths,owner)
-        recheck_approval(github,run['id'],receipt['revision'],artifact_digest,policy)
-        history = github.get(f'/compare/{previous[0]}...{receipt["revision"]}')
+        recheck_release(github,run_id,revision,artifact_digest,policy)
+        history = github.get(f'/compare/{previous[0]}...{revision}')
         require(history.get('status') == 'ahead' and history.get('merge_base_commit',{}).get('sha') == previous[0],
                 'candidate-is-not-a-forward-frontend-release')
-        if automatic:
-            active_prisma = prisma_source(source_tree(github,previous[0]))
-            policy['pending_migrations'] = active_prisma != candidate_prisma
+        policy['pending_migrations'] = prisma_source(source_tree(github,previous[0])) != candidate_prisma
 
         require_free_space(STATE,receipt['bytes']+4*GIB)
         with tempfile.TemporaryFile(dir=STATE) as archive:
@@ -694,19 +669,17 @@ def activate(github, policy, inspector):
             require(runtime_identity(policy,paths,owner) == previous, 'active-runtime-changed-during-preflight')
             record.mkdir(mode=0o700)
             sync_directory(STATE)
-            record_json(record/'intent.json',{'receipt':receipt,'run':run['id'],'attempt':1,
-                                             'authorization':'protected-main' if automatic else 'owner-review',
+            record_json(record/'intent.json',{'receipt':receipt,'run':run_id,'attempt':1,
+                                             'authorization':'protected-main',
                                              'proof':artifact_digest,
                                              'candidate':(proof['revision'],proof['runtime_image'],proof['checker_image']),
                                              'images':graph,'previous':previous})
             try:
                 pair = load_image_pair(archive,proof,inspector,graph)
-                recheck_approval(github,run['id'],receipt['revision'],artifact_digest,policy)
+                recheck_release(github,run_id,revision,artifact_digest,policy)
                 require(runtime_identity(policy,paths,owner) == previous, 'active-runtime-changed-before-release')
             except (OSError,ValueError,Refused,KeyError,subprocess.SubprocessError) as error:
-                if not automatic:
-                    raise
-                result = {'status':'release-preflight-refused','revision':receipt['revision'],'receipt':receipt,
+                result = {'status':'release-preflight-refused','revision':revision,'receipt':receipt,
                           'reason':str(error) if isinstance(error,Refused) else type(error).__name__}
                 record_json(record/'result.json',result)
                 archive_staged(candidate,record)
@@ -720,42 +693,60 @@ def activate(github, policy, inspector):
         if exit_code or current != expected:
             result = {'status':'previous-image-running' if current == previous and exit_code != 70
                       else 'owner-recovery-required',
-                      'revision':receipt['revision'],'receipt':receipt}
+                      'revision':revision,'receipt':receipt}
             record_json(record/'result.json',result)
-            if automatic and result['status'] == 'previous-image-running':
+            if result['status'] == 'previous-image-running':
                 archive_staged(candidate,record)
             return result
 
-        result = {'status':'live','revision':receipt['revision'],'run':run['id'],'public_hosts_verified':4,
+        result = {'status':'live','revision':revision,'run':run_id,'public_hosts_verified':4,
                   'receipt':receipt}
         record_json(record/'result.json',result)
         archive_staged(candidate,record)
         return result
 
 
+def read_request(source):
+    raw = source.read(512)
+    require(raw.isascii(),'release-request-shape')
+    match = RELEASE_REQUEST.fullmatch(raw.decode('ascii'))
+    require(match is not None and (match[1] == 'prepare') == (match[4] is None),'release-request-shape')
+    action, run_id, revision, size, digest = match.groups()
+    receipt = None
+    if action == 'deploy':
+        receipt = validate_receipt({'role':'frontend','revision':revision,'bytes':int(size),'sha256':digest})
+    return action,int(run_id),revision,receipt
+
+
 def main():
     os.umask(0o077)
     try:
         require(len(sys.argv) == 1 and sys.platform == 'linux' and (os.geteuid(),os.getegid()) == (0,0),
-                'root-owned-local-worker-required')
+                'root-owned-local-release-command-required')
+        action, run_id, revision, receipt = read_request(sys.stdin.buffer)
         root_directory(STATE,0o700)
         root_directory(INSTALL,0o755)
         policy = source_policy(strict_json(read_bytes(STATE/'policy.json')))
+        require(policy.get('protected_main') is True,'protected-main-release-policy-required')
         github = GitHub(read_bytes(STATE/'github-token',maximum=1024).decode('ascii').strip())
-        inspector_path = INSTALL/'inspect_staged_frontend_archive.py'
-        require(sha256(read_bytes(inspector_path)) == INSPECTOR_HASH,'reviewed-archive-inspector-differs')
-        inspector = runpy.run_path(str(inspector_path))
-        report = activate(github,policy,inspector)
-        print('FRONTEND_APPROVAL_RELEASE='+json_bytes(report).decode('ascii').strip())
-        return int(report['status'] in ('previous-image-running','owner-recovery-required','release-interrupted',
-                                        'ci-release-refused','release-evidence-refused','release-preflight-refused'))
+        if action == 'prepare':
+            report = prepare(github,policy,run_id,revision)
+        else:
+            inspector_path = INSTALL/'inspect_staged_frontend_archive.py'
+            require(sha256(read_bytes(inspector_path)) == INSPECTOR_HASH,'reviewed-archive-inspector-differs')
+            report = activate(github,policy,runpy.run_path(str(inspector_path)),run_id,receipt)
+        status = report['status']
+        if status in ('live','prepared','superseded'):
+            print(f'CODEX_RELEASE_{status.upper()}=frontend:{revision}')
+            return 0
+        print('FRONTEND_RELEASE='+json_bytes(report).decode('ascii').strip(),file=sys.stderr)
     except Refused as error:
-        print('FRONTEND_APPROVAL_RELEASE=refused:'+str(error))
+        print('FRONTEND_RELEASE=refused:'+str(error),file=sys.stderr)
     except BlockingIOError:
-        print('FRONTEND_APPROVAL_RELEASE=busy')
-        return 0
+        print('CODEX_RELEASE_BUSY=frontend',file=sys.stderr)
+        return 75
     except Exception as error:
-        print('FRONTEND_APPROVAL_RELEASE=refused:'+type(error).__name__)
+        print('FRONTEND_RELEASE=refused:'+type(error).__name__,file=sys.stderr)
     return 1
 
 

@@ -167,10 +167,11 @@ Payment and other business flows have their own verification.
 
 A merge into protected `main` authorizes a routine frontend release. GitHub
 tests the commit, builds the runtime and checker images once, verifies them
-offline, and submits that exact pair to the existing Leaseweb inbox. Pull
-requests and manual measurements still run checks. Only a fresh main push
-stages automatically. The workflow waits briefly for an occupied slot and
-checks that the commit is still protected main before each upload.
+offline, and submits that exact pair to the existing Leaseweb inbox. The
+final Actions job calls the existing Bash deployment through the restricted
+SSH account and records the live receipt after all four public checks pass.
+Pull requests and manual measurements still run checks. Only a fresh main
+push stages and deploys automatically.
 
 The test job reuses all five generated Prisma clients after an exact cache
 hit. The key includes the schemas, generator configuration, dependency
@@ -180,22 +181,23 @@ summary records whether the test job reused its clients.
 
 ### Host release and recovery
 
-The installed root-owned worker polls every two minutes from the
-`codex-christi-frontend-approval.timer`. It checks the successful first push
-run, both completed jobs, the protected main SHA, the proof ZIP digest, the
-private receipt and both image identities. It repeats the authorization check
-under the existing project, deployment and staging locks. The GitHub
-credential remains read-only with Actions and Contents access to the single
-frontend repository. The staging identity retains its existing limited
-upload capability.
+The restricted SSH account can prepare the staging slot and request a
+deployment for one exact GitHub run, commit and archive. The host checks
+the active first push run, the two successful jobs, protected main, the proof
+ZIP digest, the private receipt and both image identities. It repeats the
+authorization check under the existing project, deployment and staging
+locks before calling `devScripts/production.sh`. The GitHub credential
+remains read-only with Actions and Contents access to the frontend repo.
+The SSH account uses one fixed privileged command for this deployment.
+The merge authorizes the release and the deploy job reports its result.
 
-For each attempt the worker verifies the currently running frontend,
+For each attempt the release verifies the currently running frontend,
 recorded image pair and saved runtime environment. It carries that verified
 environment into the candidate, including the current server and browser
 PayPal mode. A pending edit to the project environment file stays pending.
 An owner reload can establish a new active snapshot, after which the next
 release verifies and uses it. If the live container and its saved settings
-disagree, the worker stops before replacement.
+disagree, the release stops before replacement.
 
 When the candidate's Prisma files match those of the running revision, the
 release skips migration work. When they change, the checker reads migration
@@ -215,10 +217,11 @@ Compose file and runtime snapshot. An additive database migration may
 already have succeeded when the app rolls back. The prior app must remain
 compatible with that database state.
 
-Use the worker journal for `FRONTEND_APPROVAL_RELEASE` and the protected
-attempt record in `/var/lib/codex-christi-deploy/approved-frontend`.
-The worker archives superseded candidates and verified terminal attempts
-so a failed release can be followed by a newer commit. An unresolved
+Use the Actions deploy log and the protected attempt record in
+`/var/lib/codex-christi-deploy/approved-frontend`. The release archives
+superseded candidates and verified terminal attempts so a failed release can
+be followed by a newer commit. A new authorized run can clear a canceled
+run's staging slot before uploading. An unresolved
 interrupted attempt keeps its evidence and requires inspection before a
 second replacement. Existing owner-run recovery checkpoints remain usable.
 
@@ -230,13 +233,13 @@ staged `81aa3120`, which was activated separately and verified on all four
 hostnames. Its archive and receipt were then retained under
 `/var/lib/codex-christi-deploy/approved-frontend/held-81aa3120d88e5971ae6456e7237a8260433213dc`.
 
-Coordinate publication and the one-time root-owned worker upgrade. The
-previous worker checks a separate GitHub approval and pins the old workflow
-contents. The protected-main policy verifies the new workflow and uses the
-existing read-only token and timer. The upgrade must check the exact installed
-code and the live checkpoint, keep the active container and settings serving,
-and restore the prior worker files and timer if its checks fail. The existing
-GitHub stage account has no authority to install host code.
+Coordinate publication and the one-time Leaseweb administrator upgrade.
+The upgrade verifies the exact installed code and the new protected merge.
+It gives the existing frontend SSH account the scoped deploy command and
+removes the old approval timer and service. It keeps the active container and
+settings serving and restores the previous code and timer if verification
+fails. The restored files and release checkpoints are retained under the
+root-owned release state directory.
 
 ### Verification
 
@@ -257,6 +260,13 @@ worker upgrade rollback. Both Linux AMD64 images built and passed
 live settings. The runtime build reused the generated Prisma layer. A
 disposable PostgreSQL test verified timeout bounds and that a failed
 transactional migration rolls back its earlier statement.
+
+The December 6 direct deployment review passed the release and settings
+suites. The new cases cover the restricted prepare and deploy commands,
+the active Actions run and exact receipt, and restoration of the original
+timer after an installer failure. A disposable Ubuntu fixture checked the
+effective sudo policy. The one privileged command was accepted, and Bash
+and additional arguments were refused.
 
 ## Public move and recovery
 

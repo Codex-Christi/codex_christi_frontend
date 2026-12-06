@@ -1,4 +1,4 @@
-"""Install the reviewed Leaseweb frontend worker under the existing owner login."""
+"""Install the reviewed Leaseweb frontend deploy command under the owner login."""
 
 import hashlib
 import http.client
@@ -15,6 +15,13 @@ import time
 UNIT_DIR = Path('/etc/systemd/system')
 SERVICE = 'codex-christi-frontend-approval.service'
 TIMER = 'codex-christi-frontend-approval.timer'
+DISPATCHER = Path('/usr/local/sbin/codex-christi-deploy')
+DEPLOY_ACCOUNT = 'codex-christi-frontend-deploy'
+SUDOERS = Path('/etc/sudoers.d/codex-christi-frontend-release')
+DEPLOY_COMMAND = ('/usr/bin/python3','-I','-B',
+                  '/usr/local/libexec/codex-christi-frontend-release/approved_frontend_release.py')
+SUDO_RULE = (DEPLOY_ACCOUNT + ' ALL=(root:root) NOPASSWD: NOSETENV: '
+             + ' '.join(DEPLOY_COMMAND) + '\n').encode('ascii')
 HOSTS = ('codexchristi.org','www.codexchristi.org','codexchristi.shop','www.codexchristi.shop')
 HELD_RUN = 47503463847
 UPGRADE_BASE = '4da45886626f23a99e13c72ddb22514a19cc8998'
@@ -26,6 +33,7 @@ UPGRADE_FILES = {
     'approved_frontend_release.py':'scripts/deployment/approved_frontend_release.py',
     'production.sh':'devScripts/production.sh',
     'docker-compose.yml':'docker-compose.yml',
+    'restricted_release_dispatcher.py':'scripts/deployment/restricted_release_dispatcher.py',
 }
 SERVICE_FILE = b'''[Unit]
 Description=Verify and apply an owner-approved Codex Christi frontend image
@@ -249,11 +257,13 @@ def verify_upgrade_blobs(files, entries, worker):
         worker.require(identity == source_id(entries,path,worker),'frontend-upgrade-file-differs-from-git')
 
 
-def replace_worker_file(path, raw, mode, worker):
+def replace_worker_file(path, raw, mode, worker, *, validate=None):
     pending = path.with_name('.worker-upgrade-'+secrets.token_hex(16))
     created = []
     try:
         create_file(pending,raw,mode,worker,created)
+        if validate is not None:
+            validate(pending)
         os.replace(pending,path)
         worker.sync_directory(path.parent)
     finally:
@@ -277,8 +287,37 @@ def save_worker_backup(backup, snapshot, worker):
         raise
 
 
+def read_installed_files(paths, worker):
+    return {path:(worker.read_bytes(path,mode=mode,maximum=524288),mode)
+            if os.path.lexists(path) else None for path, mode in paths.items()}
+
+
+def verify_sudoers(worker):
+    visudo = ('/usr/sbin/visudo','-c','-q')
+    worker.read_command(visudo,timeout=15,limit=4096)
+    check = ('/usr/bin/sudo','-n','-l','-U',DEPLOY_ACCOUNT,'-u','root','--')
+    worker.read_command((*check,*DEPLOY_COMMAND),timeout=15,limit=4096)
+    for denied in (('/usr/bin/bash',), (*DEPLOY_COMMAND,'extra')):
+        result = subprocess.run((*check,*denied),env=worker.PROCESS_ENV,stdin=subprocess.DEVNULL,
+                                capture_output=True,timeout=15,check=False)
+        worker.require(result.returncode == 1,'frontend-upgrade-sudo-is-too-broad')
+
+
+def remove_installed_file(path, expected, worker):
+    verify_files({path:expected},worker)
+    path.unlink()
+    worker.sync_directory(path.parent)
+
+
+def verify_removed_timer(worker):
+    for unit in (SERVICE,TIMER):
+        absent_unit(worker,unit)
+    worker.require(not os.path.lexists(UNIT_DIR/'timers.target.wants'/TIMER),
+                   'frontend-upgrade-timer-enable-link-remains')
+
+
 def upgrade(payload, worker):
-    """Replace the installed worker for one exact merge while leaving all live services in place."""
+    """Replace polling with the restricted command without replacing the live app."""
     worker.require(sys.platform == 'linux' and os.geteuid() == os.getegid() == 0,'frontend-upgrade-root-required')
     worker.require(type(payload) is dict and set(payload) == {'main_revision','files'}
                    and worker.matches(worker.REVISION,payload['main_revision'])
@@ -290,6 +329,10 @@ def upgrade(payload, worker):
     protected_paths(worker)
     worker.root_directory(worker.INSTALL,0o755)
     worker.root_directory(worker.STATE,0o700)
+    for parent in (DISPATCHER.parent,SUDOERS.parent):
+        worker.root_directory(parent,stat.S_IMODE(parent.lstat().st_mode))
+    compile(files['restricted_release_dispatcher.py'],'<frontend-upgrade-dispatcher>','exec')
+    worker.read_command(('/usr/sbin/visudo','-c','-q'),timeout=15,limit=4096)
     token = worker.read_bytes(worker.STATE/'github-token',maximum=1024).decode('ascii').strip()
     github = worker.GitHub(token)
     worker.main_matches(github,revision)
@@ -303,23 +346,31 @@ def upgrade(payload, worker):
     owner = pwd.getpwnam('codex-christi')
     policy_path = worker.STATE/'policy.json'
     backup = worker.STATE/('worker-before-'+revision)
-    destinations = {worker.INSTALL/name:FILE_MODES[name] for name in UPGRADE_FILES}
-    destinations[policy_path] = 0o600
+    targets = {name:worker.INSTALL/name for name in UPGRADE_FILES}
+    targets['restricted_release_dispatcher.py'] = DISPATCHER
+    destinations = {path:FILE_MODES.get(name,0o755) for name,path in targets.items()}
+    units = {UNIT_DIR/SERVICE:(SERVICE_FILE,0o644),UNIT_DIR/TIMER:(TIMER_FILE,0o644)}
+    destinations.update({policy_path:0o600,**{path:mode for path,(_,mode) in units.items()},SUDOERS:0o440})
     inspector = worker.read_bytes(worker.INSTALL/'inspect_staged_frontend_archive.py',maximum=524288)
     worker.require(worker.sha256(inspector) == worker.INSPECTOR_HASH,'frontend-upgrade-inspector-differs')
 
     with worker.release_locks(owner), worker.leaseweb_candidate(exclusive=True):
-        verify_units(worker,active=False)
-        verify_files({UNIT_DIR/SERVICE:(SERVICE_FILE,0o644),UNIT_DIR/TIMER:(TIMER_FILE,0o644)},worker)
         pending = os.path.lexists(backup)
         if pending:
             worker.root_directory(backup,0o700)
-        original = {path:(worker.read_bytes(backup/path.name if pending else path,mode=mode,maximum=524288),mode)
-                    for path, mode in destinations.items()}
+        current = read_installed_files(destinations,worker)
+        original = {path:(worker.read_bytes(backup/path.name,mode=mode,maximum=524288),mode)
+                    if pending else current[path] for path, mode in destinations.items() if path != SUDOERS}
+        worker.require(all(value is not None for value in original.values())
+                       and all(original[path] == value for path,value in units.items()),
+                       'frontend-upgrade-predecessor-files-differ')
+        if not pending:
+            worker.require(current[SUDOERS] is None,'frontend-upgrade-sudo-policy-already-exists')
+            verify_units(worker,active=True)
         legacy = worker.source_policy(worker.strict_json(original[policy_path][0]))
         worker.require('protected_main' not in legacy and github.get('').get('id') == legacy['repository_id'],
                        'frontend-upgrade-predecessor-policy')
-        verify_upgrade_blobs({name:original[worker.INSTALL/name][0] for name in UPGRADE_FILES},base_entries,worker)
+        verify_upgrade_blobs({name:original[path][0] for name,path in targets.items()},base_entries,worker)
         worker.require(all(legacy['source'][path] == source_id(base_entries,path,worker)
                            for path in worker.SOURCE_PATHS-{'prisma'})
                        and worker.sha256(original[worker.INSTALL/'production.sh'][0]) == legacy['runner_sha256']
@@ -338,48 +389,58 @@ def upgrade(payload, worker):
             **legacy, 'protected_main':True, 'source':new_pins, 'runner_sha256':worker.sha256(files['production.sh']),
             'compose_sha256':worker.sha256(files['docker-compose.yml']),
         })
-        expected = {worker.INSTALL/name:(raw,FILE_MODES[name]) for name, raw in files.items()}
+        expected = {path:(files[name],destinations[path]) for name,path in targets.items()}
         expected[policy_path] = worker.json_bytes(next_policy), 0o600
-        timer_enabled = systemctl(worker,'show','--property=UnitFileState','--value',TIMER) == 'enabled'
-        timer_active = systemctl(worker,'show','--property=ActiveState','--value',TIMER) == 'active'
-        current = {path:(worker.read_bytes(path,mode=mode,maximum=524288),mode) for path, mode in destinations.items()}
-        report = {'live_revision':live[0],'public_hosts_verified':len(HOSTS),'timer_active':True}
-        if pending and current == expected and timer_enabled and timer_active:
+        expected[SUDOERS] = SUDO_RULE, 0o440
+        report = {'live_revision':live[0],'public_hosts_verified':len(HOSTS),'timer_removed':True}
+        if pending and current == {path:expected.get(path) for path in destinations}:
+            verify_removed_timer(worker)
+            verify_sudoers(worker)
             return {'status':'already-upgraded',**report}
-        worker.require((pending or timer_enabled and timer_active)
-                       and all(current[path] in (original[path],expected[path]) for path in destinations),
+        worker.require(all(current[path] in (original.get(path),expected.get(path)) for path in destinations),
                        'frontend-upgrade-existing-installation-differs')
         if not pending:
             save_worker_backup(backup,original,worker)
-        replaced = bool(current != original)
         try:
-            systemctl(worker,'disable','--now',TIMER)
-            worker.require(systemctl(worker,'show','--property=ActiveState','--value',SERVICE) in ('inactive','failed'),
-                           'frontend-upgrade-service-busy')
+            if current[UNIT_DIR/TIMER] is not None:
+                systemctl(worker,'disable','--now',TIMER)
+            if current[UNIT_DIR/SERVICE] is not None:
+                worker.require(systemctl(worker,'show','--property=ActiveState','--value',SERVICE) in ('inactive','failed'),
+                               'frontend-upgrade-service-busy')
+            for path, value in units.items():
+                if current[path] is not None:
+                    remove_installed_file(path,value,worker)
+            systemctl(worker,'daemon-reload')
+            verify_removed_timer(worker)
             for path, (raw,mode) in expected.items():
-                if current[path] != (raw,mode):
-                    replaced = True
+                if path not in (SUDOERS,DISPATCHER) and current[path] != (raw,mode):
                     replace_worker_file(path,raw,mode,worker)
+            if current[SUDOERS] != expected[SUDOERS]:
+                def validate_sudoers(path):
+                    worker.read_command(('/usr/sbin/visudo','-cf',str(path)),timeout=15,limit=4096)
+                replace_worker_file(SUDOERS,*expected[SUDOERS],worker,validate=validate_sudoers)
+            verify_sudoers(worker)
+            if current[DISPATCHER] != expected[DISPATCHER]:
+                replace_worker_file(DISPATCHER,*expected[DISPATCHER],worker)
             verify_files(expected,worker)
             worker.main_matches(github,revision)
             worker.require(worker.read_bytes(live_compose) == compose
                            and worker.runtime_identity(settings,live_paths,owner) == live
                            and running_instance(worker) == instance,'frontend-upgrade-live-release-changed')
             verify_public(live[0],worker)
-            systemctl(worker,'enable','--now',TIMER)
-            verify_units(worker,active=True)
         except BaseException:
             try:
-                if replaced:
-                    systemctl(worker,'disable','--now',TIMER)
-                    worker.require(systemctl(worker,'show','--property=ActiveState','--value',SERVICE) in ('inactive','failed'),
-                                   'frontend-upgrade-service-busy')
-                    for path, (raw,mode) in original.items():
-                        observed = worker.read_bytes(path,mode=mode,maximum=524288)
-                        worker.require(observed in (raw,expected[path][0]),'frontend-upgrade-rollback-file-differs')
-                        if observed != raw:
-                            replace_worker_file(path,raw,mode,worker)
-                    verify_files(original,worker)
+                if os.path.lexists(SUDOERS):
+                    remove_installed_file(SUDOERS,expected[SUDOERS],worker)
+                observed = read_installed_files(destinations,worker)
+                for path, (raw,mode) in original.items():
+                    worker.require(observed[path] in (original[path],expected.get(path)),
+                                   'frontend-upgrade-rollback-file-differs')
+                    if observed[path] != original[path]:
+                        replace_worker_file(path,raw,mode,worker)
+                verify_files(original,worker)
+                worker.read_command(('/usr/sbin/visudo','-c','-q'),timeout=15,limit=4096)
+                systemctl(worker,'daemon-reload')
                 systemctl(worker,'enable','--now',TIMER)
                 verify_units(worker,active=True)
             except BaseException:

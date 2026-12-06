@@ -1,4 +1,4 @@
-name: Frontend checks and Leaseweb staging
+name: Frontend checks and Leaseweb deployment
 on:
   push:
     branches: ['**']
@@ -12,6 +12,10 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  # Keep an older run's upload and deploy together. Other branches keep their own checks.
+  group: ${{ github.event_name == 'push' && github.repository == 'Codex-Christi/codex_christi_frontend' && github.ref == 'refs/heads/main' && 'codex-christi-frontend-deploy' || format('codex-christi-frontend-check-{0}', github.run_id) }}
+  cancel-in-progress: false
 env:
   TRUSTED_MAIN: ${{ github.repository == 'Codex-Christi/codex_christi_frontend' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 jobs:
@@ -151,10 +155,10 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Serialize main runs that may stage; other branches retain independent checks.
-    concurrency:
-      group: ${{ github.ref == 'refs/heads/main' && 'codex-christi-frontend-stage' || format('codex-christi-frontend-check-{0}', github.run_id) }}
-      cancel-in-progress: false
+    outputs:
+      staged: ${{ steps.staging-evidence.outputs.staged }}
+      archive_bytes: ${{ steps.staging-evidence.outputs.archive_bytes }}
+      archive_sha256: ${{ steps.staging-evidence.outputs.archive_sha256 }}
     env:
       NODE_IMAGE: ${{ needs.verify.outputs.node_image }}
       NODE_VERSION: ${{ needs.verify.outputs.node_version }}
@@ -262,12 +266,12 @@ jobs:
           printf 'elapsed_s=%s\nbytes=%s\n' "$SECONDS" "$bytes" >> "$GITHUB_OUTPUT"
       - name: Prepare pinned SSH host authentication
         if: env.STAGE_REQUESTED == 'true'
-        env:
+        env: &leaseweb_ssh_env
           VPS_USER: codex-christi-frontend-deploy
           VPS_HOST: '216.22.53.127'
           VPS_KEY_B64: ${{ secrets.LEASEWEB_STAGE_SSH_KEY }}
           VPS_HOST_KEYS_B64: ${{ secrets.LEASEWEB_STAGE_SSH_HOST_KEYS }}
-        run: |
+        run: &prepare_leaseweb_ssh |
           set -euo pipefail
           python3 - <<'PYTHON'
           import base64, os, pathlib, re
@@ -305,7 +309,8 @@ jobs:
           bytes="$(wc -c < "$archive" | tr -d '[:space:]')"
           sha="$(sha256sum "$archive" | cut -d ' ' -f 1)"
           printf 'archive_hash_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$sha" =~ ^[0-9a-f]{64}$ && "$bytes" =~ ^[1-9][0-9]{0,9}$ ]] || exit 1
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ \
+            && "$sha" =~ ^[0-9a-f]{64}$ && "$bytes" =~ ^[1-9][0-9]{0,9}$ ]] || exit 1
           (( bytes <= 4294967296 )) || exit 1
           ssh_options=(-F /dev/null -T -i "$RUNNER_TEMP/codex-ssh/key" -o BatchMode=yes \
             -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes \
@@ -324,6 +329,14 @@ jobs:
             if [[ "$protected_main" != "$GITHUB_SHA" ]]; then
               echo 'A newer revision is on protected main. Skipping this staging upload.'
               exit 0
+            fi
+            if (( attempt == 1 )); then
+              ssh "${ssh_options[@]}" -n "$VPS_USER@$VPS_HOST" \
+                "prepare $GITHUB_RUN_ID $GITHUB_SHA" </dev/null > "$response"
+              if ! printf '%s\n' "CODEX_RELEASE_PREPARED=frontend:$GITHUB_SHA" | cmp -s - "$response"; then
+                echo 'Leaseweb did not prepare the staging slot for this release.' >&2
+                exit 1
+              fi
             fi
             if ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" "stage $GITHUB_SHA $bytes $sha" < "$archive" > "$response"; then
               if ! printf '%s\n' "$receipt" | cmp -s - "$response"; then
@@ -390,6 +403,8 @@ jobs:
           (destination / 'proof.json').write_text(json.dumps(proof, indent=2) + '\n')
           with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write(f"staged={str(staged).lower()}\n")
+              if staged:
+                  output.write(f"archive_bytes={match[2]}\narchive_sha256={match[1]}\n")
           print(json.dumps(proof, indent=2))
           PYTHON
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -428,8 +443,7 @@ jobs:
               summary.write(f"- Datastore checker image: `{proof['checker_image']}`\n")
               summary.write(f"- [Staging proof artifact {artifact_id}]({proof['run_url']}/artifacts/{artifact_id}) "
                             f"(`sha256:{artifact_digest}`)\n\n")
-              summary.write('\nLeaseweb checks the completed protected-main run and staged image pair before activation. '
-                            'The Leaseweb release journal records activation and rollback results.\n')
+              summary.write('\nThe deploy job asks Leaseweb to verify the staged release and run the production deploy script.\n')
           PYTHON
       - name: Report build, verification and staging timings
         if: always()
@@ -464,3 +478,59 @@ jobs:
             echo 'A workflow_dispatch run verifies the build without staging. Set cold_build to measure a cold run.'
             echo 'Automatic staging uses only the first attempt of a protected-main push.'
           } >> "$GITHUB_STEP_SUMMARY"
+  deploy:
+    needs: [verify, container-build]
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'Codex-Christi/codex_christi_frontend' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.run_attempt == '1' &&
+      vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true' &&
+      needs.verify.result == 'success' &&
+      needs.container-build.result == 'success' &&
+      needs.container-build.outputs.staged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Prepare pinned SSH host authentication
+        env: *leaseweb_ssh_env
+        run: *prepare_leaseweb_ssh
+      - name: Activate the staged frontend on Leaseweb
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VPS_USER: codex-christi-frontend-deploy
+          VPS_HOST: '216.22.53.127'
+          ARCHIVE_BYTES: ${{ needs.container-build.outputs.archive_bytes }}
+          ARCHIVE_SHA256: ${{ needs.container-build.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ \
+            && "$ARCHIVE_BYTES" =~ ^[1-9][0-9]{0,9}$ && "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          (( ARCHIVE_BYTES <= 4294967296 ))
+          protected_main="$(timeout 30s gh api --hostname github.com \
+            repos/Codex-Christi/codex_christi_frontend/branches/main \
+            --jq 'select(.protected == true) | .commit.sha')"
+          [[ "$protected_main" =~ ^[0-9a-f]{40}$ ]] || { echo 'Cannot verify protected main.' >&2; exit 1; }
+          # Leaseweb checks protected main itself before starting the deployment.
+          ssh_options=(-F /dev/null -T -n -i "$RUNNER_TEMP/codex-ssh/key" -o BatchMode=yes \
+            -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$RUNNER_TEMP/codex-ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ClearAllForwardings=yes \
+            -o HostKeyAlgorithms=ssh-ed25519 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+          response="$RUNNER_TEMP/frontend-deploy-response"
+          ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" \
+            "deploy $GITHUB_RUN_ID $GITHUB_SHA $ARCHIVE_BYTES $ARCHIVE_SHA256" </dev/null > "$response"
+          if printf '%s\n' "CODEX_RELEASE_LIVE=frontend:$GITHUB_SHA" | cmp -s - "$response"; then
+            printf 'Leaseweb verified frontend release `%s` live.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          elif printf '%s\n' "CODEX_RELEASE_SUPERSEDED=frontend:$GITHUB_SHA" | cmp -s - "$response"; then
+            printf 'Leaseweb archived superseded frontend release `%s`.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Leaseweb did not confirm the expected live frontend revision.' >&2
+            exit 1
+          fi
+      - name: Remove runner SSH authentication and deployment response
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/codex-ssh/key" "$RUNNER_TEMP/codex-ssh/known_hosts" "$RUNNER_TEMP/frontend-deploy-response"
