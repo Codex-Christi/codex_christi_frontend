@@ -1,4 +1,4 @@
-name: Frontend checks and Leaseweb staging
+name: Frontend checks and Leaseweb deployment
 on:
   push:
     branches: ['**']
@@ -7,11 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       cold_build:
-        description: Disable persistent dependency and BuildKit caches to measure a cold run
+        description: Disable persistent caches to measure a cold check
         type: boolean
         default: false
 permissions:
   contents: read
+concurrency:
+  # Keep an older run's upload and deploy together. Other branches keep their own checks.
+  group: ${{ github.event_name == 'push' && github.repository == 'Codex-Christi/codex_christi_frontend' && github.ref == 'refs/heads/main' && 'codex-christi-frontend-deploy' || format('codex-christi-frontend-check-{0}', github.run_id) }}
+  cancel-in-progress: false
+env:
+  TRUSTED_MAIN: ${{ github.repository == 'Codex-Christi/codex_christi_frontend' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -33,10 +39,9 @@ jobs:
         id: node-setup
         with:
           node-version: ${{ steps.node-base.outputs.node_version }}
-          # Persist only package downloads, never node_modules or generated clients.
-          # Untrusted branch/PR runs do not write either persistent cache.
+          # The package cache contains downloaded dependencies only.
           package-manager-cache: false
-          cache: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && inputs.cold_build != true && 'yarn' || '' }}
+          cache: ${{ env.TRUSTED_MAIN == 'true' && inputs.cold_build != true && 'yarn' || '' }}
           cache-dependency-path: yarn.lock
       - name: Install dependencies
         id: dependencies
@@ -46,23 +51,61 @@ jobs:
           npm install --global yarn@1.22.22 --force
           yarn install --frozen-lockfile
           printf 'elapsed_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      - name: Generate all five clients without database access
+      - name: Clear checked-in copies of the Prisma client outputs
+        run: |
+          rm -rf -- src/lib/prisma/adminOpsLedger/generated \
+            src/lib/prisma/shop/merchize/generated \
+            src/lib/prisma/shop/merchizeFulfillmentOps/generated \
+            src/lib/prisma/shop/paypal/txLedger/generated \
+            src/lib/prisma/userSecurity/generated
+      - name: Cache Prisma clients by exact generation inputs
+        id: client-cache
+        if: env.TRUSTED_MAIN == 'true' && inputs.cold_build != true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/lib/prisma/adminOpsLedger/generated
+            src/lib/prisma/shop/merchize/generated
+            src/lib/prisma/shop/merchizeFulfillmentOps/generated
+            src/lib/prisma/shop/paypal/txLedger/generated
+            src/lib/prisma/userSecurity/generated
+          key: prisma-clients-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.node-base.outputs.node_version }}-${{ hashFiles('prisma/**/*.prisma', 'prisma.config.ts', 'tsconfig.json', 'package.json', 'yarn.lock', '.yarnrc.yml', '.github/workflows/push-to-main.yml') }}
+      - name: Reuse or generate all five clients without database access
         id: clients
+        env:
+          CLIENT_CACHE_HIT: ${{ steps.client-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           SECONDS=0
           test "$(find prisma -name '*.prisma' -type f | wc -l | tr -d ' ')" = 5
-          yarn merchize-offline-catalog:generate
-          NEON_ADMIN_OPS_LEDGER_URL=postgresql://user:password@127.0.0.1:5432/admin_ops_ledger \
-            yarn prisma generate --schema prisma/adminOpsLedger/adminOpsLedger.schema.prisma
-          PAYPAL_TX_LEDGER_NEON_BRANCH=prod \
-            PAYPAL_TX_LEDGER_NEON_DB_STRING=postgresql://user:password@127.0.0.1:5432/paypal_tx_ledger \
-            yarn prisma generate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
-          MERCHIZE_FULFILLMENT_OPS_NEON_BRANCH=prod \
-            MERCHIZE_FULFILLMENT_OPS_NEON_DB_STRING=postgresql://user:password@127.0.0.1:5432/merchize_fulfillment_ops \
-            yarn prisma generate --schema prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOps.schema.prisma
-          yarn prisma:userSecurity:generate
-          printf 'elapsed_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
+          clients=(
+            src/lib/prisma/adminOpsLedger/generated/adminOpsLedger/client.ts
+            src/lib/prisma/shop/merchize/generated/merchizeCatalog/client.ts
+            src/lib/prisma/shop/merchizeFulfillmentOps/generated/merchizeFulfillmentOps/client.ts
+            src/lib/prisma/shop/paypal/txLedger/generated/paypalTxLedger/client.ts
+            src/lib/prisma/userSecurity/generated/userSecurity/client.ts
+          )
+          reusable="$CLIENT_CACHE_HIT"
+          for client in "${clients[@]}"; do
+            [[ -s "$client" && -f "$client" && ! -L "$client" ]] || reusable=false
+          done
+          if [[ "$reusable" != 'true' ]]; then
+            yarn merchize-offline-catalog:generate
+            NEON_ADMIN_OPS_LEDGER_URL=postgresql://user:password@127.0.0.1:5432/admin_ops_ledger \
+              yarn prisma generate --schema prisma/adminOpsLedger/adminOpsLedger.schema.prisma
+            PAYPAL_TX_LEDGER_NEON_BRANCH=prod \
+              PAYPAL_TX_LEDGER_NEON_DB_STRING=postgresql://user:password@127.0.0.1:5432/paypal_tx_ledger \
+              yarn prisma generate --schema prisma/shop/paypal/paypalTXLedger.schema.prisma
+            MERCHIZE_FULFILLMENT_OPS_NEON_BRANCH=prod \
+              MERCHIZE_FULFILLMENT_OPS_NEON_DB_STRING=postgresql://user:password@127.0.0.1:5432/merchize_fulfillment_ops \
+              yarn prisma generate --schema prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOps.schema.prisma
+            yarn prisma:userSecurity:generate
+            reusable=false
+          fi
+          for client in "${clients[@]}"; do
+            [[ -s "$client" && -f "$client" && ! -L "$client" ]]
+          done
+          printf 'elapsed_s=%s\nreused=%s\n' "$SECONDS" "$reusable" >> "$GITHUB_OUTPUT"
       - name: Verify read-only production datastore checks
         run: node --import tsx --test scripts/tests/check-production-datastores.test.mjs
       - name: Verify release settings and recovery behavior
@@ -89,7 +132,8 @@ jobs:
           YARN_CACHE_HIT: ${{ steps.node-setup.outputs.cache-hit }}
           DEPENDENCY_SECONDS: ${{ steps.dependencies.outputs.elapsed_s }}
           CLIENT_SECONDS: ${{ steps.clients.outputs.elapsed_s }}
-          CACHE_REQUESTED: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && inputs.cold_build != true }}
+          CLIENTS_REUSED: ${{ steps.clients.outputs.reused }}
+          CACHE_REQUESTED: ${{ env.TRUSTED_MAIN == 'true' && inputs.cold_build != true }}
         run: |
           set -euo pipefail
           if [[ "$VERIFY_STARTED" =~ ^[0-9]+$ ]]; then
@@ -103,7 +147,8 @@ jobs:
             printf '| Persistent Yarn cache requested | %s |\n' "$CACHE_REQUESTED"
             printf '| Exact Yarn cache hit | %s |\n' "${YARN_CACHE_HIT:-not reported}"
             printf '| Yarn install (s) | %s |\n' "${DEPENDENCY_SECONDS:-unavailable}"
-            printf '| Prisma generation (s) | %s |\n' "${CLIENT_SECONDS:-unavailable}"
+            printf '| Exact Prisma clients reused | %s |\n' "${CLIENTS_REUSED:-not reported}"
+            printf '| Prisma client check or generation (s) | %s |\n' "${CLIENT_SECONDS:-unavailable}"
             printf '| Verification since Node policy, excluding post-job cache save (s) | %s |\n' "$total"
           } >> "$GITHUB_STEP_SUMMARY"
   container-build:
@@ -112,16 +157,12 @@ jobs:
     timeout-minutes: 60
     outputs:
       staged: ${{ steps.staging-evidence.outputs.staged }}
-      stage_run_attempt: ${{ steps.staging-evidence.outputs.run_attempt }}
-      proof_artifact_id: ${{ steps.staging-proof.outputs.artifact-id }}
-      proof_artifact_digest: ${{ steps.staging-proof.outputs.artifact-digest }}
-    # Serialize main runs that may stage; other branches retain independent checks.
-    concurrency:
-      group: ${{ github.ref == 'refs/heads/main' && 'codex-christi-frontend-stage' || format('codex-christi-frontend-check-{0}', github.run_id) }}
-      cancel-in-progress: false
+      archive_bytes: ${{ steps.staging-evidence.outputs.archive_bytes }}
+      archive_sha256: ${{ steps.staging-evidence.outputs.archive_sha256 }}
     env:
       NODE_IMAGE: ${{ needs.verify.outputs.node_image }}
       NODE_VERSION: ${{ needs.verify.outputs.node_version }}
+      STAGE_REQUESTED: ${{ github.event_name == 'push' && github.repository == 'Codex-Christi/codex_christi_frontend' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -129,7 +170,7 @@ jobs:
       - name: Qualify the exact base and select the supported cache mode
         id: prepare-build
         env:
-          CACHE_REQUESTED: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && inputs.cold_build != true }}
+          CACHE_REQUESTED: ${{ env.TRUSTED_MAIN == 'true' && inputs.cold_build != true }}
         run: |
           set -euo pipefail
           SECONDS=0
@@ -206,11 +247,10 @@ jobs:
             --env "EXPECTED_NODE_VERSION=$NODE_VERSION" --entrypoint node "$RUNTIME_IMAGE" /checks/node-runtime.mjs native
           bash scripts/tests/check-runtime-image-config.sh "$RUNTIME_IMAGE" "$CHECKER_IMAGE"
           printf 'elapsed_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      # Staging is separate from deployment; the old deploy gate cannot enable it.
-      # The following steps do not rebuild or load a replacement image.
+      # Leaseweb activates only after this protected main run proves the image pair.
       - name: Package exactly the tested image pair for staging
         id: package
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'
+        if: env.STAGE_REQUESTED == 'true'
         env:
           RUNTIME_IMAGE: ${{ steps.build.outputs.runtime_image }}
           CHECKER_IMAGE: ${{ steps.build.outputs.checker_image }}
@@ -225,13 +265,13 @@ jobs:
           bytes="$(wc -c < "$RUNNER_TEMP/frontend-release.tar.gz" | tr -d '[:space:]')"
           printf 'elapsed_s=%s\nbytes=%s\n' "$SECONDS" "$bytes" >> "$GITHUB_OUTPUT"
       - name: Prepare pinned SSH host authentication
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'
-        env:
+        if: env.STAGE_REQUESTED == 'true'
+        env: &leaseweb_ssh_env
           VPS_USER: codex-christi-frontend-deploy
           VPS_HOST: '216.22.53.127'
           VPS_KEY_B64: ${{ secrets.LEASEWEB_STAGE_SSH_KEY }}
           VPS_HOST_KEYS_B64: ${{ secrets.LEASEWEB_STAGE_SSH_HOST_KEYS }}
-        run: |
+        run: &prepare_leaseweb_ssh |
           set -euo pipefail
           python3 - <<'PYTHON'
           import base64, os, pathlib, re
@@ -256,8 +296,10 @@ jobs:
           test "$(ssh-keygen -lf "$RUNNER_TEMP/codex-ssh/known_hosts" -E sha256 | awk '{print $2}')" = 'SHA256:TLtsmbTG+t17MTtgk/WlPPZzmEBoGr5uA09QhDqNj+A'
       - name: Submit the checked image pair to the private inbox
         id: stage
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'
+        if: env.STAGE_REQUESTED == 'true'
+        timeout-minutes: 30
         env:
+          GH_TOKEN: ${{ github.token }}
           VPS_USER: codex-christi-frontend-deploy
           VPS_HOST: '216.22.53.127'
         run: |
@@ -267,7 +309,8 @@ jobs:
           bytes="$(wc -c < "$archive" | tr -d '[:space:]')"
           sha="$(sha256sum "$archive" | cut -d ' ' -f 1)"
           printf 'archive_hash_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$sha" =~ ^[0-9a-f]{64}$ && "$bytes" =~ ^[1-9][0-9]{0,9}$ ]] || exit 1
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ \
+            && "$sha" =~ ^[0-9a-f]{64}$ && "$bytes" =~ ^[1-9][0-9]{0,9}$ ]] || exit 1
           (( bytes <= 4294967296 )) || exit 1
           ssh_options=(-F /dev/null -T -i "$RUNNER_TEMP/codex-ssh/key" -o BatchMode=yes \
             -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes \
@@ -276,17 +319,51 @@ jobs:
             -o HostKeyAlgorithms=ssh-ed25519 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
             -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
           SECONDS=0
-          ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" "stage $GITHUB_SHA $bytes $sha" < "$archive" > "$RUNNER_TEMP/frontend-stage-response"
           receipt="CODEX_RELEASE_STAGED=frontend:$GITHUB_SHA:$sha:$bytes"
-          if ! printf '%s\n' "$receipt" | cmp -s - "$RUNNER_TEMP/frontend-stage-response"; then
-            echo 'The server did not return the expected staging receipt.' >&2; exit 1;
-          fi
-          printf '%s\n' "$receipt" > "$RUNNER_TEMP/frontend-stage-receipt"
-          printf 'transfer_and_receipt_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-          printf '%s\n' 'Frontend artifact staged. No deployment was requested or performed.'
+          response="$RUNNER_TEMP/frontend-stage-response"
+          for attempt in {1..10}; do
+            protected_main="$(timeout 30s gh api --hostname github.com \
+              repos/Codex-Christi/codex_christi_frontend/branches/main \
+              --jq 'select(.protected == true) | .commit.sha')"
+            [[ "$protected_main" =~ ^[0-9a-f]{40}$ ]] || { echo 'Cannot verify protected main.' >&2; exit 1; }
+            if [[ "$protected_main" != "$GITHUB_SHA" ]]; then
+              echo 'A newer revision is on protected main. Skipping this staging upload.'
+              exit 0
+            fi
+            if (( attempt == 1 )); then
+              ssh "${ssh_options[@]}" -n "$VPS_USER@$VPS_HOST" \
+                "prepare $GITHUB_RUN_ID $GITHUB_SHA" </dev/null > "$response"
+              if ! printf '%s\n' "CODEX_RELEASE_PREPARED=frontend:$GITHUB_SHA" | cmp -s - "$response"; then
+                echo 'Leaseweb did not prepare the staging slot for this release.' >&2
+                exit 1
+              fi
+            fi
+            if ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" "stage $GITHUB_SHA $bytes $sha" < "$archive" > "$response"; then
+              if ! printf '%s\n' "$receipt" | cmp -s - "$response"; then
+                echo 'The server did not return the expected staging receipt.' >&2
+                exit 1
+              fi
+              printf '%s\n' "$receipt" > "$RUNNER_TEMP/frontend-stage-receipt"
+              printf 'transfer_and_receipt_s=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
+              echo 'Frontend images staged for Leaseweb verification.'
+              exit 0
+            else
+              status=$?
+              if [[ "$status" != 1 ]] || ! printf '%s\n' 'CODEX_RELEASE_STAGE=refused' | cmp -s - "$response"; then
+                echo 'The staging connection failed.' >&2
+                exit "$status"
+              fi
+            fi
+            if (( attempt < 10 )); then
+              echo 'Leaseweb refused staging. Waiting for the staging slot before retrying.'
+              sleep 45
+            fi
+          done
+          echo 'Leaseweb still refused staging after the bounded retry.' >&2
+          exit 1
       - name: Prepare staging evidence
         id: staging-evidence
-        if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'
+        if: always() && env.STAGE_REQUESTED == 'true'
         env:
           STAGE_OUTCOME: ${{ steps.stage.outcome }}
           IMAGE_CHECK_OUTCOME: ${{ steps.image-check.outcome }}
@@ -325,12 +402,14 @@ jobs:
           destination.mkdir(exist_ok=True)
           (destination / 'proof.json').write_text(json.dumps(proof, indent=2) + '\n')
           with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
-              output.write(f"staged={str(staged).lower()}\nrun_attempt={proof['run_attempt']}\n")
+              output.write(f"staged={str(staged).lower()}\n")
+              if staged:
+                  output.write(f"archive_bytes={match[2]}\narchive_sha256={match[1]}\n")
           print(json.dumps(proof, indent=2))
           PYTHON
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: staging-proof
-        if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'
+        if: always() && env.STAGE_REQUESTED == 'true'
         with:
           name: frontend-staging-proof-${{ github.run_id }}-${{ github.run_attempt }}
           path: staging-proof/
@@ -340,7 +419,7 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/codex-ssh/key" "$RUNNER_TEMP/codex-ssh/known_hosts" "$RUNNER_TEMP/frontend-release.tar.gz" "$RUNNER_TEMP/frontend-stage-receipt" "$RUNNER_TEMP/frontend-stage-response"
-      - name: Report the staged frontend candidate for review
+      - name: Report the staged frontend deployment
         if: steps.staging-evidence.outputs.staged == 'true'
         env:
           ARTIFACT_ID: ${{ steps.staging-proof.outputs.artifact-id }}
@@ -357,16 +436,14 @@ jobs:
                   or not re.fullmatch('[0-9a-f]{64}', artifact_digest)):
               raise SystemExit('Exact staged proof artifact identity is unavailable.')
           with pathlib.Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
-              summary.write('### Leaseweb frontend candidate for owner review\n\n')
+              summary.write('### Leaseweb frontend deployment\n\n')
               summary.write(f"- Commit: `{proof['revision']}`\n")
               summary.write(f"- Staged archive: `{proof['sha256']}` ({proof['bytes']} bytes)\n")
               summary.write(f"- Runtime image: `{proof['runtime_image']}`\n")
               summary.write(f"- Datastore checker image: `{proof['checker_image']}`\n")
               summary.write(f"- [Staging proof artifact {artifact_id}]({proof['run_url']}/artifacts/{artifact_id}) "
                             f"(`sha256:{artifact_digest}`)\n\n")
-              if proof['run_attempt'] != '1':
-                  summary.write('Automatic activation needs a fresh main workflow run. '
-                                'Use the existing owner-run path for this staged attempt.\n')
+              summary.write('\nThe deploy job asks Leaseweb to verify the staged release and run the production deploy script.\n')
           PYTHON
       - name: Report build, verification and staging timings
         if: always()
@@ -398,26 +475,62 @@ jobs:
             printf '| Transfer and confirmed receipt (s) | %s |\n' "${TRANSFER_SECONDS:-not confirmed}"
             echo ''
             echo 'An enabled BuildKit cache is not a confirmed hit; see Bake CACHED vertices and cache import/export logs.'
-            echo 'A cold run can be requested using workflow_dispatch cold_build. No deployment is performed.'
+            echo 'A workflow_dispatch run verifies the build without staging. Set cold_build to measure a cold run.'
+            echo 'Automatic staging uses only the first attempt of a protected-main push.'
           } >> "$GITHUB_STEP_SUMMARY"
-  approve-frontend:
-    name: Approve staged Leaseweb frontend
-    needs: container-build
+  deploy:
+    needs: [verify, container-build]
     if: >-
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      && github.repository == 'Codex-Christi/codex_christi_frontend'
-      && github.ref == 'refs/heads/main'
-      && vars.LEASEWEB_FRONTEND_APPROVAL_ENABLED == 'true'
-      && needs.container-build.result == 'success'
-      && needs.container-build.outputs.staged == 'true'
-      && github.run_attempt == '1'
-      && needs.container-build.outputs.stage_run_attempt == github.run_attempt
-      && needs.container-build.outputs.proof_artifact_id != ''
-      && needs.container-build.outputs.proof_artifact_digest != ''
-    environment: leaseweb-frontend
-    permissions: {}
+      github.event_name == 'push' &&
+      github.repository == 'Codex-Christi/codex_christi_frontend' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.run_attempt == '1' &&
+      vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true' &&
+      needs.verify.result == 'success' &&
+      needs.container-build.result == 'success' &&
+      needs.container-build.outputs.staged == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
-      - name: Record approval for Leaseweb to verify
-        run: echo 'Owner review completed. Leaseweb records the activation result after its own verification.'
+      - name: Prepare pinned SSH host authentication
+        env: *leaseweb_ssh_env
+        run: *prepare_leaseweb_ssh
+      - name: Activate the staged frontend on Leaseweb
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VPS_USER: codex-christi-frontend-deploy
+          VPS_HOST: '216.22.53.127'
+          ARCHIVE_BYTES: ${{ needs.container-build.outputs.archive_bytes }}
+          ARCHIVE_SHA256: ${{ needs.container-build.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ \
+            && "$ARCHIVE_BYTES" =~ ^[1-9][0-9]{0,9}$ && "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          (( ARCHIVE_BYTES <= 4294967296 ))
+          protected_main="$(timeout 30s gh api --hostname github.com \
+            repos/Codex-Christi/codex_christi_frontend/branches/main \
+            --jq 'select(.protected == true) | .commit.sha')"
+          [[ "$protected_main" =~ ^[0-9a-f]{40}$ ]] || { echo 'Cannot verify protected main.' >&2; exit 1; }
+          # Leaseweb checks protected main itself before starting the deployment.
+          ssh_options=(-F /dev/null -T -n -i "$RUNNER_TEMP/codex-ssh/key" -o BatchMode=yes \
+            -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$RUNNER_TEMP/codex-ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ClearAllForwardings=yes \
+            -o HostKeyAlgorithms=ssh-ed25519 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+          response="$RUNNER_TEMP/frontend-deploy-response"
+          ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" \
+            "deploy $GITHUB_RUN_ID $GITHUB_SHA $ARCHIVE_BYTES $ARCHIVE_SHA256" </dev/null > "$response"
+          if printf '%s\n' "CODEX_RELEASE_LIVE=frontend:$GITHUB_SHA" | cmp -s - "$response"; then
+            printf 'Leaseweb verified frontend release `%s` live.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          elif printf '%s\n' "CODEX_RELEASE_SUPERSEDED=frontend:$GITHUB_SHA" | cmp -s - "$response"; then
+            printf 'Leaseweb archived superseded frontend release `%s`.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Leaseweb did not confirm the expected live frontend revision.' >&2
+            exit 1
+          fi
+      - name: Remove runner SSH authentication and deployment response
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/codex-ssh/key" "$RUNNER_TEMP/codex-ssh/known_hosts" "$RUNNER_TEMP/frontend-deploy-response"

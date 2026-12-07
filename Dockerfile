@@ -19,6 +19,13 @@ RUN apt-get update -y \
 # Only dependency-installing stages need the pinned package manager.
 FROM os-base AS base
 
+# Native packages can compile against the official Node image's matching
+# headers if their platform prebuild is unavailable. Keep the toolchain here.
+RUN apt-get update -y \
+  && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
+ENV npm_config_nodedir=/usr/local
+
 # Match the package manager used by CI instead of following a moving Corepack default.
 RUN npm install --global yarn@1.22.22 --force
 
@@ -55,12 +62,11 @@ WORKDIR /app
 # Keep generation cached when UI/app source changes. tsconfig.json preserves
 # Prisma's module-format inference; .dockerignore excludes local generated clients.
 COPY prisma.config.ts tsconfig.json ./
-COPY prisma ./prisma
-
-# New database-backed features must be explicitly reconciled with the release build.
-# This guard leaves the working checkout alone and prevents partial client releases.
-RUN test "$(find prisma -name '*.prisma' -type f | wc -l | tr -d ' ')" = 5 \
-  || { echo 'Unexpected Prisma schema: review client generation and read-only checks before release' >&2; exit 1; }
+COPY prisma/adminOpsLedger/adminOpsLedger.schema.prisma ./prisma/adminOpsLedger/
+COPY prisma/shop/merchize/priceCatalog.prisma ./prisma/shop/merchize/
+COPY prisma/shop/paypal/paypalTXLedger.schema.prisma ./prisma/shop/paypal/
+COPY prisma/shop/merchizeFulfillmentOps/merchizeFulfillmentOps.schema.prisma ./prisma/shop/merchizeFulfillmentOps/
+COPY prisma/userSecurity/userSecurity.schema.prisma ./prisma/userSecurity/
 
 # Generate every Prisma client needed by the standalone app. Prisma 7 config
 # asks for datasource URLs even for generate, so non-secret placeholder URLs are
@@ -138,7 +144,7 @@ CMD ["node", "server.js"]
 ########################
 # 6) Explicit read-only preflight runner (keeps tooling out of runtime image)
 ########################
-FROM checker-deps AS datastore-check
+FROM os-base AS datastore-check
 WORKDIR /app
 ARG APP_REVISION=unknown
 ARG NODE_IMAGE
@@ -147,9 +153,15 @@ LABEL org.codex-christi.node.base=${NODE_IMAGE}
 ENV APP_REVISION=${APP_REVISION}
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
-# Keep public assets, application routes and migration/operator tooling out of
-# the checker artifact. Only generated clients and pure connection selectors run.
+COPY --from=checker-deps /app/node_modules ./node_modules
+# The default command only reads the existing databases. The release runner can
+# explicitly invoke the pinned Prisma CLI against the reviewed migration files.
 COPY scripts/check-production-datastores.mjs ./scripts/check-production-datastores.mjs
+COPY scripts/prisma_production_setup.sh ./scripts/prisma_production_setup.sh
+COPY prisma.config.ts ./
+COPY prisma ./prisma
+RUN test "$(find prisma -name '*.prisma' -type f | wc -l | tr -d ' ')" = 5 \
+  || { echo 'Unexpected Prisma schema: review release client generation and datastore checks' >&2; exit 1; }
 COPY src/lib/prisma/postgresSslMode.ts ./src/lib/prisma/postgresSslMode.ts
 COPY src/lib/prisma/shop/shopOpsDataTarget.ts ./src/lib/prisma/shop/shopOpsDataTarget.ts
 COPY --from=generated /app/src/lib/prisma/shop/merchize/generated ./src/lib/prisma/shop/merchize/generated

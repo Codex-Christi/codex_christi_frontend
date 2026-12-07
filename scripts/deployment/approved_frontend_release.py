@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Activate one staged frontend after a recorded review by the configured GitHub owner."""
+"""Verify one GitHub Actions request and run the installed Bash deploy script."""
 
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
@@ -26,7 +26,9 @@ REPOSITORY = 'Codex-Christi/codex_christi_frontend'
 WORKFLOW = '.github/workflows/push-to-main.yml'
 WORKFLOW_ID = 138773909
 ENVIRONMENT = 'leaseweb-frontend'
-APPROVAL_JOB = 'Approve staged Leaseweb frontend'
+RELEASE_REQUEST = re.compile(
+    r'(prepare|deploy) ([1-9][0-9]{0,17}) ([0-9a-f]{40})'
+    r'(?: ([1-9][0-9]{0,9}) ([0-9a-f]{64}))?\n', re.ASCII)
 APP = Path('/home/codex-christi/codexchristi')
 SPOOL = Path('/var/lib/codex-christi-release-inbox/frontend')
 STATE = Path('/var/lib/codex-christi-deploy/approved-frontend')
@@ -43,6 +45,12 @@ SOURCE_PATHS = {
     'src/app/api/runtime-config/route.ts', 'src/app/api/health/ready/route.ts',
     'scripts/check-production-datastores.mjs', 'scripts/check-release-settings.mjs',
     'scripts/check-deployment-health.mjs', 'scripts/runtime-config.mjs', 'src/lib/prisma', 'src/lib/runtime-config',
+}
+AUTOMATIC_SOURCE_PATHS = (SOURCE_PATHS - {
+    'package.json', 'yarn.lock', 'tsconfig.json', 'next.config.mjs', 'src/lib/prisma',
+}) | {
+    'scripts/prisma_production_setup.sh', 'scripts/datastore-check.package.json',
+    'src/lib/prisma/postgresSslMode.ts', 'src/lib/prisma/shop/shopOpsDataTarget.ts',
 }
 PROCESS_ENV = {'PATH':'/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL':'C', 'HOME':'/root',
                'DOCKER_HOST':'unix:///var/run/docker.sock'}
@@ -90,14 +98,16 @@ def sha256(raw):
 def source_policy(policy):
     required = {'repository_id','environment_id','owner_id','approved_after',
                 'runtime_sha256','runner_sha256','compose_sha256','source'}
-    require(required <= set(policy) <= required | {'held_receipt'}, 'release-policy-shape')
+    require(required <= set(policy) <= required | {'held_receipt','protected_main'}, 'release-policy-shape')
+    required_paths = AUTOMATIC_SOURCE_PATHS if policy.get('protected_main') else SOURCE_PATHS
     require(all(positive(policy[key]) for key in ('repository_id','environment_id','owner_id','approved_after'))
             and all(matches(DIGEST,policy[key]) for key in ('runtime_sha256','runner_sha256','compose_sha256'))
-            and isinstance(policy['source'],dict) and set(policy['source']) == SOURCE_PATHS
+            and isinstance(policy['source'],dict) and set(policy['source']) == required_paths
             and all(matches(REVISION,identity) for identity in policy['source'].values()),
             'release-policy-values')
     if 'held_receipt' in policy:
         validate_receipt(policy['held_receipt'])
+    require('protected_main' not in policy or policy['protected_main'] is True, 'release-policy-authorization')
     return policy
 
 
@@ -159,32 +169,27 @@ def validate_receipt(receipt):
     return receipt
 
 
-def main_matches(github, revision):
+def protected_head(github):
     head = github.get('/branches/main')
-    require(head.get('protected') is True and head.get('commit',{}).get('sha') == revision,
+    revision = head.get('commit',{}).get('sha')
+    require(head.get('protected') is True and matches(REVISION,revision), 'staged-revision-is-not-protected-main')
+    return revision
+
+
+def main_matches(github, revision):
+    require(protected_head(github) == revision,
             'staged-revision-is-not-protected-main')
 
 
-def approved_run(run, policy, revision):
+def release_run(run, policy, revision):
     created = run.get('created_at')
     return (positive(run.get('id')) and run.get('run_attempt') == 1 and run.get('path') == WORKFLOW
             and run.get('workflow_id') == WORKFLOW_ID
-            and run.get('status') == 'completed' and run.get('conclusion') == 'success'
-            and run.get('event') in ('push','workflow_dispatch') and run.get('head_branch') == 'main'
+            and run.get('event') == 'push' and run.get('head_branch') == 'main'
             and run.get('head_sha') == revision
             and all(run.get(key,{}).get('id') == policy['repository_id'] for key in ('repository','head_repository'))
             and matches(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z',created)
             and datetime.fromisoformat(created.replace('Z','+00:00')).timestamp() >= policy['approved_after'])
-
-
-def owner_approved(github, run_id, policy):
-    reviews = github.get(f'/actions/runs/{run_id}/approvals')
-    require(isinstance(reviews,list), 'github-review-response')
-    approvals = [review for review in reviews if any(
-        item.get('id') == policy['environment_id'] and item.get('name') == ENVIRONMENT
-        for item in review.get('environments',[]))]
-    return (len(approvals) == 1 and approvals[0].get('state') == 'approved'
-            and approvals[0].get('user',{}).get('id') == policy['owner_id'])
 
 
 def proof_artifact(github, run, revision):
@@ -225,42 +230,62 @@ def load_proof(github, run, receipt):
     return proof, artifact['digest']
 
 
-def select_approval(github, receipt, policy):
-    revision = receipt['revision']
-    main_matches(github,revision)
-    query = github.get(f'/actions/workflows/push-to-main.yml/runs?branch=main&head_sha={revision}&per_page=10')
-    for run in query.get('workflow_runs',[]):
-        if not approved_run(run,policy,revision) or not owner_approved(github,run['id'],policy):
-            continue
-        jobs = github.get(f'/actions/runs/{run["id"]}/attempts/1/jobs?per_page=30').get('jobs',[])
-        approvals = [job for job in jobs if job.get('name') == APPROVAL_JOB]
-        if len(approvals) != 1 or approvals[0].get('conclusion') != 'success':
-            continue
-        proof, digest = load_proof(github,run,receipt)
-        return run, proof, digest
-    return None
+def authorize_run(github, run_id, revision, policy, *, stage=False):
+    run = github.get(f'/actions/runs/{run_id}')
+    require(run.get('id') == run_id and release_run(run,policy,revision)
+            and run.get('status') == 'in_progress' and run.get('conclusion') is None,
+            'github-release-run-is-not-active')
+    jobs = github.get(f'/actions/runs/{run["id"]}/attempts/1/jobs?per_page=30')
+    rows = jobs.get('jobs',[])
+    expected = {'verify':('completed','success'),
+                'container-build':('in_progress',None) if stage else ('completed','success')}
+    if not stage:
+        expected['deploy'] = ('in_progress',None)
+    release = {job['name']:job for job in rows if job.get('name') in expected}
+    require(jobs.get('total_count') == len(rows) and release.keys() == expected.keys()
+            and sum(job.get('name') in expected for job in rows) == len(release)
+            and all(job.get('run_id') == run_id and job.get('run_attempt') == 1
+                    and job.get('head_sha') == revision
+                    and (job.get('status'),job.get('conclusion')) == expected[name]
+                    for name, job in release.items()), 'github-release-jobs-differ')
+    return run
 
 
-def verify_source(github, revision, policy):
+def source_tree(github, revision, *, recursive=False):
     commit = github.get(f'/git/commits/{revision}')
     tree = commit.get('tree',{}).get('sha')
     require(commit.get('sha') == revision and matches(REVISION,tree), 'candidate-source-identity')
-    data = github.get(f'/git/trees/{tree}?recursive=1')
+    suffix = '?recursive=1' if recursive else ''
+    data = github.get(f'/git/trees/{tree}{suffix}')
     require(data.get('truncated') is False, 'candidate-source-tree-incomplete')
-    entries = {item.get('path'):item for item in data['tree'] if item.get('path') in SOURCE_PATHS}
-    require(set(entries) == SOURCE_PATHS, 'candidate-source-contract-incomplete')
+    return data['tree']
+
+
+def prisma_source(entries):
+    matches_prisma = [entry for entry in entries if entry.get('path') == 'prisma']
+    require(len(matches_prisma) == 1 and matches_prisma[0].get('mode') == '040000'
+            and matches(REVISION,matches_prisma[0].get('sha')), 'candidate-prisma-tree-invalid')
+    return matches_prisma[0]['sha']
+
+
+def verify_source(github, revision, policy):
+    tree = source_tree(github,revision,recursive=True)
+    required = AUTOMATIC_SOURCE_PATHS if policy.get('protected_main') else SOURCE_PATHS
+    entries = {item.get('path'):item for item in tree if item.get('path') in required}
+    require(set(entries) == required and set(policy['source']) == required, 'candidate-source-contract-incomplete')
     for name, expected in policy['source'].items():
         value = entries[name]
+        if name == 'prisma' and policy.get('protected_main'):
+            continue
         require(value.get('mode') in ('040000','100644','100755') and value.get('sha') == expected,
                 'prisma-schema-or-migration-drift' if name == 'prisma' else 'release-build-or-checker-source-drift')
+    return prisma_source(tree) if policy.get('protected_main') else None
 
 
-def recheck_approval(github, run_id, revision, artifact_digest, policy):
+def recheck_release(github, run_id, revision, artifact_digest, policy):
     main_matches(github,revision)
-    run = github.get(f'/actions/runs/{run_id}')
-    require(run.get('id') == run_id and approved_run(run,policy,revision)
-            and owner_approved(github,run_id,policy), 'owner-approval-changed-under-lock')
-    require(proof_artifact(github,run,revision)['digest'] == artifact_digest,'approved-proof-changed-under-lock')
+    run = authorize_run(github,run_id,revision,policy)
+    require(proof_artifact(github,run,revision)['digest'] == artifact_digest,'staged-proof-changed-under-lock')
 
 
 def same_inode(left, right):
@@ -360,9 +385,11 @@ def env_values(lines):
 
 def runtime_identity(policy, paths, owner):
     owners = ((0,0),(owner.pw_uid,owner.pw_gid))
-    private = read_bytes(APP/'.env.production',owners=owners,maximum=131072)
-    saved = read_bytes(APP/'.deploy/current-runtime.env',owners=owners,maximum=131072)
-    require(private == saved and sha256(saved) == policy['runtime_sha256'],'approved-runtime-settings-drift')
+    saved = read_bytes(APP/'.deploy/current-runtime.env',maximum=131072)
+    require(sha256(saved) == policy['runtime_sha256'],'approved-runtime-settings-drift')
+    if not policy.get('protected_main'):
+        private = read_bytes(APP/'.env.production',owners=owners,maximum=131072)
+        require(private == saved,'approved-runtime-settings-drift')
     release = APP/'.deploy/current.env'
     current = env_values(read_bytes(release,owners=owners).decode('ascii').splitlines())
     require(set(current) == {'DEPLOY_REVISION','DEPLOY_IMAGE','DATASTORE_CHECK_IMAGE'}
@@ -380,7 +407,8 @@ def runtime_identity(policy, paths, owner):
     command_env = {**PROCESS_ENV,**current,'RUNTIME_ENV_FILE':str(APP/'.deploy/current-runtime.env')}
     model = strict_json(read_command((*docker,'compose','--project-name','codex-christi-frontend',
                                       '--project-directory',str(APP),'--env-file',str(release),
-                                      '-f',str(paths['compose']),'config','--format','json'),env=command_env))
+                                      '-f',str(paths.get('active_compose',paths['compose'])),
+                                      'config','--format','json'),env=command_env))
     [image] = strict_json(read_command((*docker,'image','inspect',current['DEPLOY_IMAGE'])))
     checker = read_command((*docker,'image','inspect','--format','{{.Id}} {{.Os}}/{{.Architecture}}',
                             current['DATASTORE_CHECK_IMAGE'])).decode('ascii').strip()
@@ -402,7 +430,10 @@ def installed_paths(policy):
         require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
                 and info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022,
                 'release-checkpoint-directory-not-protected')
-    current = read_bytes(APP/'.deploy/current-compose.yml')
+    current_path = APP/'.deploy/current-compose.yml'
+    current = read_bytes(current_path)
+    if policy.get('protected_main'):
+        return {'runner':runner,'compose':compose,'active_compose':current_path}
     require(sha256(current) == policy['compose_sha256'], 'current-compose-settings-drift')
     return {'runner':runner,'compose':compose}
 
@@ -476,10 +507,14 @@ def run_release(locks, paths, policy, proof, images):
         env = {**PROCESS_ENV, 'APP_DIR':str(APP), 'APPROVED_COMPOSE_FILE':str(paths['compose']),
                'APPROVED_RUNTIME_SHA256':policy['runtime_sha256'], 'DEPLOY_REVISION':proof['revision'],
                'DEPLOY_IMAGE':images['runtime'], 'DATASTORE_CHECK_IMAGE':images['checker']}
+        if policy.get('protected_main'):
+            env.update(APPROVED_PROTECTED_MAIN='1',
+                       APPROVED_PENDING_MIGRATIONS='1' if policy['pending_migrations'] else '0')
         # Bash duplicates the same held file descriptions to the runner's established FD numbers.
         return subprocess.run(['/usr/bin/bash','-c','exec 8<&"$1" 9<&"$2"; shift 2; exec /usr/bin/bash "$@"',
                                'release',*(str(fd) for fd in inherited),str(paths['runner']),'--approved-image-only'],
-                              env=env,stdin=subprocess.DEVNULL,pass_fds=tuple(inherited),check=False).returncode
+                              env=env,stdin=subprocess.DEVNULL,stdout=sys.stderr,
+                              pass_fds=tuple(inherited),check=False).returncode
 
 
 def record_json(target, value):
@@ -498,34 +533,131 @@ def sync_directory(path):
         os.close(fd)
 
 
-def activate(github, policy, inspector):
+def archive_staged(candidate, record):
+    role_fd, directory_fd, _, _ = candidate
+    require(same_inode(os.fstat(directory_fd),os.stat('candidate',dir_fd=role_fd,follow_symlinks=False))
+            and os.fstat(directory_fd).st_dev == record.stat().st_dev
+            and not os.path.lexists(record/'staged'), 'verified-stage-could-not-be-archived')
+    os.rename('candidate',record/'staged',src_dir_fd=role_fd)
+    os.fsync(role_fd)
+    sync_directory(record)
+
+
+def retain_without_activation(receipt, record, status, reason=None):
+    owner = pwd.getpwnam('codex-christi')
+    with release_locks(owner), leaseweb_candidate(exclusive=True) as candidate:
+        require(candidate is not None and candidate[3] == receipt, 'staging-receipt-changed-under-lock')
+        if record.exists():
+            return {'status':'already-attempted','revision':receipt['revision']}
+        record.mkdir(mode=0o700)
+        sync_directory(STATE)
+        result = {'status':status,'revision':receipt['revision'],'receipt':receipt}
+        if reason:
+            result['reason'] = reason
+        record_json(record/'result.json',result)
+        archive_staged(candidate,record)
+        return result
+
+
+def resume_archival(receipt, record, policy):
+    owner = pwd.getpwnam('codex-christi')
+    with release_locks(owner), leaseweb_candidate(exclusive=True) as candidate:
+        require(candidate is not None and candidate[3] == receipt,'staging-receipt-changed-under-lock')
+        root_directory(record,0o700)
+        revision = receipt['revision']
+        if os.path.lexists(record/'staged'):
+            return {'status':'already-attempted','revision':revision}
+        result_path = record/'result.json'
+        intent_path = record/'intent.json'
+        terminal = {'live','previous-image-running','superseded','ci-release-refused',
+                    'release-evidence-refused','release-preflight-refused','release-interrupted'}
+        if os.path.lexists(result_path):
+            result = strict_json(read_bytes(result_path))
+            require(result.get('receipt') == receipt and result.get('revision') == revision,
+                    'interrupted-release-record-differs')
+            if result.get('status') not in terminal:
+                return {'status':'owner-recovery-required','revision':revision}
+        else:
+            reason = 'before-activation'
+            if os.path.lexists(intent_path):
+                intent = strict_json(read_bytes(intent_path))
+                require(intent.get('receipt') == receipt and intent.get('authorization') == 'protected-main',
+                        'interrupted-release-intent-differs')
+                runtime = read_bytes(APP/'.deploy/current-runtime.env',maximum=131072)
+                attempt = {**policy,'runtime_sha256':sha256(runtime)}
+                live = runtime_identity(attempt,installed_paths(attempt),owner)
+                if list(live) == intent.get('previous'):
+                    reason = 'previous-image-running'
+                elif list(live) == intent.get('candidate'):
+                    reason = 'candidate-image-running'
+                else:
+                    return {'status':'owner-recovery-required','revision':revision}
+            result = {'status':'release-interrupted','revision':revision,'reason':reason,'receipt':receipt}
+            record_json(result_path,result)
+        archive_staged(candidate,record)
+        return result
+
+
+def release_record(receipt):
+    return STATE/(receipt['revision']+'-'+receipt['sha256'])
+
+
+def prepare(github, policy, run_id, revision):
+    main_matches(github,revision)
+    authorize_run(github,run_id,revision,policy,stage=True)
+    verify_source(github,revision,policy)
     with leaseweb_candidate(exclusive=False) as candidate:
-        if candidate is None:
-            return {'status':'inbox-empty'}
-        receipt = candidate[3]
-    if receipt == policy.get('held_receipt'):
-        return {'status':'owner-run-candidate-held','revision':receipt['revision']}
-    record = STATE/(receipt['revision']+'-'+receipt['sha256'])
+        receipt = candidate[3] if candidate is not None else None
+    if receipt is not None:
+        require(receipt['revision'] != revision and receipt != policy.get('held_receipt'),
+                'staging-slot-holds-current-or-retained-release')
+        record = release_record(receipt)
+        if record.exists():
+            resume_archival(receipt,record,policy)
+        else:
+            retain_without_activation(receipt,record,'superseded')
+    with leaseweb_candidate(exclusive=False) as candidate:
+        require(candidate is None,'staging-slot-unavailable')
+    main_matches(github,revision)
+    return {'status':'prepared','revision':revision}
+
+
+def activate(github, policy, inspector, run_id, receipt):
+    revision = receipt['revision']
+    run = authorize_run(github,run_id,revision,policy)
+    candidate_prisma = verify_source(github,revision,policy)
+    proof, artifact_digest = load_proof(github,run,receipt)
+    with leaseweb_candidate(exclusive=False) as candidate:
+        staged = candidate[3] if candidate is not None else None
+    record = release_record(receipt)
+    if protected_head(github) != revision:
+        if staged == receipt:
+            if record.exists():
+                result = resume_archival(receipt,record,policy)
+                if result['status'] == 'owner-recovery-required':
+                    return result
+            else:
+                return retain_without_activation(receipt,record,'superseded')
+        return {'status':'superseded','revision':revision}
+    require(staged == receipt and receipt != policy.get('held_receipt'),'staged-receipt-does-not-match-run')
     if record.exists():
-        return {'status':'already-attempted','revision':receipt['revision']}
-    chosen = select_approval(github,receipt,policy)
-    if chosen is None:
-        return {'status':'waiting-for-owner-approval','revision':receipt['revision']}
-    run, proof, artifact_digest = chosen
-    verify_source(github,receipt['revision'],policy)
+        return resume_archival(receipt,record,policy)
 
     owner = pwd.getpwnam('codex-christi')
     with release_locks(owner) as locks, leaseweb_candidate(exclusive=True) as candidate:
         require(candidate is not None and candidate[3] == receipt, 'staging-receipt-changed-under-lock')
         require(not record.exists(), 'release-already-attempted')
-        role_fd, directory_fd, stage_owner, _ = candidate
+        _, directory_fd, stage_owner, _ = candidate
         require(os.fstat(directory_fd).st_dev == STATE.stat().st_dev, 'staged-archive-filesystem-differs')
         paths = installed_paths(policy)
+        runtime_hash = sha256(read_bytes(APP/'.deploy/current-runtime.env',maximum=131072))
+        policy = {**policy,'runtime_sha256':runtime_hash}
         previous = runtime_identity(policy,paths,owner)
-        recheck_approval(github,run['id'],receipt['revision'],artifact_digest,policy)
-        history = github.get(f'/compare/{previous[0]}...{receipt["revision"]}')
+        recheck_release(github,run_id,revision,artifact_digest,policy)
+        history = github.get(f'/compare/{previous[0]}...{revision}')
         require(history.get('status') == 'ahead' and history.get('merge_base_commit',{}).get('sha') == previous[0],
                 'candidate-is-not-a-forward-frontend-release')
+        policy['pending_migrations'] = prisma_source(source_tree(github,previous[0])) != candidate_prisma
 
         require_free_space(STATE,receipt['bytes']+4*GIB)
         with tempfile.TemporaryFile(dir=STATE) as archive:
@@ -537,12 +669,21 @@ def activate(github, policy, inspector):
             require(runtime_identity(policy,paths,owner) == previous, 'active-runtime-changed-during-preflight')
             record.mkdir(mode=0o700)
             sync_directory(STATE)
-            record_json(record/'intent.json',{'receipt':receipt,'run':run['id'],'attempt':1,
-                                             'approval_owner':policy['owner_id'],'proof':artifact_digest,
+            record_json(record/'intent.json',{'receipt':receipt,'run':run_id,'attempt':1,
+                                             'authorization':'protected-main',
+                                             'proof':artifact_digest,
+                                             'candidate':(proof['revision'],proof['runtime_image'],proof['checker_image']),
                                              'images':graph,'previous':previous})
-            pair = load_image_pair(archive,proof,inspector,graph)
-        recheck_approval(github,run['id'],receipt['revision'],artifact_digest,policy)
-        require(runtime_identity(policy,paths,owner) == previous, 'active-runtime-changed-before-release')
+            try:
+                pair = load_image_pair(archive,proof,inspector,graph)
+                recheck_release(github,run_id,revision,artifact_digest,policy)
+                require(runtime_identity(policy,paths,owner) == previous, 'active-runtime-changed-before-release')
+            except (OSError,ValueError,Refused,KeyError,subprocess.SubprocessError) as error:
+                result = {'status':'release-preflight-refused','revision':revision,'receipt':receipt,
+                          'reason':str(error) if isinstance(error,Refused) else type(error).__name__}
+                record_json(record/'result.json',result)
+                archive_staged(candidate,record)
+                return result
         expected = (proof['revision'],pair['runtime'],pair['checker'])
         try:
             exit_code = run_release(locks,paths,policy,proof,pair)
@@ -552,42 +693,60 @@ def activate(github, policy, inspector):
         if exit_code or current != expected:
             result = {'status':'previous-image-running' if current == previous and exit_code != 70
                       else 'owner-recovery-required',
-                      'revision':receipt['revision']}
+                      'revision':revision,'receipt':receipt}
             record_json(record/'result.json',result)
+            if result['status'] == 'previous-image-running':
+                archive_staged(candidate,record)
             return result
 
-        result = {'status':'live','revision':receipt['revision'],'run':run['id'],'public_hosts_verified':4}
+        result = {'status':'live','revision':revision,'run':run_id,'public_hosts_verified':4,
+                  'receipt':receipt}
         record_json(record/'result.json',result)
-        require(same_inode(os.fstat(directory_fd),os.stat('candidate',dir_fd=role_fd,follow_symlinks=False))
-                and os.fstat(directory_fd).st_dev == record.stat().st_dev, 'verified-stage-could-not-be-archived')
-        os.rename('candidate',record/'staged',src_dir_fd=role_fd)
-        os.fsync(role_fd)
-        sync_directory(record)
+        archive_staged(candidate,record)
         return result
+
+
+def read_request(source):
+    raw = source.read(512)
+    require(raw.isascii(),'release-request-shape')
+    match = RELEASE_REQUEST.fullmatch(raw.decode('ascii'))
+    require(match is not None and (match[1] == 'prepare') == (match[4] is None),'release-request-shape')
+    action, run_id, revision, size, digest = match.groups()
+    receipt = None
+    if action == 'deploy':
+        receipt = validate_receipt({'role':'frontend','revision':revision,'bytes':int(size),'sha256':digest})
+    return action,int(run_id),revision,receipt
 
 
 def main():
     os.umask(0o077)
     try:
         require(len(sys.argv) == 1 and sys.platform == 'linux' and (os.geteuid(),os.getegid()) == (0,0),
-                'root-owned-local-worker-required')
+                'root-owned-local-release-command-required')
+        action, run_id, revision, receipt = read_request(sys.stdin.buffer)
         root_directory(STATE,0o700)
         root_directory(INSTALL,0o755)
         policy = source_policy(strict_json(read_bytes(STATE/'policy.json')))
+        require(policy.get('protected_main') is True,'protected-main-release-policy-required')
         github = GitHub(read_bytes(STATE/'github-token',maximum=1024).decode('ascii').strip())
-        inspector_path = INSTALL/'inspect_staged_frontend_archive.py'
-        require(sha256(read_bytes(inspector_path)) == INSPECTOR_HASH,'reviewed-archive-inspector-differs')
-        inspector = runpy.run_path(str(inspector_path))
-        report = activate(github,policy,inspector)
-        print('FRONTEND_APPROVAL_RELEASE='+json_bytes(report).decode('ascii').strip())
-        return int(report['status'] in ('previous-image-running','owner-recovery-required'))
+        if action == 'prepare':
+            report = prepare(github,policy,run_id,revision)
+        else:
+            inspector_path = INSTALL/'inspect_staged_frontend_archive.py'
+            require(sha256(read_bytes(inspector_path)) == INSPECTOR_HASH,'reviewed-archive-inspector-differs')
+            report = activate(github,policy,runpy.run_path(str(inspector_path)),run_id,receipt)
+        status = report['status']
+        if status in ('live','prepared','superseded'):
+            print(f'CODEX_RELEASE_{status.upper()}=frontend:{revision}')
+            return 0
+        print('FRONTEND_RELEASE='+json_bytes(report).decode('ascii').strip(),file=sys.stderr)
     except Refused as error:
-        print('FRONTEND_APPROVAL_RELEASE=refused:'+str(error))
+        print('FRONTEND_RELEASE=refused:'+str(error),file=sys.stderr)
     except BlockingIOError:
-        print('FRONTEND_APPROVAL_RELEASE=busy')
-        return 0
+        print('CODEX_RELEASE_BUSY=frontend',file=sys.stderr)
+        return 75
     except Exception as error:
-        print('FRONTEND_APPROVAL_RELEASE=refused:'+type(error).__name__)
+        print('FRONTEND_RELEASE=refused:'+type(error).__name__,file=sys.stderr)
     return 1
 
 

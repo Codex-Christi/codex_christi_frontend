@@ -1641,6 +1641,16 @@ describe('Release verification', () => {
       'Mandatory checks must not be skipped or allowed to fail.');
   }
 
+  const protectedPush = [
+    "github.event_name == 'push'",
+    "github.repository == 'Codex-Christi/codex_christi_frontend'",
+    "github.ref == 'refs/heads/main'",
+    'github.ref_protected',
+    "github.run_attempt == '1'",
+    "vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'",
+  ];
+  const stagingCondition = "        if: env.STAGE_REQUESTED == 'true'";
+
   function assertWorkflowSafeguards(workflow: string) {
     const verify = workflowJob(workflow, 'verify');
     const build = workflowJob(workflow, 'container-build');
@@ -1662,11 +1672,25 @@ describe('Release verification', () => {
     assertRequiredStep(imageBuild.body);
     assertRequiredStep(loadedImages.body);
     assertRequiredStep(imageChecks.body);
-    const gate = "        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.LEASEWEB_FRONTEND_STAGE_ENABLED == 'true'";
+    assert.ok(build.split('\n').includes(`      STAGE_REQUESTED: \${{ ${protectedPush.join(' && ')} }}`),
+      'The staging flag must require an enabled push to protected main.');
     for (const step of [packageImages, authentication, stage]) {
-      assert.ok(step.body.split('\n').includes(gate), 'Staging must require an enabled main run and successful checks.');
+      assert.ok(step.body.split('\n').includes(stagingCondition), 'Staging must require an enabled main run and successful checks.');
       assert.doesNotMatch(step.body, /^        continue-on-error:/m, 'Staging must not continue on error.');
     }
+
+    const deploy = workflowJob(workflow, 'deploy');
+    assertDependency(deploy, 'deploy', 'verify');
+    assertDependency(deploy, 'deploy', 'container-build');
+    const deployGate = [
+      ...protectedPush,
+      "needs.verify.result == 'success'",
+      "needs.container-build.result == 'success'",
+      "needs.container-build.outputs.staged == 'true'",
+    ];
+    assert.ok(deploy.includes(`    if: >-\n      ${deployGate.join(' &&\n      ')}\n`),
+      'Deployment must require protected main, successful checks and the staged build.');
+    assertRequiredStep(workflowStep(deploy, 'Activate the staged frontend on Leaseweb').body);
   }
 
   test('deployment verification runs the auth suite before container build and release', () => {
@@ -1711,8 +1735,20 @@ describe('Release verification', () => {
         /Image creation and verification must precede packaging and staging/,
       ],
       [
-        workflow.replace(/        if: \(github\.event_name[^\n]+/, '        if: always()'),
+        workflow.replace(stagingCondition, '        if: always()'),
         /Staging must require an enabled main run and successful checks/,
+      ],
+      [
+        workflow.replace(/^      STAGE_REQUESTED: .*$/m, '      STAGE_REQUESTED: true'),
+        /The staging flag must require an enabled push to protected main/,
+      ],
+      [
+        workflow.replace('    needs: [verify, container-build]', '    needs: container-build'),
+        /deploy must depend on verify/,
+      ],
+      [
+        workflow.replace("      needs.verify.result == 'success' &&\n", ''),
+        /Deployment must require protected main, successful checks and the staged build/,
       ],
     ] as const) {
       assert.throws(() => assertWorkflowSafeguards(changed), message);
